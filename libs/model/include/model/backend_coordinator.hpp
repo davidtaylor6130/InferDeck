@@ -103,7 +103,9 @@ public:
     [[nodiscard]] std::vector<std::string> degraded_models() const;
     [[nodiscard]] int get_vram_usage() const;
     void set_vram_budget(int total_mb, int safety_margin_mb = k_default_vram_safety_margin_mb);
-    void update_vram_observation(int used_mb, int total_mb);
+    void update_vram_observation(
+        int used_mb, int total_mb, int process_committed_mb = 0,
+        std::chrono::steady_clock::time_point sampled_at = std::chrono::steady_clock::now());
     [[nodiscard]] int vram_budget_mb() const;
     [[nodiscard]] int vram_available_mb() const;
     [[nodiscard]] std::string last_resource_decision() const;
@@ -296,6 +298,7 @@ private:
     int observed_vram_used_mb_{0};
     int observed_vram_total_mb_{0};
     time_point observed_vram_at_{};
+    time_point vram_invalidated_at_{};
     std::string last_resource_decision_{};
     std::condition_variable cv_;
     std::deque<SlotWaiter> waiters_;

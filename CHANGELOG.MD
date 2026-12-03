@@ -15,6 +15,13 @@
   `reasoning_effort: "none"` instead of dropping the variable, for templates
   such as Inkling 2 that map it to an effort level.
 
+### Fixed
+- A model could be loaded on top of one that was already resident. Windows
+  pages an idle model out of VRAM, and a failed counter read was recorded as
+  0 MB used, so the GPU looked empty. Admission now counts at least the VRAM
+  the gateway process has committed, ignores failed reads, and ignores samples
+  taken before a load or unload finished.
+
 ---
 
 ## [1.2.0] - 2026-11-21

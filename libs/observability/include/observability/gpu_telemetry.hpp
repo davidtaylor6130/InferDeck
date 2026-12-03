@@ -50,6 +50,9 @@ struct GpuStats {
   std::string gpu_name;
   double utilization_pct{};
   double vram_mb{};
+  bool vram_usage_valid{false};
+  double process_vram_mb{};
+  std::chrono::steady_clock::time_point sampled_at{};
   double vram_total_mb{};
   double temperature_c{};
   double power_w{};

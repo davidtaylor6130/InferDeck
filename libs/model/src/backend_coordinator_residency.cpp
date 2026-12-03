@@ -1,4 +1,5 @@
 #include "model/backend_coordinator.hpp"
+#include "foundation/logging.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -155,10 +156,12 @@ void BackendCoordinator::set_vram_budget(int total_mb, int safety_margin_mb) {
     if (changed) cv_.notify_all();
 }
 
-void BackendCoordinator::update_vram_observation(int used_mb, int total_mb) {
+void BackendCoordinator::update_vram_observation(
+    int used_mb, int total_mb, int process_committed_mb, time_point sampled_at) {
     bool changed = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (sampled_at < vram_invalidated_at_) return;
         const bool was_fresh = live_vram_observation_fresh_locked();
         if (total_mb <= 0 || used_mb < 0) {
             changed = observed_vram_total_mb_ != 0 ||
@@ -168,13 +171,13 @@ void BackendCoordinator::update_vram_observation(int used_mb, int total_mb) {
             observed_vram_total_mb_ = 0;
             observed_vram_at_ = {};
         } else {
-            const int clamped_used_mb = std::min(used_mb, total_mb);
+            const int clamped_used_mb = std::min(std::max(used_mb, process_committed_mb), total_mb);
             changed = !was_fresh ||
                 observed_vram_total_mb_ != total_mb ||
                 observed_vram_used_mb_ != clamped_used_mb;
             observed_vram_total_mb_ = total_mb;
             observed_vram_used_mb_ = clamped_used_mb;
-            observed_vram_at_ = clock::now();
+            observed_vram_at_ = sampled_at;
         }
         if (changed) ++resource_generation_;
     }
@@ -271,6 +274,7 @@ bool BackendCoordinator::live_vram_observation_usable_locked() const {
 
 void BackendCoordinator::invalidate_vram_observation_locked() {
     observed_vram_at_ = {};
+    vram_invalidated_at_ = clock::now();
 }
 
 void BackendCoordinator::select_primary_locked() {
@@ -316,6 +320,10 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
             last_resource_decision_ = live_vram_observation_usable_locked()
                 ? name + " fits live GPU headroom"
                 : name + " fits configured VRAM budget";
+            foundation::LOG_INFO("vram_admitted",
+                                 "model={} required_mb={} available_mb={} observed_used_mb={} decision={}",
+                                 name, required, available_vram_locked(), observed_vram_used_mb_,
+                                 last_resource_decision_);
             return foundation::Ok();
         }
     }

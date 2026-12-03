@@ -1425,6 +1425,58 @@ TEST_CASE("BackendCoordinator: live headroom preserves an overestimated resident
           "music fits live GPU headroom");
 }
 
+TEST_CASE("BackendCoordinator: a resident model paged out of VRAM is evicted before a swap",
+          "[model][coordinator][residency][concurrency]") {
+    ModelRegistry registry;
+    registry.set_factory([](const ModelInfo& info) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(info);
+        backend->vram_mb.store(info.vram_required_mb);
+        backend->max_slots.store(1);
+        backend->busy_slots.assign(1, 0);
+        return backend;
+    });
+    for (const auto* name : {"qwen", "flint"}) {
+        auto info = make_info(name);
+        info.n_slots = 1;
+        info.min_slots = 1;
+        info.vram_required_mb = 30000;
+        registry.register_model(info);
+    }
+    BackendCoordinator coordinator(registry);
+    coordinator.set_vram_budget(32624, 2048);
+    REQUIRE(coordinator.swap_to("qwen"));
+
+    coordinator.update_vram_observation(500, 32624, 26984);
+    CHECK(coordinator.vram_available_mb() == 32624 - 2048 - 26984);
+    REQUIRE(coordinator.swap_to("flint"));
+
+    CHECK_FALSE(coordinator.is_loaded("qwen"));
+    CHECK(coordinator.is_loaded("flint"));
+}
+
+TEST_CASE("BackendCoordinator: a VRAM sample taken before a load finished is ignored",
+          "[model][coordinator][residency][concurrency]") {
+    ModelRegistry registry;
+    registry.set_factory([](const ModelInfo& info) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(info);
+        backend->vram_mb.store(info.vram_required_mb);
+        return backend;
+    });
+    auto chat = make_info("chat");
+    chat.vram_required_mb = 26000;
+    registry.register_model(chat);
+    BackendCoordinator coordinator(registry);
+    coordinator.set_vram_budget(32000, 1000);
+
+    const auto before_load = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    REQUIRE(coordinator.swap_to("chat"));
+    coordinator.update_vram_observation(500, 32000, 0, before_load);
+    CHECK(coordinator.vram_available_mb() == 5000);
+    coordinator.update_vram_observation(21000, 32000);
+    CHECK(coordinator.vram_available_mb() == 10000);
+}
+
 TEST_CASE("BackendCoordinator: invalid live VRAM falls back to declared capacity",
           "[model][coordinator][residency][concurrency]") {
     ModelRegistry registry;
