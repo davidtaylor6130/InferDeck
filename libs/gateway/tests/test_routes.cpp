@@ -4638,6 +4638,9 @@ TEST_CASE("ensure_model_loaded: a failed load is not repeated straight away",
     const auto snapshot = tracker.snapshot();
     CHECK(load_recently_failed(snapshot, "a", snapshot.ended_at));
     CHECK_FALSE(load_recently_failed(snapshot, "b", snapshot.ended_at));
+    auto timed_out = snapshot;
+    timed_out.last_error_code = inferdeck::foundation::ErrorCode::Timeout;
+    CHECK_FALSE(load_recently_failed(timed_out, "a", timed_out.ended_at));
     CHECK_FALSE(load_recently_failed(snapshot, "a", snapshot.ended_at + failed_load_cooldown));
 
     CHECK(start_swap_async(deps, "a").status == 202);

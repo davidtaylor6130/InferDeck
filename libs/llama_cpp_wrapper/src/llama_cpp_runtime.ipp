@@ -1251,7 +1251,8 @@ int LlamaCppModel::n_free_slots() const noexcept {
 }
 
 std::int64_t LlamaCppModel::execution_step_ms() const {
-  if (info_.compute == inferdeck::model::ModelCompute::Cpu || compute_degraded_.load()) return 0;
+  if (info_.compute == inferdeck::model::ModelCompute::Cpu || compute_degraded_.load() ||
+      cfg_.n_gpu_layers.value_or(-1) >= 0) return 0;
   const std::int64_t started = step_started_ms_.load();
   return started == 0 ? 0 : detail::step_clock_ms() - started;
 }

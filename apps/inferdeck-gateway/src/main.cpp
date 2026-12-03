@@ -712,15 +712,16 @@ int run_gateway(const fs::path& config_path) {
             }
         }
     }
+    if (g_gpu_lost_restart.load()) {
+        LOG_INFO("server_stopped", "gpu device lost");
+        foundation::Logger::instance().shutdown();
+        hard_exit(gpu_lost_exit_code);
+    }
     if (g_reload.load()) {
         LOG_INFO("server_reloading", "graceful runtime reload");
         return runtime_reload_result;
     }
     LOG_INFO("server_stopped", "graceful shutdown");
-    if (g_gpu_lost_restart.load()) {
-        foundation::Logger::instance().shutdown();
-        hard_exit(gpu_lost_exit_code);
-    }
     return 0;
 }
 

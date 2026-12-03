@@ -26,8 +26,10 @@
   taken before a load or unload finished.
 - After a lost GPU device the gateway exits within about 10 seconds instead of
   freeing Vulkan contexts on a dead device, which crashed or hung it.
-- A llama.cpp GPU step that has not finished after 120 seconds is treated as a
-  hung device and restarts the gateway.
+- A llama.cpp GPU step running for 120 seconds, an unload or resize running for
+  5 minutes, or a load running for 25 minutes is treated as a hung device and
+  restarts the gateway. Models with a fixed `n_gpu_layers` are exempt from the
+  step limit.
 - Device loss during load, unload and context resizing is detected.
 - A GPU model that does not fit in free system memory is refused when no GPU is
   available, instead of running on the CPU and exhausting RAM.

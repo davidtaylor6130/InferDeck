@@ -11,8 +11,10 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "foundation/logging.hpp"
 #include "model/imodel.hpp"
 #include "provider/sdk.hpp"
 
@@ -40,6 +42,11 @@ public:
         {
             return foundation::Err<void>(ErrorCode::Unavailable, "echo provider was asked to fail its load");
         }
+        if (info_.artifacts.contains("device_lost_on_load"))
+        {
+            foundation::Logger::instance().log(foundation::LogLevel::Error, "native", "ggml_vulkan: device lost on Vulkan0");
+            return foundation::Err<void>(ErrorCode::OutOfMemory, "model load returned null");
+        }
         loaded_ = true;
         cancel_all_ = false;
         return foundation::Ok();
@@ -47,6 +54,10 @@ public:
 
     foundation::Result<void> unload() override
     {
+        if (const auto wait = info_.artifacts.find("unload_ms"); wait != info_.artifacts.end())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds{std::stoi(wait->second)});
+        }
         std::lock_guard lock(mutex_);
         loaded_ = false;
         std::fill(busy_.begin(), busy_.end(), false);

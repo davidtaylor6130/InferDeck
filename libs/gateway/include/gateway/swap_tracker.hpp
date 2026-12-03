@@ -33,6 +33,7 @@ inline bool load_recently_failed(const SwapSnapshot& snapshot, const std::string
     return !snapshot.swapping && snapshot.target == model && !snapshot.last_error.empty() &&
         !snapshot.last_cancelled && !snapshot.last_deferred &&
         snapshot.last_error_code != foundation::ErrorCode::ResourceBusy &&
+        snapshot.last_error_code != foundation::ErrorCode::Timeout &&
         now - snapshot.ended_at < failed_load_cooldown;
 }
 

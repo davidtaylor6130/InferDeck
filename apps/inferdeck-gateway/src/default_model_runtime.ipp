@@ -67,12 +67,16 @@ constexpr std::chrono::seconds shutdown_exit_limit{135};
 void start_process_watchdog() {
     std::thread([] {
         std::optional<std::chrono::steady_clock::time_point> exit_at;
+        auto last_tick = std::chrono::steady_clock::now();
+        auto check_from = last_tick;
         while (true) {
             std::this_thread::sleep_for(std::chrono::seconds{1});
             const auto now = std::chrono::steady_clock::now();
             if (g_stop.load() && !exit_at) exit_at = now + shutdown_exit_limit;
             if (exit_at && now >= *exit_at) hard_exit(g_gpu_lost_restart.load() ? gpu_lost_exit_code : 2);
-            inferdeck::provider::report_stalled_devices(gpu_step_limit);
+            if (now - last_tick > std::chrono::seconds{10}) check_from = now + gpu_step_limit;
+            last_tick = now;
+            if (!g_stop.load() && now >= check_from) inferdeck::provider::report_stalled_devices(gpu_step_limit);
         }
     }).detach();
 }

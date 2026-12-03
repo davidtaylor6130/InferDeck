@@ -382,6 +382,43 @@ TEST_CASE("A GPU step that never finishes is reported as a hung device once", "[
     provider::set_fatal_device_handler({});
 }
 
+TEST_CASE("Device loss that the runtime only logs during load is fatal", "[provider][health]") {
+    const auto descriptor = provider::load_plugin_provider(INFERDECK_ECHO_PROVIDER);
+    REQUIRE(descriptor);
+    REQUIRE(descriptor->initialize({echo_model("echo")}));
+    int notified = 0;
+    provider::set_fatal_device_handler([&](const std::string&, const std::string&) { ++notified; });
+    auto plain = descriptor->factory(echo_model("echo", {{"fail_load", "1"}}));
+    REQUIRE(plain);
+    CHECK_FALSE(plain->load());
+    CHECK(notified == 0);
+    auto lost = descriptor->factory(echo_model("echo", {{"device_lost_on_load", "1"}}));
+    REQUIRE(lost);
+    CHECK_FALSE(lost->load());
+    CHECK(notified == 1);
+    CHECK_FALSE(plain->execution_healthy());
+    provider::set_fatal_device_handler({});
+}
+
+TEST_CASE("An unload that never finishes is reported as a hung device", "[provider][health]") {
+    const auto descriptor = provider::load_plugin_provider(INFERDECK_ECHO_PROVIDER);
+    REQUIRE(descriptor);
+    REQUIRE(descriptor->initialize({echo_model("echo")}));
+    std::atomic<int> notified{0};
+    provider::set_fatal_device_handler([&](const std::string&, const std::string&) { ++notified; });
+    auto backend = descriptor->factory(echo_model("echo", {{"unload_ms", "1000"}}));
+    REQUIRE(backend);
+    REQUIRE(backend->load());
+    std::thread unloading([&] { (void)backend->unload(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    provider::report_stalled_devices(std::chrono::seconds{120});
+    CHECK(notified == 0);
+    provider::report_stalled_devices(std::chrono::seconds{120}, std::chrono::milliseconds{100});
+    CHECK(notified == 1);
+    unloading.join();
+    provider::set_fatal_device_handler({});
+}
+
 TEST_CASE("Native llama logs forward only warnings and errors", "[provider][log]") {
     int previous = 2;
     CHECK_FALSE(provider::native_log_level(1, previous));
