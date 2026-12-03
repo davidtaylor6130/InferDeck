@@ -204,6 +204,7 @@ private:
   LlamaCppConfig cfg_;
   std::atomic<bool> loaded_{false};
   std::atomic<bool> compute_degraded_{false};
+  std::atomic<bool> partial_offload_{false};
   std::atomic<std::int64_t> step_started_ms_{0};
   std::atomic<bool> cancel_all_{false};
   std::mutex embed_mtx_;

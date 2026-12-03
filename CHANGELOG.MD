@@ -28,7 +28,7 @@
   freeing Vulkan contexts on a dead device, which crashed or hung it.
 - A llama.cpp GPU step running for 120 seconds, an unload or resize running for
   5 minutes, or a load running for 25 minutes is treated as a hung device and
-  restarts the gateway. Models with a fixed `n_gpu_layers` are exempt from the
+  restarts the gateway. Models that run partly on the CPU are exempt from the
   step limit.
 - Device loss during load, unload and context resizing is detected.
 - A GPU model that does not fit in free system memory is refused when no GPU is

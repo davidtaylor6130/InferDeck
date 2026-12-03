@@ -193,7 +193,7 @@ void host_log(void* context, int32_t level, const char* event, const char* messa
 {
     try
     {
-        if (context && message && level >= static_cast<int32_t>(foundation::LogLevel::Error) &&
+        if (context && message && event && std::string_view(event) == "native" && level >= static_cast<int32_t>(foundation::LogLevel::Error) &&
             is_fatal_device_error(message))
         {
             static_cast<Library*>(context)->device_loss_logged.store(true);
