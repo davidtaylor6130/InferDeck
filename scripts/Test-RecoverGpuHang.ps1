@@ -19,7 +19,9 @@ function sc.exe {
     if ($args[0] -eq 'stop') { $global:status = 'StopPending' }
     if ($args[0] -eq 'qfailureflag') { if ($global:flag -ne 'missing') { "FAILURE_ACTIONS_ON_NONCRASH_FAILURES: $(if ($global:flag -eq 'on') { 'TRUE' } else { 'FALSE' })" } }
     if ($args[0] -eq 'failureflag') {
-        if ($args[2] -eq '0' -and $global:failTurnOff) { $global:LASTEXITCODE = 1 } else { $global:flag = if ($args[2] -eq '1') { 'on' } else { 'off' } }
+        if ($args[2] -eq '0' -and $global:failTurnOff) { $global:LASTEXITCODE = 1 }
+        elseif ($args[2] -eq '1' -and $global:failRestore -gt 0) { $global:failRestore--; $global:LASTEXITCODE = 1 }
+        else { $global:flag = if ($args[2] -eq '1') { 'on' } else { 'off' } }
     }
 }
 function Get-Service { Update-FakeService; [pscustomobject]@{ Status = $global:status } }
@@ -28,17 +30,20 @@ function Get-ItemProperty { [pscustomobject]@{ Application = $app } }
 function Get-CimInstance {
     param($ClassName, $Filter)
     if ($ClassName -eq 'Win32_Service') { return [pscustomobject]@{ ProcessId = 100; PathName = "`"$nssm`" "; StartMode = $global:startMode; State = [string]$global:status } }
-    if ($Filter -match 'ParentProcessId=100') { return [pscustomobject]@{ ProcessId = 200; ExecutablePath = $app } }
-    if ($Filter -match 'ProcessId=200') { return [pscustomobject]@{ ProcessId = 200; ExecutablePath = $app } }
+    if ($Filter -match 'ParentProcessId=100') { if ($global:childAlive) { return [pscustomobject]@{ ProcessId = $global:childPid; ExecutablePath = $app } } return }
+    if ($Filter -match 'ProcessId=(\d+)' -and [int]$Matches[1] -eq $global:childPid -and $global:childAlive) { return [pscustomobject]@{ ProcessId = $global:childPid; ExecutablePath = $app } }
     if ($Filter -match 'ProcessId=100') { return [pscustomobject]@{ ProcessId = 100; ExecutablePath = $nssm } }
 }
 function Stop-Process {
     param($Id)
     $global:events += "kill:$Id"
     if ($Id -eq 100) { $global:nssmKilled = $true; $global:status = 'Stopped' }
-    if ($Id -eq 200 -and -not $global:nssmKilled) { $global:status = 'Stopped'; if ($global:flag -eq 'on') { $global:restartAt = $global:skew + 10 } }
+    if ($Id -eq $global:childPid -and $global:childAlive -and -not $global:nssmKilled) {
+        if ($global:respawn -and -not $global:respawned) { $global:respawned = $true; $global:childPid = 201 }
+        else { $global:childAlive = $false; if (-not $global:stubborn) { $global:status = 'Stopped'; if ($global:flag -eq 'on') { $global:restartAt = $global:skew + 10 } } }
+    }
 }
-function Get-PnpDevice { [pscustomobject]@{ InstanceId = 'PCI\GPU0'; FriendlyName = 'Fake GPU'; Status = $global:gpuStatus } }
+function Get-PnpDevice { if ($global:noGpu) { return }; [pscustomobject]@{ InstanceId = 'PCI\GPU0'; FriendlyName = 'Fake GPU'; Status = $global:gpuStatus } }
 function Start-Process {
     if ($global:throwOnRestart) { throw 'boom' }
     $global:events += 'restart-device'
@@ -49,7 +54,7 @@ function Start-Process {
 
 $failures = 0
 function Invoke-Case([string]$Name, [scriptblock]$Setup, [scriptblock]$Assert) {
-    $global:skew = 0; $global:events = @(); $global:starts = 0; $global:nssmKilled = $false; $global:startedAfterOk = $false; $global:flag = 'off'; $global:restartAt = -1; $global:scmRestarts = 0; $global:runningDuringRestart = $false; $global:failTurnOff = $false; $global:throwOnRestart = $false
+    $global:skew = 0; $global:events = @(); $global:starts = 0; $global:nssmKilled = $false; $global:startedAfterOk = $false; $global:flag = 'off'; $global:restartAt = -1; $global:scmRestarts = 0; $global:runningDuringRestart = $false; $global:failTurnOff = $false; $global:throwOnRestart = $false; $global:childPid = 200; $global:childAlive = $true; $global:respawn = $false; $global:respawned = $false; $global:stubborn = $false; $global:noGpu = $false; $global:failRestore = 0
     $global:status = 'Running'; $global:startMode = 'Auto'; $global:gpuStatus = 'OK'; $global:exitCode = 0; $global:timeout = $false
     $state = Join-Path $work ([guid]::NewGuid())
     $wd = Join-Path $env:SystemRoot 'LiveKernelReports\WATCHDOG'
@@ -88,6 +93,12 @@ Invoke-Case 'owner-disabled service is left alone' {
     Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0"
 } { $global:starts -eq 0 -and -not (Test-Path (Join-Path $args[0] 'recovery-in-progress.txt')) }
 
+function Test-NoStartOnNextRun($state) {
+    $global:status = 'Stopped'
+    $before = $global:starts
+    & $copy -StateDir $state 6>$null
+    $global:starts -eq $before
+}
 function Test-FlagOnAfterRun { $global:flag -eq 'on' }
 Invoke-Case 'flag on: no SCM restart during adapter restart, flag restored, started once' { param($s, $wd) New-Dumps $wd; $global:flag = 'on' } {
     $global:scmRestarts -eq 0 -and -not $global:runningDuringRestart -and $global:starts -eq 1 -and (Test-FlagOnAfterRun) -and
@@ -99,7 +110,7 @@ Invoke-Case 'flag on: adapter timeout restores flag and leaves service stopped' 
     $global:starts -eq 0 -and $global:scmRestarts -eq 0 -and (Test-FlagOnAfterRun)
 }
 Invoke-Case 'flag on: exception mid-recovery still restores flag' { param($s, $wd) New-Dumps $wd; $global:flag = 'on'; $global:throwOnRestart = $true } {
-    $global:starts -eq 0 -and (Test-FlagOnAfterRun) -and ($global:events -contains 'sc failureflag InferDeck 1')
+    $global:starts -eq 0 -and (Test-FlagOnAfterRun) -and ($global:events -contains 'sc failureflag InferDeck 1') -and (Test-NoStartOnNextRun $args[0])
 }
 Invoke-Case 'flag on: cannot turn off, service untouched' { param($s, $wd) New-Dumps $wd; $global:flag = 'on'; $global:failTurnOff = $true } {
     -not ($global:events -match 'sc stop') -and -not ($global:events -contains 'restart-device') -and $global:starts -eq 0 -and $global:status -eq 'Running'
@@ -107,14 +118,51 @@ Invoke-Case 'flag on: cannot turn off, service untouched' { param($s, $wd) New-D
 Invoke-Case 'flag off or missing: never touched' { param($s, $wd) New-Dumps $wd; $global:flag = 'missing' } {
     -not ($global:events -match 'sc failureflag') -and $global:starts -eq 1
 }
-Invoke-Case 'interrupted run with flag left off: flag restored, marker format kept, service resumed' {
+Invoke-Case 'interrupted run with flag left off: flag restored, service resumed' {
     param($s, $wd) New-Item $s -ItemType Directory | Out-Null; $global:status = 'Stopped'; $global:flag = 'off'
-    Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0|flag"
-} { (Test-FlagOnAfterRun) -and $global:starts -eq 1 }
+    Set-Content (Join-Path $s 'failure-flag-off.txt') 'off'
+    Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0"
+} { (Test-FlagOnAfterRun) -and $global:starts -eq 1 -and -not (Test-Path (Join-Path $args[0] 'failure-flag-off.txt')) }
 Invoke-Case 'interrupted run with flag left off and service disabled: flag restored, service left alone' {
     param($s, $wd) New-Item $s -ItemType Directory | Out-Null; $global:status = 'Stopped'; $global:flag = 'off'; $global:startMode = 'Disabled'
-    Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0|flag"
+    Set-Content (Join-Path $s 'failure-flag-off.txt') 'off'
+    Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0"
 } { (Test-FlagOnAfterRun) -and $global:starts -eq 0 }
+
+Invoke-Case 'O1: error after stop is not recovered; next run does not start' { param($s, $wd) New-Dumps $wd; $global:throwOnRestart = $true } {
+    $global:starts -eq 0 -and -not (Test-Path (Join-Path $args[0] 'recovery-in-progress.txt')) -and (Test-NoStartOnNextRun $args[0])
+}
+Invoke-Case 'O1: leftover marker with adapter not OK is not started' {
+    param($s, $wd) New-Item $s -ItemType Directory | Out-Null; $global:status = 'Stopped'; $global:gpuStatus = 'Error'
+    Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0"
+} { $global:starts -eq 0 -and -not (Test-Path (Join-Path $args[0] 'recovery-in-progress.txt')) }
+Invoke-Case 'O1: leftover marker with no display adapter is not started' {
+    param($s, $wd) New-Item $s -ItemType Directory | Out-Null; $global:status = 'Stopped'; $global:noGpu = $true
+    Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0"
+} { $global:starts -eq 0 }
+Invoke-Case 'O2: respawned gateway child is killed, adapter restarted, service started' { param($s, $wd) New-Dumps $wd; $global:respawn = $true } {
+    $global:starts -eq 1 -and ($global:events -contains 'restart-device') -and -not $global:nssmKilled
+}
+Invoke-Case 'O2: service stuck stopping leaves marker, adapter untouched, starts once Stopped' { param($s, $wd) New-Dumps $wd; $global:stubborn = $true } {
+    if ($global:starts -ne 0 -or ($global:events -contains 'restart-device') -or -not (Test-Path (Join-Path $args[0] 'recovery-in-progress.txt'))) { return $false }
+    $global:status = 'Stopped'
+    & $copy -StateDir $args[0] 6>$null
+    $global:starts -eq 1
+}
+Invoke-Case 'O3: failed flag restore is retried on the next run' { param($s, $wd) New-Dumps $wd; $global:flag = 'on'; $global:failRestore = 1 } {
+    if ($global:flag -ne 'off' -or -not (Test-Path (Join-Path $args[0] 'failure-flag-off.txt'))) { return $false }
+    & $copy -StateDir $args[0] 6>$null
+    (Test-FlagOnAfterRun) -and -not (Test-Path (Join-Path $args[0] 'failure-flag-off.txt'))
+}
+Invoke-Case 'O4: no display adapter is not recovered' { param($s, $wd) New-Dumps $wd; $global:noGpu = $true } {
+    $global:starts -eq 0 -and (Test-NoStartOnNextRun $args[0])
+}
+Invoke-Case 'O5: failed flag turn-off does not burn cooldown or dumps' { param($s, $wd) New-Dumps $wd; $global:flag = 'on'; $global:failTurnOff = $true } {
+    if ($global:starts -ne 0 -or (Test-Path (Join-Path $args[0] 'last-recovery.txt'))) { return $false }
+    $global:failTurnOff = $false
+    & $copy -StateDir $args[0] 6>$null
+    $global:starts -eq 1
+}
 
 $env:SystemRoot = $realRoot
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
