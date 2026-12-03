@@ -32,9 +32,16 @@ $log = Join-Path $StateDir 'recovery.log'
 $last = Join-Path $StateDir 'last-recovery.txt'
 $marker = Join-Path $StateDir 'recovery-in-progress.txt'
 function Write-Log([string]$Message) { Add-Content $log "$(Get-Date -Format s) $Message" }
+function Restore-FailureFlag {
+    sc.exe failureflag $Service 1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Log "could not restore failure flag on $Service"; return }
+    if (Test-Path $marker) { Set-Content $marker (@((Get-Content $marker | Select-Object -First 1) -split '\|' | Select-Object -First 2) -join '|') }
+}
+function Test-ServiceStopped { (Get-Service $Service -ErrorAction SilentlyContinue).Status -eq 'Stopped' }
 
 if (Test-Path $marker) {
     $parts = @((Get-Content $marker -ErrorAction SilentlyContinue | Select-Object -First 1) -split '\|')
+    if ($parts.Count -ge 3 -and $parts[2] -eq 'flag') { Restore-FailureFlag }
     $started = [datetime]::MinValue
     $attempts = 0
     if (-not ($parts.Count -ge 2 -and [datetime]::TryParse($parts[0], [ref]$started) -and [int]::TryParse($parts[1], [ref]$attempts))) { $started = [datetime]::MinValue; $attempts = 0 }
@@ -88,27 +95,57 @@ $children = @(if ($servicePid -gt 0 -and $application) {
     Get-CimInstance Win32_Process -Filter "ParentProcessId=$servicePid" | Where-Object { $_.ExecutablePath -eq $application }
 })
 Set-Content $last (Get-Date -Format s)
-Set-Content $marker "$(Get-Date -Format s)|0"
-sc.exe stop $Service | Out-Null
-$deadline = (Get-Date).AddSeconds(90)
-while ((Get-Service $Service -ErrorAction SilentlyContinue).Status -ne 'Stopped' -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+$flagWasOn = [bool]((sc.exe qfailureflag $Service) -match 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE')
+Set-Content $marker "$(Get-Date -Format s)|0$(if ($flagWasOn) { '|flag' })"
 function Stop-IfPathMatches([int]$ProcessId, [string]$Path) {
     $current = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction SilentlyContinue
     if ($current -and $current.ExecutablePath -eq $Path) { Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue }
 }
-foreach ($child in $children) { Stop-IfPathMatches $child.ProcessId $application }
-if ($servicePid -gt 0) { Stop-IfPathMatches $servicePid $serviceExe }
-foreach ($gpu in Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' }) {
-    $restart = Start-Process pnputil -ArgumentList '/restart-device', "`"$($gpu.InstanceId)`"" -PassThru -NoNewWindow
-    $null = $restart.Handle
-    if (-not $restart.WaitForExit(120000)) {
-        Stop-Process -Id $restart.Id -Force -ErrorAction SilentlyContinue
-        Write-Log "restart of $($gpu.FriendlyName) timed out after 120 s"
-    } else {
-        Write-Log "restarted $($gpu.FriendlyName) exit=$($restart.ExitCode)"
+$recovered = $false
+try {
+    $flagOff = $true
+    if ($flagWasOn) {
+        sc.exe failureflag $Service 0 | Out-Null
+        $flagOff = $LASTEXITCODE -eq 0
+        if (-not $flagOff) { Write-Log "could not turn off failure flag on $Service; $Service left running and display adapter not restarted" }
     }
+    if ($flagOff) {
+        sc.exe stop $Service | Out-Null
+        Start-Sleep 10
+        foreach ($child in $children) { Stop-IfPathMatches $child.ProcessId $application }
+        $deadline = (Get-Date).AddSeconds(60)
+        while (-not (Test-ServiceStopped) -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+        $recovered = Test-ServiceStopped
+        if (-not $recovered) { Write-Log "$Service did not stop within 60 s; display adapter not restarted" }
+    }
+    if ($recovered) {
+        foreach ($gpu in Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' }) {
+            if (-not (Test-ServiceStopped)) { Write-Log "$Service is no longer stopped; display adapter not restarted"; $recovered = $false; break }
+            $restart = Start-Process pnputil -ArgumentList '/restart-device', "`"$($gpu.InstanceId)`"" -PassThru -NoNewWindow
+            $null = $restart.Handle
+            if (-not $restart.WaitForExit(120000)) {
+                Stop-Process -Id $restart.Id -Force -ErrorAction SilentlyContinue
+                Write-Log "restart of $($gpu.FriendlyName) timed out after 120 s"
+                $recovered = $false
+            } else {
+                Write-Log "restarted $($gpu.FriendlyName) exit=$($restart.ExitCode)"
+                if ($restart.ExitCode -ne 0) { $recovered = $false }
+            }
+        }
+        Start-Sleep 20
+        foreach ($gpu in Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' }) {
+            if ($gpu.Status -ne 'OK') { Write-Log "$($gpu.FriendlyName) status is $($gpu.Status) after restart"; $recovered = $false }
+        }
+    }
+} finally {
+    if ($flagWasOn) { Restore-FailureFlag }
 }
-Start-Sleep 20
+if ($recovered -and -not (Test-ServiceStopped)) { Write-Log "$Service is no longer stopped"; $recovered = $false }
+if (-not $recovered) {
+    Remove-Item $marker -Force -ErrorAction SilentlyContinue
+    Write-Log "GPU did not recover; reboot required. $Service is not restarted by this script; automatic start applies after reboot"
+    return
+}
 Start-Service $Service -ErrorAction SilentlyContinue
 $state = (Get-Service $Service -ErrorAction SilentlyContinue).Status
 Write-Log "$Service state after start: $state"
