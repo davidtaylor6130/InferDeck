@@ -7,6 +7,9 @@
   text, vision, tool calls and reasoning effort. See `docs/inkling-2-mini.md`.
 
 ### Changed
+- While a Vulkan context is open the gateway touches the GPU every 5 seconds
+  (`GGML_VK_KEEPALIVE`, unless already set) so Windows does not page an idle
+  model out of VRAM. Set `GGML_VK_KEEPALIVE=0` to turn it off.
 - llama.cpp `d92ea9bb1` to `8a97fa98a`, the upstream merge of the Vulkan
   SCALE fix ggml-org/llama.cpp#32735, which roughly triples Inkling 2 Mini
   decode on Vulkan.
@@ -21,6 +24,15 @@
   0 MB used, so the GPU looked empty. Admission now counts at least the VRAM
   the gateway process has committed, ignores failed reads, and ignores samples
   taken before a load or unload finished.
+- After a lost GPU device the gateway exits within about 10 seconds instead of
+  freeing Vulkan contexts on a dead device, which crashed or hung it.
+- A llama.cpp GPU step that has not finished after 120 seconds is treated as a
+  hung device and restarts the gateway.
+- Device loss during load, unload and context resizing is detected.
+- A GPU model that does not fit in free system memory is refused when no GPU is
+  available, instead of running on the CPU and exhausting RAM.
+- A failed automatic load is not retried for 30 seconds. Manual swaps still
+  retry at once.
 
 ---
 

@@ -68,6 +68,11 @@ public:
     int additional_vram_reserve_mb() const override { return 7; }
     bool live_vram_accounting_complete() const override { return true; }
     bool compute_degraded() const override { return info_.artifacts.contains("degraded"); }
+    std::int64_t execution_step_ms() const override
+    {
+        const auto step = info_.artifacts.find("step_ms");
+        return step == info_.artifacts.end() ? 0 : std::stoll(step->second);
+    }
     int reclaimable_idle_context_mb() const override { return 40; }
 
     foundation::Result<void> resize_slots(int slots) override

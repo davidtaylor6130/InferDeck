@@ -53,9 +53,37 @@ nlohmann::json build_health_json(const model::BackendCoordinator& coordinator, b
     return body;
 }
 
+constexpr std::chrono::seconds gpu_step_limit{120};
+constexpr std::chrono::seconds gpu_lost_exit_grace{10};
+constexpr std::chrono::seconds shutdown_exit_limit{135};
+
+[[noreturn]] void hard_exit(int code) {
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+#endif
+    std::_Exit(code);
+}
+
+void start_process_watchdog() {
+    std::thread([] {
+        std::optional<std::chrono::steady_clock::time_point> exit_at;
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::seconds{1});
+            const auto now = std::chrono::steady_clock::now();
+            if (g_stop.load() && !exit_at) exit_at = now + shutdown_exit_limit;
+            if (exit_at && now >= *exit_at) hard_exit(g_gpu_lost_restart.load() ? gpu_lost_exit_code : 2);
+            inferdeck::provider::report_stalled_devices(gpu_step_limit);
+        }
+    }).detach();
+}
+
 void install_gpu_lost_handler() {
     inferdeck::provider::set_fatal_device_handler([](const std::string& runtime, const std::string& message) {
         if (g_gpu_lost_restart.exchange(true)) return;
+        std::thread([] {
+            std::this_thread::sleep_for(gpu_lost_exit_grace);
+            hard_exit(gpu_lost_exit_code);
+        }).detach();
         foundation::LOG_FATAL("gpu_device_lost_restart", "runtime={} error={}", runtime, message);
         record_gpu_lost_restart();
         g_stop.store(true);

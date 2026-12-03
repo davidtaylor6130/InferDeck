@@ -689,7 +689,7 @@ int run_gateway(const fs::path& config_path) {
         LOG_FATAL("shutdown_deadline_exceeded",
                   "backend lifecycle did not quiesce within 120 seconds");
         foundation::Logger::instance().shutdown();
-        std::quick_exit(g_gpu_lost_restart.load() ? gpu_lost_exit_code : 2);
+        hard_exit(g_gpu_lost_restart.load() ? gpu_lost_exit_code : 2);
     }
     if (default_model_loader.joinable()) default_model_loader.join();
     swap_tracker.join();
@@ -717,7 +717,11 @@ int run_gateway(const fs::path& config_path) {
         return runtime_reload_result;
     }
     LOG_INFO("server_stopped", "graceful shutdown");
-    return g_gpu_lost_restart.load() ? gpu_lost_exit_code : 0;
+    if (g_gpu_lost_restart.load()) {
+        foundation::Logger::instance().shutdown();
+        hard_exit(gpu_lost_exit_code);
+    }
+    return 0;
 }
 
 int main(int argc, char** argv) {
@@ -747,6 +751,7 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
 
     install_gpu_lost_handler();
+    start_process_watchdog();
     g_plugins = inferdeck::provider::load_plugin_providers(provider_dir);
     while (true) {
         int result = 1;

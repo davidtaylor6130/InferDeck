@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -24,6 +25,7 @@ bool is_fatal_device_error(std::string_view message);
 
 using FatalDeviceHandler = std::function<void(const std::string& runtime, const std::string& message)>;
 void set_fatal_device_handler(FatalDeviceHandler handler);
+void report_stalled_devices(std::chrono::milliseconds limit);
 
 /// <summary>Outcome of scanning a provider directory.</summary>
 struct PluginLoadReport

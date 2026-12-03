@@ -14,6 +14,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -222,6 +223,24 @@ foundation::Result<void> to_result(int32_t status, const CallState& state, const
 std::mutex g_fatal_handler_mutex;
 FatalDeviceHandler g_fatal_handler;
 
+void fail_device(const Library& library, const std::string& runtime, const std::string& model,
+                 const char* operation, const std::string& message)
+{
+    if (library.device_failed.exchange(true)) return;
+    foundation::LOG_ERROR("provider_device_failed", "runtime={} model={} operation={} error={}",
+                          runtime, model, operation, message);
+    FatalDeviceHandler handler;
+    {
+        std::lock_guard lock(g_fatal_handler_mutex);
+        handler = g_fatal_handler;
+    }
+    if (handler) handler(runtime, message);
+}
+
+class PluginBackend;
+std::mutex g_backends_mutex;
+std::unordered_set<const PluginBackend*> g_backends;
+
 template <typename T>
 foundation::Result<T> forward_error(const foundation::Result<void>& failed)
 {
@@ -269,10 +288,18 @@ class PluginBackend final : public model::IModel,
 public:
     PluginBackend(std::shared_ptr<const Library> library, void* instance, model::ModelInfo info)
         : library_(std::move(library)), v1_(library_->v1), v2_(library_->v2), instance_(instance),
-          info_(std::move(info)), slots_(static_cast<std::size_t>(std::max(1, info_.n_slots)), false) {}
+          info_(std::move(info)), slots_(static_cast<std::size_t>(std::max(1, info_.n_slots)), false)
+    {
+        std::lock_guard lock(g_backends_mutex);
+        g_backends.insert(this);
+    }
 
     ~PluginBackend() override
     {
+        {
+            std::lock_guard lock(g_backends_mutex);
+            g_backends.erase(this);
+        }
         if (loaded_.load())
         {
             (void)unload();
@@ -302,10 +329,10 @@ public:
         cancel_all_.store(false);
         CallState state;
         lifecycle(state, control);
-        const foundation::Result<void> loaded = to_result(guard([&]
+        const foundation::Result<void> loaded = check_device(to_result(guard([&]
         {
             return v2_ ? v2_->load(instance_, &state.v2) : v1_->load(instance_, &state.v1);
-        }), state, "load");
+        }), state, "load"), "load");
         if (loaded)
         {
             refresh_after_load();
@@ -318,10 +345,10 @@ public:
     {
         CallState state;
         lifecycle(state, control);
-        const foundation::Result<void> unloaded = to_result(guard([&]
+        const foundation::Result<void> unloaded = check_device(to_result(guard([&]
         {
             return v2_ ? v2_->unload(instance_, &state.v2) : v1_->unload(instance_, &state.v1);
-        }), state, "unload");
+        }), state, "unload"), "unload");
         if (unloaded)
         {
             set_loaded(false);
@@ -367,6 +394,8 @@ public:
     int min_slots() const override { return static_cast<int>(query(INFERDECK_QUERY_MIN_SLOTS, 0, n_slots())); }
     bool can_resize_slots() const override { return query(INFERDECK_QUERY_CAN_RESIZE_SLOTS, 0, 0) != 0; }
     bool compute_degraded() const override { return query(INFERDECK_QUERY_COMPUTE_DEGRADED, 0, 0) != 0; }
+    std::int64_t execution_step_ms() const override { return query(INFERDECK_QUERY_EXECUTION_STEP_MS, 0, 0); }
+    const std::shared_ptr<const Library>& library() const { return library_; }
     int reclaimable_idle_context_mb() const override
     {
         return static_cast<int>(std::clamp<int64_t>(
@@ -401,10 +430,10 @@ public:
         }
         CallState state;
         lifecycle(state, control);
-        const foundation::Result<void> ran = to_result(guard([&]
+        const foundation::Result<void> ran = check_device(to_result(guard([&]
         {
             return v2_->reclaim_idle_context(instance_, additional_reserve_mb, &state.v2);
-        }), state, "reclaim_idle_context");
+        }), state, "reclaim_idle_context"), "reclaim_idle_context");
         if (!ran)
         {
             return forward_error<bool>(ran);
@@ -425,8 +454,8 @@ public:
         }
         CallState state;
         lifecycle(state, control);
-        return to_result(guard([&] { return v2_->resize_slots(instance_, slots, &state.v2); }),
-                         state, "resize_slots");
+        return check_device(to_result(guard([&] { return v2_->resize_slots(instance_, slots, &state.v2); }),
+                                      state, "resize_slots"), "resize_slots");
     }
 
     foundation::Result<int> acquire_slot() override
@@ -783,23 +812,20 @@ private:
         });
     }
 
+    foundation::Result<void> check_device(foundation::Result<void> result, const char* operation) const
+    {
+        if (!result && (result.error().code == ErrorCode::Internal || result.error().code == ErrorCode::Unavailable) &&
+            is_fatal_device_error(result.error().message))
+        {
+            fail_device(*library_, info_.runtime, info_.name, operation, result.error().message);
+        }
+        return result;
+    }
+
     foundation::Result<void> run(const char* operation, const json& body,
                                  std::span<const inferdeck_blob> blobs, CallState& state)
     {
-        foundation::Result<void> result = to_result(invoke(operation, body, blobs, state), state, operation);
-        if (!result && (result.error().code == ErrorCode::Internal || result.error().code == ErrorCode::Unavailable) &&
-            is_fatal_device_error(result.error().message) && !library_->device_failed.exchange(true))
-        {
-            foundation::LOG_ERROR("provider_device_failed", "runtime={} model={} operation={} error={}",
-                                  info_.runtime, info_.name, operation, result.error().message);
-            FatalDeviceHandler handler;
-            {
-                std::lock_guard lock(g_fatal_handler_mutex);
-                handler = g_fatal_handler;
-            }
-            if (handler) handler(info_.runtime, result.error().message);
-        }
-        return result;
+        return check_device(to_result(invoke(operation, body, blobs, state), state, operation), operation);
     }
 
     void track_progress(CallState& state, const std::function<bool(int)>& progress)
@@ -1280,6 +1306,29 @@ void set_fatal_device_handler(FatalDeviceHandler handler)
 {
     std::lock_guard lock(g_fatal_handler_mutex);
     g_fatal_handler = std::move(handler);
+}
+
+void report_stalled_devices(std::chrono::milliseconds limit)
+{
+    std::shared_ptr<const Library> library;
+    model::ModelInfo info;
+    std::int64_t step_ms = 0;
+    {
+        std::lock_guard lock(g_backends_mutex);
+        for (const PluginBackend* backend : g_backends)
+        {
+            step_ms = backend->execution_step_ms();
+            if (step_ms < limit.count()) continue;
+            library = backend->library();
+            info = backend->info();
+            break;
+        }
+    }
+    if (library)
+    {
+        fail_device(*library, info.runtime, info.name, "execution",
+                    "device hung: GPU step has not finished after " + std::to_string(step_ms) + " ms");
+    }
 }
 
 }

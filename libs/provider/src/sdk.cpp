@@ -422,6 +422,7 @@ int64_t sdk_query(void* instance, int32_t query, int64_t arg)
         case INFERDECK_QUERY_LIVE_VRAM_ACCOUNTING_COMPLETE: return target.live_vram_accounting_complete() ? 1 : 0;
         case INFERDECK_QUERY_RECLAIMABLE_IDLE_CONTEXT_MB: return target.reclaimable_idle_context_mb();
         case INFERDECK_QUERY_COMPUTE_DEGRADED: return target.compute_degraded() ? 1 : 0;
+        case INFERDECK_QUERY_EXECUTION_STEP_MS: return target.execution_step_ms();
         default: return INFERDECK_QUERY_DEFAULT;
         }
     }

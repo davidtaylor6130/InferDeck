@@ -2096,4 +2096,8 @@ TEST_CASE("GPU compute without a GPU device is degraded", "[llama][health]") {
   CHECK(gpu_compute_unavailable(ModelCompute::VulkanGpu, 0));
   CHECK_FALSE(gpu_compute_unavailable(ModelCompute::VulkanGpu, 1));
   CHECK_FALSE(gpu_compute_unavailable(ModelCompute::Cpu, 0));
+  using inferdeck::llama_wrapper::cpu_fallback_fits;
+  CHECK(cpu_fallback_fits(8000, 22000));
+  CHECK_FALSE(cpu_fallback_fits(30000, 22000));
+  CHECK_FALSE(cpu_fallback_fits(20000, 22000));
 }

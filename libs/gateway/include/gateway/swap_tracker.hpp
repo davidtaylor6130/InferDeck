@@ -23,7 +23,18 @@ struct SwapSnapshot {
     bool last_cancelled{false};
     bool last_deferred{false};
     std::int64_t started_unix_ms{0};
+    std::chrono::steady_clock::time_point ended_at{};
 };
+
+inline constexpr std::chrono::seconds failed_load_cooldown{30};
+
+inline bool load_recently_failed(const SwapSnapshot& snapshot, const std::string& model,
+                                 std::chrono::steady_clock::time_point now) {
+    return !snapshot.swapping && snapshot.target == model && !snapshot.last_error.empty() &&
+        !snapshot.last_cancelled && !snapshot.last_deferred &&
+        snapshot.last_error_code != foundation::ErrorCode::ResourceBusy &&
+        now - snapshot.ended_at < failed_load_cooldown;
+}
 
 class SwapTracker {
 public:
@@ -94,6 +105,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mtx_);
             state_.swapping = false;
+            state_.ended_at = std::chrono::steady_clock::now();
             state_.last_error = success ? std::string{} : error;
             state_.last_error_code = success ? foundation::ErrorCode::Ok : error_code;
             state_.last_cancelled = !success && cancelled;

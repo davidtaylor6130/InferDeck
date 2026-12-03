@@ -14,6 +14,12 @@ namespace inferdeck::llama_wrapper {
     return compute != model::ModelCompute::Cpu && gpu_device_count == 0;
 }
 
+inline constexpr std::int64_t cpu_fallback_free_ram_mb = 4096;
+
+[[nodiscard]] constexpr bool cpu_fallback_fits(std::int64_t required_mb, std::int64_t available_ram_mb) noexcept {
+    return required_mb + cpu_fallback_free_ram_mb <= available_ram_mb;
+}
+
 [[nodiscard]] std::size_t gpu_device_count(const llama_model_params& params);
 
 [[nodiscard]] foundation::Result<std::size_t> context_pool_device_memory_bytes(

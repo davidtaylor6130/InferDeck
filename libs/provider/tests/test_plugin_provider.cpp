@@ -355,6 +355,33 @@ TEST_CASE("A fatal device error fails the whole provider library until restart",
     provider::set_fatal_device_handler({});
 }
 
+TEST_CASE("A GPU step that never finishes is reported as a hung device once", "[provider][health]") {
+    const auto descriptor = provider::load_plugin_provider(INFERDECK_ECHO_PROVIDER);
+    REQUIRE(descriptor);
+    REQUIRE(descriptor->initialize({echo_model("echo")}));
+    int notified = 0;
+    std::string reason;
+    provider::set_fatal_device_handler([&](const std::string&, const std::string& message) {
+        ++notified;
+        reason = message;
+    });
+    auto busy = descriptor->factory(echo_model("echo", {{"step_ms", "60000"}}));
+    REQUIRE(busy);
+    provider::report_stalled_devices(std::chrono::seconds{120});
+    CHECK(notified == 0);
+    CHECK(busy->execution_healthy());
+    {
+        auto hung = descriptor->factory(echo_model("echo", {{"step_ms", "121000"}}));
+        REQUIRE(hung);
+        provider::report_stalled_devices(std::chrono::seconds{120});
+        provider::report_stalled_devices(std::chrono::seconds{120});
+    }
+    CHECK(notified == 1);
+    CHECK(provider::is_fatal_device_error(reason));
+    CHECK_FALSE(busy->execution_healthy());
+    provider::set_fatal_device_handler({});
+}
+
 TEST_CASE("Native llama logs forward only warnings and errors", "[provider][log]") {
     int previous = 2;
     CHECK_FALSE(provider::native_log_level(1, previous));
