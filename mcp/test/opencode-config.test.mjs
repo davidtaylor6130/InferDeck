@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerOpenCodeConfigTool } from '../src/opencode-config.mjs';
 
@@ -70,12 +70,6 @@ test('warns and omits defaults when exact aliases are absent', async () => {
   assert.equal(output.warnings.some((warning) => warning.includes('Alias small-model')), true);
 });
 
-
-
-
-
-
-
 test('alias limits match the resolved target limits', async () => {
   const limits = { context_tokens: 106496, max_input_tokens: 106495, max_output_tokens: 106495, default_output_tokens: 16384 };
   const tool = toolFor({ models: [
@@ -86,4 +80,71 @@ test('alias limits match the resolved target limits', async () => {
   const models = value.config.provider.inferdeck.models;
   assert.deepEqual(models.normal.limit, models['qwen-radiance'].limit);
   assert.equal(models.normal.limit.context, 106496);
+});
+
+const reasoning = { supported: true, efforts: ['low', 'high', 'xhigh'], default: 'high', none_disables: true, aliases: { medium: 'high' } };
+const liveFixture = { models: [
+  { id: 'normal', alias: true, capabilities: ['chat_completions'], context_size: 65536, has_vision: true, reasoning },
+  { id: 'small-model', alias: true, capabilities: ['chat_completions'], context_size: 4096, has_vision: false, reasoning: { supported: false } },
+  { id: 'qwen4-35b-a3b', capabilities: ['chat_completions'], context_size: 65536, has_vision: true, reasoning },
+  { id: 'broken', capabilities: ['chat_completions'], context_size: 65536, runtime_available: false },
+] };
+
+function apply(config, edits) {
+  const result = structuredClone(config);
+  for (const { path, value, remove } of edits) {
+    let node = result;
+    for (const key of path.slice(0, -1)) node = node[key] ??= {};
+    if (remove) delete node[path.at(-1)];
+    else node[path.at(-1)] = value;
+  }
+  return result;
+}
+const update = async (current, fixture = liveFixture) => (await toolFor(fixture).invoke({ current_config: current })).structuredContent;
+
+test('updates an existing config without touching unrelated settings', async () => {
+  const current = {
+    plugin: ['x'], compaction: { reserved: 24000 }, mcp: { searxng: { type: 'local' } },
+    model: 'inferdeck/deep', small_model: 'inferdeck/Small-Model',
+    agent: { review: { model: 'inferdeck/gone', prompt: 'p' }, other: { model: 'openai/gpt' }, title: { reasoningEffort: 'minimal' } },
+    provider: { openai: {}, inferdeck: { options: { baseURL: 'http://host/v1', apiKey: 'k' }, models: {
+      deep: { name: 'Deep' }, normal: { name: 'My Normal', limit: { context: 100000, output: 16384 }, cost: { input: 1, output: 2 } },
+    } } },
+  };
+  const plan = await update(current);
+  const next = apply(current, plan.edits);
+  for (const key of ['plugin', 'compaction', 'mcp']) assert.deepEqual(next[key], current[key]);
+  assert.deepEqual(next.provider.inferdeck.options, current.provider.inferdeck.options);
+  assert.deepEqual(Object.keys(next.provider.inferdeck.models).sort(), ['normal', 'qwen4-35b-a3b', 'small-model']);
+  assert.equal(next.provider.inferdeck.models.normal.name, 'My Normal');
+  assert.deepEqual(next.provider.inferdeck.models.normal.cost, { input: 1, output: 2 });
+  assert.equal(next.provider.inferdeck.models.normal.limit.context, 65536);
+  assert.equal(next.model, 'inferdeck/normal');
+  assert.equal(next.small_model, 'inferdeck/small-model');
+  assert.equal(next.agent.review.model, 'inferdeck/normal');
+  assert.equal(next.agent.review.prompt, 'p');
+  assert.equal(next.agent.other.model, 'openai/gpt');
+  assert.deepEqual(plan.changes.removed, ['deep']);
+  assert.ok(plan.warnings.some((warning) => warning.includes('agent.title') && warning.includes('minimal')));
+  const again = await update(next);
+  assert.deepEqual([again.upToDate, again.edits], [true, []]);
+});
+
+test('offers only the efforts a model accepts', async () => {
+  const { variants } = (await toolFor(liveFixture).invoke({})).structuredContent.config.provider.inferdeck.models.normal;
+  assert.deepEqual(variants.xhigh, { reasoningEffort: 'xhigh' });
+  assert.deepEqual(variants.off, { reasoningEffort: 'none' });
+  assert.deepEqual(variants.medium, { disabled: true });
+});
+
+test('adds the provider when it is missing and leaves another default alone', async () => {
+  const plan = await update({ model: 'openai/gpt' });
+  const next = apply({ model: 'openai/gpt' }, plan.edits);
+  assert.equal(next.model, 'openai/gpt');
+  assert.ok(next.provider.inferdeck.options.baseURL);
+  assert.ok(plan.warnings.some((warning) => warning.includes('INFERDECK_PUBLIC_URL')));
+});
+
+test('refuses to empty a config when no chat model is live', async () => {
+  await assert.rejects(update({ model: 'inferdeck/normal' }, { models: [] }), /no usable chat models/);
 });

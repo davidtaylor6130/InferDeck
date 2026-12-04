@@ -48,6 +48,22 @@ $env:SEARXNG_BASE_URL = 'https://search.example'
 
 ## OpenCode config
 
+### Update a machine
+
+Connect the machine's agent to this MCP server and ask it to "update the OpenCode config from InferDeck". The agent reads the local config, passes it to `GrabOpenCodeConfig` as `current_config`, and applies the returned `edits`. Secrets and provider options are not needed and should be left out.
+
+- Only `provider.inferdeck.models`, `model`, `small_model`, and dead `inferdeck/...` model references in agents, modes and commands are edited. Everything else stays as it is, including the base URL, keys, plugins and other providers.
+- Models that InferDeck no longer serves are removed. A reference to one is moved to `normal` (`small-model` for `small_model`), or removed when that alias is unavailable.
+- Display names, cost and other custom model keys are kept. `limit`, `modalities`, `reasoning` and `variants` always follow InferDeck.
+- Only reasoning efforts the model accepts are offered as variants; InferDeck answers HTTP 400 to others. An agent pinned to an unsupported `reasoningEffort` is reported as a warning, not changed.
+- The call fails, with no edits, when InferDeck has no usable chat model.
+
+The result's `steps` tell the agent to make a backup, run `opencode models inferdeck`, and restore the backup if that fails. Restart OpenCode to load the change.
+
+### Create a new config
+
+Without `current_config` the tool returns a complete config for a machine that has none. Do not use it to replace an existing file.
+
 `GrabOpenCodeConfig` discovers `GET /api/inferdeck/v1/models` and generates model entries from returned metadata. It uses `context_size` and `has_vision`, excludes models without chat capabilities, and selects defaults only for exact chat-capable aliases `normal` and `small-model`.
 
 Output budgets default to 16384 for normal models and 8192 for `utility`, `compact-coder`, and `small-model`. Each emitted budget is capped at `floor(context_size / 2)` to leave prompt room. The tool warns when OpenCode versions differ on the custom compaction and tool-output fields.

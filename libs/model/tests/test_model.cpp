@@ -3025,6 +3025,8 @@ TEST_CASE("ModelRegistry: alias fallbacks prefer a resident candidate", "[model]
     const auto ready = [&](const std::string& name) { return resident.contains(name); };
 
     CHECK(*registry.resolve("everyday", ready) == "small");
+    CHECK(*registry.resolve("Everyday", ready) == "small");
+    CHECK_FALSE(registry.resolve("everyda"));
     resident = {"large"};
     CHECK(*registry.resolve("everyday", ready) == "large");
     CHECK(*registry.resolve("everyday") == "small");
