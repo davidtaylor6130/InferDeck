@@ -14,12 +14,14 @@ refuses to load rather than mix them.
 The engine is upstream [Radiance](https://codeberg.org/StillDeadcode/radiance)
 2.5.0 (`e96d7d3f0`) merged with the Windows port from
 [Brilliance](https://github.com/adamczhang/Brilliance) 0.3.4 (`006a333`). Both are
-Apache-2.0. It has **not run on the R9700 yet**. Not carried over from Brilliance:
+Apache-2.0. It ran Qwen4-35B-A3B on one R9700 on 2026-12-04 (see below). Not carried over from Brilliance:
 Hy4-flash and its changes to multi-card transfers, both of which need two or more
 cards.
 
-It targets `gfx1201` only and needs AMD Adrenalin driver 32.0.32029.2010 or newer,
-the version Brilliance is tested on.
+It targets `gfx1201` only. Brilliance is tested on AMD driver 32.0.32029.2010 and
+warns on anything older than 32.0.32015.2008, because those drivers can move an idle
+card's memory to system RAM. On this project's R9700 the older 32.0.23002.1006 works:
+the first token after 3 minutes idle took 0.03 s.
 
 ## Layout
 
@@ -29,11 +31,12 @@ providers/
   radiance/
     bin/    radiance_embed.dll, amdhip64_7.dll, amd_comgr.dll, rocm_kpack.dll,
             libomp.dll, av*.dll, sw*.dll
-    home/   kernels/*.dll, architectures/*.dll
+    home/   kernels/{libr4d,libgeneric,libavx,libref}.dll, architectures/*.dll
 ```
 
 `radiance.provider.dll` is built with the gateway. The `radiance/` folder comes
-from the engine tree. Point the `engine` artifact at another copy to test one.
+from the engine tree. All four kernel libraries are needed: without `libgeneric.dll`
+the load fails with `unsupported`. Point the `engine` artifact at another copy to test one.
 
 ## Model file
 
@@ -42,13 +45,31 @@ Radiance reads `.rad` containers, not GGUF. For Qwen4-35B-A3B on one R9700, use
 `qwen4-35b-a3b-iq4r-v4.rad`, 42,733,756,416 bytes, SHA-256
 `3e76979973a51a92bbe39a61369cee6d894073d73636d90eeea693e4591f70f5`. Its author
 reports about 20.5 GiB on the card, and 168-231 tok/s for one request and
-8,700-9,400 tok/s prompt reading on one R9700 under Linux. Windows is unmeasured.
+8,700-9,400 tok/s prompt reading on one R9700 under Linux.
+
+## Measured on Windows (one R9700, driver 32.0.23002.1006, 2026-12-04)
+
+The configuration below, through the gateway, thinking off, 600-token answers (900
+for edits). Load time is 16 s.
+
+| Requests at once | New code, total tok/s | Prose, total tok/s | Rewriting a file, total tok/s |
+|---:|---:|---:|---:|
+| 1 | 228-233 | 163-168 | 435-445 |
+| 4 | 560 | 433-442 | not run |
+| 8 | 798-836 | 684-695 | 1,161-1,201 |
+
+- Prompt reading: about 9,500 tok/s for one 96K prompt, 8,900 tok/s for eight at once.
+- Eight 96K conversations: the first turn took 89 s in all, the next turn 5.3 s.
+- `draft_tokens: 2` beat 3 by about 8-13% at 8 requests. Suffix drafting nearly
+  doubled file rewrites (222 to 440 tok/s for one request) and cost nothing elsewhere.
+- `i4r` KV used 5.7 GiB against 9.4 GiB for `i8` at the same speed. Both found 160 of
+  160 facts in 66K-token prompts. That is a recall check, not a full quality benchmark.
+- With `i8`, 8 slots need `--gpu-headroom-mib 1500`; at 900 the load ran out of VRAM.
+- Thinking, tool calls, streaming, one image and unload were checked. There was no GPU
+  reset. Long soaks were not run.
 
 ## What was checked without the GPU (2026-12-04)
 
-- This file's tables load in 2.5.0, and every operation of its graph resolves to a
-  `gfx1201` kernel. One router kernel per layer needs a real card to initialise, so
-  that step is untested.
 - MiniCPM5-2B on the CPU kernels, through the gateway: thinking on and off, tool
   calls, streaming, concurrent requests, Responses, JSON schema, context overflow,
   unload and reload.
@@ -66,21 +87,21 @@ reports about 20.5 GiB on the card, and 168-231 tok/s for one request and
   role: conversation
   residency: managed
   admission_pool: conversation
-  concurrency_limit: 4
-  memory_required_mb: 4096
+  concurrency_limit: 8
+  memory_required_mb: 10240
   eviction_eligible: true
   context_size: 100000        # the longest one request may be
-  n_slots: 4                  # requests that run together
-  min_slots: 4
+  n_slots: 8                  # requests that run together
+  min_slots: 8
   vram_required_mb: 30000
   has_vision: true
   speculative:
     type: mtp
-    draft_tokens: 3
+    draft_tokens: 2
   artifacts:
     model: C:/InferDeck/models/radiance/qwen4-35b-a3b-iq4r-v4.rad
-    kv_cache_dtype: i8
-    options: "--ngram-placement disk --prefix-cache-mib 1024"
+    kv_cache_dtype: i4r
+    options: "--ngram-placement disk --prefix-cache-mib 4096 --gpu-headroom-mib 1500 --draft-suffix on --draft-suffix-max 6"
   reasoning:
     supported: true
     efforts: [low, high, xhigh]
