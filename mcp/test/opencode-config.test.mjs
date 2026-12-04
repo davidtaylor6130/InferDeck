@@ -92,9 +92,10 @@ const liveFixture = { models: [
 
 function apply(config, edits) {
   const result = structuredClone(config);
-  for (const { path, value, remove } of edits) {
+  for (const { path, value, remove, only_if_missing: onlyIfMissing } of edits) {
     let node = result;
     for (const key of path.slice(0, -1)) node = node[key] ??= {};
+    if (onlyIfMissing && Object.hasOwn(node, path.at(-1))) continue;
     if (remove) delete node[path.at(-1)];
     else node[path.at(-1)] = value;
   }
@@ -128,6 +129,19 @@ test('updates an existing config without touching unrelated settings', async () 
   assert.ok(plan.warnings.some((warning) => warning.includes('agent.title') && warning.includes('minimal')));
   const again = await update(next);
   assert.deepEqual([again.upToDate, again.edits], [true, []]);
+});
+
+test('edits single keys and never overwrites what the caller left out', async () => {
+  const onDisk = { provider: { inferdeck: { options: { baseURL: 'http://host/v1', apiKey: 'secret' }, models: {
+    normal: { name: 'Mine', options: { topK: 5 }, headers: { a: 'b' }, limit: { context: 1, output: 1 } },
+  } } } };
+  const trimmed = await update({ provider: { inferdeck: { models: { normal: { limit: { context: 1, output: 1 } } } } } });
+  const next = apply(onDisk, trimmed.edits);
+  assert.deepEqual(next.provider.inferdeck.options, onDisk.provider.inferdeck.options);
+  assert.deepEqual([next.provider.inferdeck.models.normal.options, next.provider.inferdeck.models.normal.headers], [{ topK: 5 }, { a: 'b' }]);
+  assert.equal(next.provider.inferdeck.models.normal.limit.context, 65536);
+  const omitted = apply(onDisk, (await update({ theme: 'x' })).edits);
+  assert.deepEqual(omitted.provider, onDisk.provider);
 });
 
 test('offers only the efforts a model accepts', async () => {

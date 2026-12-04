@@ -119,20 +119,26 @@ function planUpdate(current, { config, normal, small, usable }) {
   const live = new Map(usable.map((model) => [model.id, model]));
   const provider = asObject(asObject(current.provider)[PROVIDER]);
   const before = asObject(provider.models);
-  const after = {};
+  const hasProvider = isObject(asObject(current.provider)[PROVIDER]);
+  const modelPath = ['provider', PROVIDER, 'models'];
   for (const [id, generated] of Object.entries(config.provider[PROVIDER].models)) {
-    const existing = asObject(before[id]);
-    const kept = Object.fromEntries(Object.entries(existing).filter(([key]) => !MANAGED_MODEL_KEYS.includes(key)));
-    after[id] = { ...generated, ...kept };
-    if (!Object.hasOwn(before, id)) changes.added.push(id);
-    else if (!same(existing, after[id])) changes.updated.push(id);
+    if (!isObject(before[id])) {
+      changes.added.push(id);
+      if (hasProvider) edits.push({ path: [...modelPath, id], value: generated, only_if_missing: true });
+      continue;
+    }
+    const count = edits.length;
+    for (const key of MANAGED_MODEL_KEYS) {
+      if (same(before[id][key], generated[key])) continue;
+      edits.push({ path: [...modelPath, id, key], ...(generated[key] === undefined ? { remove: true } : { value: generated[key] }) });
+    }
+    if (edits.length > count) changes.updated.push(id);
   }
   changes.removed = Object.keys(before).filter((id) => !live.has(id));
-  if (!isObject(asObject(current.provider)[PROVIDER])) {
-    edits.push({ path: ['provider', PROVIDER], value: { ...config.provider[PROVIDER], models: after } });
+  for (const id of changes.removed) edits.push({ path: [...modelPath, id], remove: true });
+  if (!hasProvider) {
+    edits.push({ path: ['provider', PROVIDER], value: config.provider[PROVIDER], only_if_missing: true });
     warnings.push('The InferDeck provider is new in this config. Set INFERDECK_PUBLIC_URL and INFERDECK_API_KEY on this machine, or replace the placeholders, before starting OpenCode.');
-  } else if (!same(before, after)) {
-    edits.push({ path: ['provider', PROVIDER, 'models'], value: after });
   }
 
   const repair = (path, value, fallback) => {
@@ -177,7 +183,7 @@ function planUpdate(current, { config, normal, small, usable }) {
 const APPLY_STEPS = [
   'If edits is empty, change nothing and report that the config is up to date.',
   'Copy the config file to a backup next to it.',
-  'Apply only the listed edits to the original file: set value at path (creating parents), or delete the key when remove is true. Keep every other key, comment and secret exactly as it is.',
+  'Apply only the listed edits to the original file: set value at path (creating parents), or delete the key when remove is true. If only_if_missing is true and the path already exists in the file, skip that edit and call this tool again with that part included in current_config. Keep every other key, comment and secret exactly as it is.',
   'Run `opencode models inferdeck`. If it reports an error or lists no models, restore the backup and report the error.',
   'Tell the user what changed, pass on the warnings, and say that OpenCode must be restarted to load the new config.',
 ];
@@ -186,7 +192,7 @@ export function registerOpenCodeConfigTool(server, client) {
   server.registerTool(TOOL_NAME, {
     description: 'Use this when asked to create, update or sync an OpenCode config with the models InferDeck has now. '
       + 'To update a machine, read its OpenCode config (normally ~/.config/opencode/opencode.json or opencode.jsonc) and pass it as current_config. '
-      + 'Leave out secrets and provider options; they are not needed. The result lists the exact edits to make and the steps to apply them safely. '
+      + 'Include provider.inferdeck with its models, but replace secret values such as apiKey with a placeholder. The result lists the exact edits to make and the steps to apply them safely. '
       + 'Never replace an existing file with a generated one. Omit current_config only when the machine has no OpenCode config yet. This tool writes no files.',
     inputSchema: z.object({
       output_budget: z.object({
