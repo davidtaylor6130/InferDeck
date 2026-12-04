@@ -6,8 +6,8 @@ provider loads `radiance_embed.dll` and calls it through a small C ABI.
 
 It is separate from `vllm_radiance`, which embeds CPython and an older vLLM-based
 engine pinned to one Qwen3.8 profile. Both load AMD's HIP runtime under the same
-file name, so **one gateway process can use only one of the two**. The provider
-refuses to load rather than mix them.
+file name, so **one gateway process can use only one of the two**. Whichever
+loads second is refused; restart the gateway to switch.
 
 ## Status
 
@@ -93,7 +93,7 @@ for edits). Load time is 16 s.
   context_size: 100000        # the longest one request may be
   n_slots: 8                  # requests that run together
   min_slots: 8
-  vram_required_mb: 30000
+  vram_required_mb: 27500
   has_vision: true
   speculative:
     type: mtp
