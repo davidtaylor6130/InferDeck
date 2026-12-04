@@ -35,6 +35,27 @@ providers/
 `radiance.provider.dll` is built with the gateway. The `radiance/` folder comes
 from the engine tree. Point the `engine` artifact at another copy to test one.
 
+## Model file
+
+Radiance reads `.rad` containers, not GGUF. For Qwen4-35B-A3B on one R9700, use
+[davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4](https://huggingface.co/davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4):
+`qwen4-35b-a3b-iq4r-v4.rad`, 42,733,756,416 bytes, SHA-256
+`3e76979973a51a92bbe39a61369cee6d894073d73636d90eeea693e4591f70f5`. Its author
+reports about 20.5 GiB on the card, and 168-231 tok/s for one request and
+8,700-9,400 tok/s prompt reading on one R9700 under Linux. Windows is unmeasured.
+
+## What was checked without the GPU (2026-12-04)
+
+- This file's tables load in 2.5.0, and every operation of its graph resolves to a
+  `gfx1201` kernel. One router kernel per layer needs a real card to initialise, so
+  that step is untested.
+- MiniCPM5-2B on the CPU kernels, through the gateway: thinking on and off, tool
+  calls, streaming, concurrent requests, Responses, JSON schema, context overflow,
+  unload and reload.
+- The engine's scheduler, memory, sampler and server tests. The one-process-per-card
+  mode for several cards (`--process-per-card`) fails its tests in this merge; do
+  not use it.
+
 ## Configuration
 
 ```yaml
@@ -42,6 +63,12 @@ from the engine tree. Point the `engine` artifact at another copy to test one.
   family: qwen4
   runtime: radiance
   compute: rocm_gpu
+  role: conversation
+  residency: managed
+  admission_pool: conversation
+  concurrency_limit: 4
+  memory_required_mb: 4096
+  eviction_eligible: true
   context_size: 100000        # the longest one request may be
   n_slots: 4                  # requests that run together
   min_slots: 4
