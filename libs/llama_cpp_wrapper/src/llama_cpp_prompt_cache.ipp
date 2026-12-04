@@ -129,6 +129,8 @@ Result<ChatTemplateResult> LlamaCppModel::apply_chat_template(
   result.media = std::move(media);
   result.stop_strings = chat_params.additional_stops;
   result.parser_params = common_chat_parser_params(chat_params);
+  result.parser_params.generation_prompt =
+      common_chat_input_tokenize(vocab_, chat_params.generation_prompt);
   result.parser_params.parser = std::move(chat_params.parser);
   result.parse_tool_calls = !inputs.tools.empty() && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE;
   result.stop_strings.insert(result.stop_strings.end(), req.stop.begin(),

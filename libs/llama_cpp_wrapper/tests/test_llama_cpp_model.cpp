@@ -118,6 +118,31 @@ TEST_CASE("LlamaCppModel: reasoning effort reaches chat template inputs",
   CHECK(max_inputs.chat_template_kwargs.at("reasoning_effort") == "\"xhigh\"");
 }
 
+TEST_CASE("LlamaCppModel: disabled thinking drops the default effort",
+          "[unit][llama]") {
+  inferdeck::model::ModelInfo info;
+  info.name = "qwen4-35b-a3b";
+  info.reasoning.supported = true;
+  info.reasoning.none_disables = true;
+  info.reasoning.efforts = {"low", "high", "xhigh"};
+  info.reasoning.default_effort = "high";
+  inferdeck::inference::GenerationRequest request;
+  request.prompt = "hello";
+  request.reasoning_effort = "high";
+  request.enable_reasoning = false;
+  LlamaChatAdapterOptions options;
+  options.supports_thinking = true;
+  auto adapted = adapt_generation_request(request, info, options);
+  REQUIRE(adapted.has_value());
+  CHECK_FALSE(adapted->inputs.enable_thinking);
+  CHECK_FALSE(adapted->inputs.chat_template_kwargs.contains("reasoning_effort"));
+  request.enable_reasoning = true;
+  adapted = adapt_generation_request(request, info, options);
+  REQUIRE(adapted.has_value());
+  CHECK(adapted->inputs.enable_thinking);
+  CHECK(adapted->inputs.chat_template_kwargs.at("reasoning_effort") == "\"high\"");
+}
+
 TEST_CASE("LlamaCppModel: unsupported reasoning effort is rejected",
           "[llama][reasoning]") {
   ModelInfo info;
