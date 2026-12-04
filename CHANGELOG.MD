@@ -6,13 +6,22 @@
 - Inkling 2 Mini (`inkling2_loop`) support through the `llama_cpp` runtime:
   text, vision, tool calls and reasoning effort. See `docs/inkling-2-mini.md`.
 
+- Qwen4-35B-A3B support through the `llama_cpp` runtime. See
+  `docs/qwen4-35b-a3b.md`.
+- The MCP tool `GrabOpenCodeConfig` can update an existing OpenCode config.
+  Given `current_config`, it returns only the edits needed to match InferDeck's
+  models and aliases, and repairs references to removed models.
+
 ### Changed
+- Generated OpenCode models list only the reasoning efforts InferDeck accepts.
+- An alias with fallbacks advertises only the reasoning efforts every candidate
+  accepts. Alias names also match when only their case differs.
 - While a Vulkan context is open the gateway touches the GPU every 5 seconds
   (`GGML_VK_KEEPALIVE`, unless already set) so Windows does not page an idle
   model out of VRAM. Set `GGML_VK_KEEPALIVE=0` to turn it off.
-- llama.cpp `d92ea9bb1` to `8a97fa98a`, the upstream merge of the Vulkan
-  SCALE fix ggml-org/llama.cpp#32735, which roughly triples Inkling 2 Mini
-  decode on Vulkan.
+- llama.cpp `d92ea9bb1` to `a4e5552db`. This adds Qwen4 and includes the
+  Vulkan SCALE fix ggml-org/llama.cpp#32735, which roughly triples Inkling 2
+  Mini decode on Vulkan.
 - A reasoning config may list `none` as an effort tier when `none_disables` is
   true. The `none` request then reaches the chat template as
   `reasoning_effort: "none"` instead of dropping the variable, for templates
