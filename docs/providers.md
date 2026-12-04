@@ -38,6 +38,7 @@ modality, is a provider DLL loaded from `providers/` next to
 | `sherpa_onnx` | `sherpa_onnx.provider.dll` (+ `sherpa-onnx-c-api.dll`, `onnxruntime*.dll`, `libmp3lame.DLL`) | speech, transcription |
 | `windows_sapi` | `windows_sapi.provider.dll` | speech |
 | `vllm_radiance` | `vllm_radiance.provider.dll` (+ `python312.dll`) | text (embedded CPython vLLM/Radiance) |
+| `radiance` | `radiance.provider.dll` (+ the `radiance/` engine folder) | text, vision (Radiance C++/HIP engine, [radiance.md](radiance.md)) |
 
 Each ggml runtime links its own static llama.cpp/ggml, so any one DLL can be
 rebuilt from a newer upstream and swapped without touching the gateway or the
@@ -328,6 +329,7 @@ Proven in `ctest -L unit` without a GPU:
 | `provider_tests`, `provider_check_echo` | `echo.provider.dll` | SDK reference: chat, stream, tools, reasoning, logprobs, request progress, vision blobs, embeddings, decisions, status queries, resize, cancel, rejected options |
 | `provider_check_echo_v1` | `echo_v1.provider.dll` | raw v1 table |
 | `provider_dll_windows_sapi` | `windows_sapi.provider.dll` | real Windows SAPI speech (CPU) |
+| `radiance_wrapper_tests`, `provider_dll_radiance` | `radiance.provider.dll` | real adapter on a stub engine DLL: streaming, tools, errors, cancel, reload |
 | `provider_dll_vllm_radiance` | `vllm_radiance.provider.dll` | real Radiance; `init` starts CPython; `--no-load` |
 | `provider_dll_stable_diffusion_cpp` | stub build | real backend source, stubbed stable-diffusion.cpp |
 | `provider_dll_ltx_video_cpp` | stub build | real backend source, stubbed stable-diffusion.cpp video |

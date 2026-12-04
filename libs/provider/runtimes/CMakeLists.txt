@@ -106,6 +106,15 @@ if(TARGET vllm_radiance_wrapper)
     list(APPEND _runtime_targets inferdeck-provider-vllm_radiance)
 endif()
 
+if(TARGET radiance_wrapper)
+    inferdeck_add_provider(inferdeck-provider-radiance RUNTIME radiance
+        SOURCES radiance_provider.cpp LIBRARIES radiance_wrapper)
+    target_compile_definitions(inferdeck-provider-radiance PRIVATE INFERDECK_PROVIDER_VERSION="${PROJECT_VERSION}")
+    inferdeck_provider_check_test(provider_dll_radiance inferdeck-provider-radiance --artifact model=stub.rad
+        --artifact engine=${CMAKE_BINARY_DIR}/radiance-stub)
+    list(APPEND _runtime_targets inferdeck-provider-radiance)
+endif()
+
 # Building the gateway builds every runtime DLL beside it.
 add_custom_target(inferdeck-runtime-providers DEPENDS ${_runtime_targets})
 add_dependencies(inferdeck-gateway inferdeck-runtime-providers)

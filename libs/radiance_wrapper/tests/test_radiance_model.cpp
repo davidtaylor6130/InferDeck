@@ -1,0 +1,188 @@
+#include <atomic>
+#include <thread>
+
+#include <catch2/catch_test_macros.hpp>
+#include <nlohmann/json.hpp>
+
+#include "radiance_wrapper/radiance_model.hpp"
+#include "radiance_wrapper/radiance_request.hpp"
+
+using namespace inferdeck;
+using nlohmann::json;
+
+namespace {
+
+model::ModelInfo info()
+{
+    model::ModelInfo value;
+    value.name = "qwen4";
+    value.runtime = "radiance";
+    value.n_slots = 2;
+    value.context_size = 100000;
+    value.mtp_enabled = true;
+    value.mtp_draft_tokens = 3;
+    value.artifacts = {{"model", "stub.rad"}, {"engine", RADIANCE_STUB_DIR}, {"kv_cache_dtype", "i8"},
+                       {"options", "--ngram-placement disk  --prefix-cache-mib 2048"}};
+    value.reasoning.supported = true;
+    value.reasoning.efforts = {"low", "high", "xhigh"};
+    value.reasoning.default_effort = "high";
+    value.reasoning.none_disables = true;
+    value.reasoning.aliases = {{"medium", "high"}};
+    return value;
+}
+
+model::InferenceRequest ask(const std::string& text)
+{
+    model::InferenceRequest request;
+    request.messages.emplace_back("user", text);
+    return request;
+}
+
+json wire_body(const model::InferenceRequest& request)
+{
+    const auto wire = radiance_wrapper::to_wire(info(), request);
+    REQUIRE(wire);
+    return json::parse(wire->body);
+}
+
+}
+
+TEST_CASE("engine options carry the typed settings and the free-form ones")
+{
+    const auto options = radiance_wrapper::engine_options(info());
+    REQUIRE(options);
+    CHECK(*options == std::vector<std::string>{"--model", "stub.rad", "--max-num-seqs", "2", "--max-model-len", "100000",
+                                               "--num-speculative-tokens", "3", "--kv-cache-dtype", "i8",
+                                               "--ngram-placement", "disk", "--prefix-cache-mib", "2048"});
+    auto bare = info();
+    bare.artifacts.erase("model");
+    CHECK_FALSE(radiance_wrapper::engine_options(bare));
+}
+
+TEST_CASE("reasoning settings follow the model's configuration")
+{
+    auto request = ask("hi");
+    CHECK(wire_body(request)["chat_template_kwargs"]["reasoning_effort"] == "high");
+    request.reasoning_effort = "medium";
+    CHECK(wire_body(request)["chat_template_kwargs"]["reasoning_effort"] == "high");
+    request.reasoning_effort = "none";
+    CHECK(wire_body(request)["chat_template_kwargs"] == json{{"enable_thinking", false}});
+    request.reasoning_effort.reset();
+    request.enable_reasoning = false;
+    CHECK(wire_body(request)["chat_template_kwargs"] == json{{"enable_thinking", false}});
+    request.enable_reasoning.reset();
+    request.reasoning_effort = "extreme";
+    CHECK_FALSE(radiance_wrapper::to_wire(info(), request));
+}
+
+TEST_CASE("messages, images and tools reach the wire")
+{
+    auto request = ask("look");
+    request.messages[0].content.emplace_back(inference::ImageContent{{std::byte{'M'}, std::byte{'a'}}, "image/png", ""});
+    inference::Message call;
+    call.role = inference::MessageRole::Assistant;
+    call.reasoning = "hm";
+    call.tool_calls.push_back({"c1", "look", "{}"});
+    request.messages.push_back(call);
+    inference::Message result("tool", "done");
+    result.tool_call_id = "c1";
+    request.messages.push_back(result);
+    request.tools.push_back({"look", "looks", R"({"type":"object"})"});
+    request.tool_choice = {inference::ToolChoiceKind::Function, "look"};
+    const json body = wire_body(request);
+    CHECK(body["messages"][0]["content"][1]["image_url"]["url"] == "data:image/png;base64,TWE=");
+    CHECK(body["messages"][1]["content"].is_null());
+    CHECK(body["messages"][1]["reasoning_content"] == "hm");
+    CHECK(body["messages"][1]["tool_calls"][0]["function"]["name"] == "look");
+    CHECK(body["messages"][2]["tool_call_id"] == "c1");
+    CHECK(body["tool_choice"]["function"]["name"] == "look");
+    request.tools[0].parameters_schema = "{";
+    CHECK_FALSE(radiance_wrapper::to_wire(info(), request));
+}
+
+TEST_CASE("a model loads, streams, calls tools, fails cleanly, cancels and reloads")
+{
+    radiance_wrapper::RadianceModel model(info());
+    CHECK_FALSE(model.acquire_slot());
+    for (int round = 0; round < 2; ++round)
+    {
+        REQUIRE(model.load());
+        const auto slot = model.acquire_slot();
+        REQUIRE(slot);
+        CHECK(model.n_free_slots() == 1);
+
+        std::string streamed;
+        auto request = ask("hi");
+        request.progress = std::make_shared<inference::RequestProgress>();
+        auto result = model.predict_stream(*slot, request, [&](const model::InferenceDelta& delta)
+        {
+            streamed += delta.content;
+            return true;
+        }, nullptr);
+        REQUIRE(result);
+        CHECK(streamed == "Hello there");
+        CHECK(result->text == streamed);
+        CHECK(result->reasoning_text == "think");
+        CHECK(result->finish_reason == "stop");
+        CHECK(result->prompt_tokens == 9);
+        CHECK(result->cached_prompt_tokens == 4);
+        CHECK(result->completion_tokens == 5);
+        CHECK(result->mtp_accepted_tokens == 3);
+        CHECK(request.progress->cached_tokens.load() == 4);
+
+        request = ask("use a tool");
+        request.tools.push_back({"look", "", "{}"});
+        result = model.predict(*slot, request);
+        REQUIRE(result);
+        REQUIRE(result->tool_calls.size() == 1);
+        CHECK(result->tool_calls[0].id == "c1");
+        CHECK(result->tool_calls[0].function_arguments == R"({"a":1})");
+        CHECK(result->finish_reason == "tool_calls");
+
+        result = model.predict(*slot, ask("this is too long"));
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == foundation::ErrorCode::ContextLengthExceeded);
+        result = model.predict(*slot, ask("break the engine"));
+        REQUIRE_FALSE(result);
+        CHECK(result.error().message == "device fault");
+
+        result = model.predict_stream(*slot, ask("hi"), [](const model::InferenceDelta&) { return false; }, nullptr);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == foundation::ErrorCode::Cancelled);
+
+        std::atomic<bool> cancel{false};
+        std::jthread stopper([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); cancel.store(true); });
+        result = model.predict_cancellable(*slot, ask("wait forever"), &cancel);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == foundation::ErrorCode::Cancelled);
+
+        REQUIRE(model.release_slot(*slot));
+        CHECK_FALSE(model.release_slot(*slot));
+        REQUIRE(model.unload());
+        CHECK_FALSE(model.is_loaded());
+    }
+}
+
+TEST_CASE("the engine home defaults to the engine folder")
+{
+    radiance_wrapper::RadianceModel model(info());
+    REQUIRE(model.load());
+    const auto slot = model.acquire_slot();
+    const auto result = model.predict(*slot, ask("echo the request"));
+    REQUIRE(result);
+    const json echoed = json::parse(result->text);
+    CHECK(echoed["path"] == "/v1/chat/completions");
+    const auto options = echoed["options"].get<std::vector<std::string>>();
+    CHECK(options[options.size() - 2] == "--radiance-home");
+    REQUIRE(model.release_slot(*slot));
+}
+
+TEST_CASE("a model that cannot load says why")
+{
+    auto missing = info();
+    missing.artifacts["model"] = "missing.rad";
+    radiance_wrapper::RadianceModel model(missing);
+    const auto loaded = model.load();
+    REQUIRE_FALSE(loaded);
+    CHECK(loaded.error().message.find("no such container") != std::string::npos);
+}

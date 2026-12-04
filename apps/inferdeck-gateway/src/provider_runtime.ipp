@@ -46,7 +46,7 @@ void install_gateway_providers(const inferdeck::gateway::GatewayConfig& cfg,
             g_runtime_factories[statuses[index].runtime] = g_plugins.providers[index].factory;
         }
     }
-    for (const std::string runtime : {"llama_cpp", "vllm_radiance", "jev_style", "stable_diffusion_cpp",
+    for (const std::string runtime : {"llama_cpp", "vllm_radiance", "radiance", "jev_style", "stable_diffusion_cpp",
                                       "ace_step_cpp", "ltx_video_cpp", "whisper_cpp", "sherpa_onnx",
                                       "windows_sapi"})
     {

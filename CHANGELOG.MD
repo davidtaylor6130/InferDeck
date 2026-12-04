@@ -8,6 +8,8 @@
 
 - Qwen4-35B-A3B support through the `llama_cpp` runtime. See
   `docs/qwen4-35b-a3b.md`.
+- The `radiance` runtime: text models on the native Radiance C++/HIP engine,
+  in-process, for RDNA4 cards. See `docs/radiance.md`.
 - The MCP tool `GrabOpenCodeConfig` can update an existing OpenCode config.
   Given `current_config`, it returns only the edits needed to match InferDeck's
   models and aliases, and repairs references to removed models.
