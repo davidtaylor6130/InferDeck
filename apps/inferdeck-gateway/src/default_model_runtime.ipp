@@ -28,6 +28,8 @@ void record_gpu_lost_restart() {
     if (!out) foundation::LOG_WARN("gpu_lost_stamp_write_failed", "path={}", gpu_lost_stamp_path().string());
 }
 
+fs::path model_load_marker_path() { return executable_dir() / "default-model-load.pending"; }
+
 bool gpu_backoff_active(const model::BackendCoordinator& coordinator) {
     if (coordinator.get_loaded_model()) g_gpu_backoff_until.store(0);
     return g_gpu_backoff_until.load() > unix_seconds();
@@ -35,6 +37,10 @@ bool gpu_backoff_active(const model::BackendCoordinator& coordinator) {
 
 void configure_gpu_lost_backoff(inferdeck::gateway::GatewayDeps& deps) {
     static bool first_boot = true;
+    if (std::error_code error; first_boot && fs::remove(model_load_marker_path(), error)) {
+        foundation::LOG_WARN("default_model_load_interrupted", "counted_as=gpu_lost_restart");
+        record_gpu_lost_restart();
+    }
     if (const auto until = std::exchange(first_boot, false)
             ? inferdeck::gateway::gpu_backoff_until(read_gpu_lost_stamps(), unix_seconds())
             : std::nullopt) {
@@ -118,10 +124,13 @@ std::thread start_default_model_loader(model::BackendCoordinator& coordinator,
         options.prepare = [&coordinator, default_model, aborted] {
             return coordinator.swap_to_cancellable(default_model, std::chrono::minutes{5}, aborted);
         };
+        std::ofstream(model_load_marker_path()) << unix_seconds();
         auto slot = coordinator.acquire_slot(default_model, options);
         auto loaded = slot
             ? coordinator.release_slot(default_model, *slot)
             : foundation::Err<void>(slot.error().code, slot.error().message);
+        std::error_code marker_error;
+        fs::remove(model_load_marker_path(), marker_error);
         if (loaded) {
             foundation::LOG_INFO("default_model_load_complete", "name={}", default_model);
         } else {
