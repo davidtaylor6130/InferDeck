@@ -103,7 +103,14 @@ Execution uses independent per-model slots and does not hold the coordinator
 mutex. Lifecycle loads, resizes, and evictions remain serialized because
 overlapping native model initialization is unsafe.
 
-For a resident model with calibrated `vram_fixed_mb` and `vram_per_slot_mb`, the planner may reduce slots down to `min_slots`. It never guesses slot savings. Active models are not resized or evicted. If preparation fails, the coordinator preserves or restores the previous usable residency where possible and returns a typed error.
+For a resident model with calibrated `vram_fixed_mb` and `vram_per_slot_mb`, the planner may reduce slots down to `min_slots`. It never guesses slot savings. It resizes once, to the largest slot count that makes room, and not at all when even `min_slots` would not.
+
+Resizing reloads some models, so both directions compare measured costs:
+
+- **Shrink or evict:** each costs one reload. A model that loads in under 5 s is shrunk. A slower one is evicted the first time, and shrunk when it is needed to make room again within 30 minutes of that eviction.
+- **Grow back:** a shrunk model grows to `n_slots` when the requests running and waiting would finish sooner that way, after counting the reload and re-reading the prompts. Time already lost waiting for a slot is added to the saving, and forgotten after 30 minutes. Until then, requests wait for a free slot. Growing needs the model to be idle, so new requests are held back once it pays, and idle co-resident models are evicted if their VRAM is needed.
+
+Active models are not resized or evicted. If preparation fails, the coordinator preserves or restores the previous usable residency where possible and returns a typed error.
 
 Automatic unified context pooling is measured and bounded. It preserves each request context limit, shares capacity within a model, and may reclaim idle slot cache. Recreating an idle context keeps model weights and a vision projector resident but clears that slot cache. Active slots are protected.
 

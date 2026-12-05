@@ -35,7 +35,8 @@ providers/
 ```
 
 `radiance.provider.dll` is built with the gateway. The `radiance/` folder comes
-from the engine tree. All four kernel libraries are needed: without `libgeneric.dll`
+from the engine repository; `runtimes/radiance_2.5.0/README.md` names the commit and
+how to build it. All four kernel libraries are needed: without `libgeneric.dll`
 the load fails with `unsupported`. Point the `engine` artifact at another copy to test one.
 
 ## Model file
@@ -94,6 +95,8 @@ for edits). Load time is 16 s.
   n_slots: 8                  # requests that run together
   min_slots: 1
   vram_required_mb: 27500
+  vram_fixed_mb: 20600        # measured: the model without conversations
+  vram_per_slot_mb: 760       # one 100K conversation with the i4r cache
   has_vision: true
   speculative:
     type: mtp
@@ -120,8 +123,10 @@ for edits). Load time is 16 s.
 | `artifacts.options` | passed through, split on spaces |
 | `artifacts.engine` | the engine folder; default `radiance/` beside the provider |
 
-`min_slots` has no effect here: the engine's memory is fixed when it loads, so a
-smaller minimum does not free VRAM for another model.
+The engine's memory is fixed when it loads, so changing the slot count reloads it
+(about 17 s) and clears its saved conversations. With `vram_fixed_mb` and
+`vram_per_slot_mb` set, the gateway does that when it pays; the rules are in
+`architecture.md`. Without them the slot count is fixed.
 
 After both the HIP and Vulkan runtimes have loaded once, about 420 MB of VRAM stays in
 use until the gateway restarts. Declare measured VRAM needs, not round numbers: a
