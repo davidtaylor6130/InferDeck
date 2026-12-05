@@ -95,6 +95,8 @@ void install_gpu_lost_handler() {
             hard_exit(gpu_lost_exit_code);
         }).detach();
         foundation::LOG_FATAL("gpu_device_lost_restart", "runtime={} error={}", runtime, message);
+        std::error_code marker_error;
+        fs::remove(model_load_marker_path(), marker_error);
         record_gpu_lost_restart();
         g_stop.store(true);
         if (auto* coordinator = g_coordinator.load()) coordinator->request_shutdown();

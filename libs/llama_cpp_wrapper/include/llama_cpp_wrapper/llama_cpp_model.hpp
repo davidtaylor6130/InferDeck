@@ -201,6 +201,7 @@ private:
   inferdeck::foundation::Result<void> drain_task(SlotTask& task, const OnToken& on_token);
 
   inferdeck::model::ModelInfo info_;
+  const int configured_slots_{info_.n_slots};
   LlamaCppConfig cfg_;
   std::atomic<bool> loaded_{false};
   std::atomic<bool> compute_degraded_{false};

@@ -64,6 +64,19 @@ TEST_CASE("Llama sampler full-context history windows survive current llama.cpp"
   CHECK(sampling.dry_penalty_last_n == 0);
 }
 
+TEST_CASE("LlamaCppModel: a shrunk model can grow back to its configured slots", "[llama][slots]") {
+  inferdeck::model::ModelInfo info;
+  info.name = "elastic";
+  info.n_slots = 4;
+  info.min_slots = 1;
+  info.vram_fixed_mb = 1000;
+  info.vram_per_slot_mb = 100;
+  LlamaCppModel model(std::move(info));
+  REQUIRE(model.resize_slots(1));
+  REQUIRE(model.resize_slots(4));
+  CHECK_FALSE(model.resize_slots(5));
+}
+
 TEST_CASE("LlamaCppModel: version string non-empty", "[llama][meta]") {
   REQUIRE_FALSE(LlamaCppModel::version().empty());
 }

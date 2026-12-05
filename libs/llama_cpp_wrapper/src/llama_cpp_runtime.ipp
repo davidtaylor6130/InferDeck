@@ -1216,7 +1216,7 @@ int LlamaCppModel::estimate_vram_mb(int slots) const noexcept {
 Result<void> LlamaCppModel::resize_slots(int slots) {
   if (info_.concurrency_auto) return Result<void>(std::unexpect,
       make_error(ErrorCode::Unavailable, "automatic sequence capacity is fitted at load time"));
-  if (slots < info_.min_slots || slots > info_.n_slots) {
+  if (slots < info_.min_slots || slots > configured_slots_) {
     return Result<void>(std::unexpect,
         make_error(ErrorCode::InvalidArgument, "invalid slot capacity: " + std::to_string(slots)));
   }

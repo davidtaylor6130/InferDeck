@@ -264,16 +264,25 @@ foundation::Result<int> BackendCoordinator::acquire_slot(
             }
         }
         if (!slot_blocked_since && it->second->n_free_slots() == 0) slot_blocked_since = now;
+        if (slot_growth_holds_locked(name, now)) {
+            ModelCost& cost = model_costs_[name];
+            if (cost.hold_since == time_point{}) cost.hold_since = now;
+            const std::chrono::duration<double, std::milli> limit{std::max(10000.0, 2.0 * cost.request_ms)};
+            if (now - cost.hold_since > limit) {
+                cost.grow_after = now + std::chrono::minutes{1};
+                cost.hold_since = {};
+                cv_.notify_all();
+                continue;
+            }
+            if (!slot_blocked_since) slot_blocked_since = now;
+            cv_.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds{100}));
+            continue;
+        }
         if (!resizing_models_.contains(name) && admission_pool_allows_locked(name) && waiter_is_next_locked(waiter_id, now)) {
             if (slot_growth_pays_locked(name, now)) {
-                const auto active = active_requests_by_model_.find(name);
-                if (active == active_requests_by_model_.end() || active->second == 0) {
-                    lock.unlock();
-                    grow_slots(name, opts.cancelled);
-                    lock.lock();
-                } else {
-                    cv_.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds{100}));
-                }
+                lock.unlock();
+                grow_slots(name, opts.cancelled);
+                lock.lock();
                 continue;
             }
             auto slot = it->second->acquire_slot();
@@ -290,11 +299,10 @@ foundation::Result<int> BackendCoordinator::acquire_slot(
                     cv_.notify_all();
                     return lease;
                 }
+                model_costs_[name].hold_since = {};
                 if (slot_blocked_since && it->second->n_slots() < it->second->info().n_slots) {
-                    ModelCost& cost = model_costs_[name];
-                    if (now - cost.waited_at > k_cost_memory) cost.waited_ms = 0.0;
-                    cost.waited_ms += std::chrono::duration<double, std::milli>(now - *slot_blocked_since).count();
-                    cost.waited_at = now;
+                    add_wait(model_costs_[name],
+                             std::chrono::duration<double, std::milli>(now - *slot_blocked_since).count(), now);
                 }
                 erase_waiter_locked(waiter_id);
                 cv_.notify_all();
@@ -314,8 +322,37 @@ bool BackendCoordinator::slot_growth_pays_locked(const std::string& name, time_p
     const auto active = active_requests_by_model_.find(name);
     const auto waiting = std::count_if(waiters_.begin(), waiters_.end(),
                                        [&name](const SlotWaiter& waiter) { return waiter.model == name; });
-    return growing_pays(cost->second, it->second->n_slots(), info.n_slots,
-                        static_cast<int>(waiting) + (active == active_requests_by_model_.end() ? 0 : active->second));
+    const int slots = it->second->n_slots();
+    const int requests = static_cast<int>(waiting) + (active == active_requests_by_model_.end() ? 0 : active->second);
+    if (!growing_pays(cost->second, slots, info.n_slots, requests)) return false;
+    int missing = it->second->estimate_vram_mb(info.n_slots) - it->second->estimate_vram_mb(slots) - available_vram_locked();
+    double evict_ms = 0.0;
+    for (const auto& [other, instance] : instances_) {
+        if (missing <= 0) break;
+        if (other == name || !yields_for_growth_locked(other, now)) continue;
+        missing -= instance->estimate_vram_mb(instance->n_slots());
+        const auto other_cost = model_costs_.find(other);
+        if (other_cost != model_costs_.end()) evict_ms += other_cost->second.load_ms;
+    }
+    return missing <= 0 && growing_pays(cost->second, slots, info.n_slots, requests, evict_ms);
+}
+
+bool BackendCoordinator::slot_growth_holds_locked(const std::string& name, time_point now) const {
+    const auto active = active_requests_by_model_.find(name);
+    return active != active_requests_by_model_.end() && active->second > 0 && slot_growth_pays_locked(name, now);
+}
+
+bool BackendCoordinator::yields_for_growth_locked(const std::string& name, time_point now) const {
+    const auto it = instances_.find(name);
+    if (it == instances_.end() || !it->second || !it->second->is_loaded() || resizing_models_.contains(name) ||
+        draining_models_.contains(name) || it->second->estimate_vram_mb(it->second->n_slots()) <= 0 ||
+        !it->second->info().eviction_eligible || it->second->info().residency == ResidencyPolicy::Always) return false;
+    const auto active = active_requests_by_model_.find(name);
+    if (active != active_requests_by_model_.end() && active->second > 0) return false;
+    if (std::any_of(waiters_.begin(), waiters_.end(),
+                    [&name](const SlotWaiter& waiter) { return waiter.model == name; })) return false;
+    const auto use = model_use_.find(name);
+    return use == model_use_.end() || now - std::max(use->second.loaded, use->second.last_used) >= swap_hold_;
 }
 
 foundation::Result<void> BackendCoordinator::release_slot(
@@ -681,6 +718,7 @@ bool BackendCoordinator::waiter_is_actionable_locked(
         if (another_prepare) return false;
         return true;
     }
+    if (slot_growth_holds_locked(waiter.model, clock::now())) return false;
     return backend->second->n_free_slots() > 0 || waiter.demand_prepared;
 }
 

@@ -1783,8 +1783,14 @@ TEST_CASE("Slot policy weighs reloads against waiting", "[model][residency][slot
     cost.waited_ms = 30000;
     CHECK(growing_pays(cost, 1, 8, 2));
     CHECK_FALSE(growing_pays(cost, 1, 8, 1));
+    cost.waited_ms = 0;
+    CHECK_FALSE(growing_pays(cost, 1, 8, 8, 60000));
     cost.request_ms = 0;
     CHECK_FALSE(growing_pays(cost, 1, 8, 8));
+    const auto start = ModelCost::clock::now();
+    add_wait(cost, 10000, start);
+    add_wait(cost, 0, start + std::chrono::minutes{60});
+    CHECK(cost.waited_ms < 100);
 
     const auto now = ModelCost::clock::now();
     CHECK_FALSE(shrinking_pays(cost, now));
@@ -1858,6 +1864,11 @@ TEST_CASE("BackendCoordinator: shrinks once and grows back only when waiting cos
         }
         std::this_thread::sleep_for(std::chrono::milliseconds{150});
         REQUIRE(coordinator.release_slot("big", *first));
+        AcquireSlotOptions brief;
+        brief.timeout = std::chrono::seconds{1};
+        const auto other = coordinator.acquire_slot("small", brief);
+        REQUIRE(other);
+        REQUIRE(coordinator.release_slot("small", *other));
         REQUIRE(coordinator.release_slot("big", *second));
         for (auto& slot : queued) CHECK(slot.get());
         CHECK(big->n_slots() == (measured ? 4 : 2));

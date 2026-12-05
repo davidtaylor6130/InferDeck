@@ -451,7 +451,12 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
             resizing_models_.erase(candidate);
             return priority_allowed;
         }
-        auto resized = backend->resize_slots(next_slots, control);
+        foundation::Result<void> resized;
+        try {
+            resized = backend->resize_slots(next_slots, control);
+        } catch (...) {
+            resized = foundation::Err<void>(foundation::ErrorCode::Internal, "resize threw");
+        }
         {
             std::unique_lock<std::mutex> lock(mutex_);
             if (resized) {
@@ -574,14 +579,7 @@ void BackendCoordinator::grow_slots(const std::string& name, const std::function
                 break;
             }
             for (const auto& [other, instance] : instances_) {
-                const auto busy = active_requests_by_model_.find(other);
-                const auto use = model_use_.find(other);
-                if (other != name && instance && instance->is_loaded() &&
-                    instance->estimate_vram_mb(instance->n_slots()) > 0 && instance->info().eviction_eligible &&
-                    instance->info().residency != ResidencyPolicy::Always &&
-                    (busy == active_requests_by_model_.end() || busy->second == 0) &&
-                    (use == model_use_.end() ||
-                     clock::now() - std::max(use->second.loaded, use->second.last_used) >= swap_hold_)) {
+                if (other != name && yields_for_growth_locked(other, clock::now())) {
                     candidate = other;
                     break;
                 }
@@ -596,14 +594,18 @@ void BackendCoordinator::grow_slots(const std::string& name, const std::function
         resized = backend->resize_slots(slots, control);
     } catch (const std::exception& error) {
         resized = foundation::Err<void>(foundation::ErrorCode::Internal, error.what());
+    } catch (...) {
+        resized = foundation::Err<void>(foundation::ErrorCode::Internal, "resize threw");
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         resizing_models_.erase(name);
         ModelCost& cost = model_costs_[name];
+        cost.hold_since = {};
         if (resized) {
             cost.load_ms = std::chrono::duration<double, std::milli>(clock::now() - began).count();
             cost.waited_ms = 0.0;
+            cost.evicted_at = clock::now();
             last_resource_decision_ = "grew " + name + " to " + std::to_string(slots) + " slots";
         } else {
             cost.grow_after = clock::now() + std::chrono::minutes{1};

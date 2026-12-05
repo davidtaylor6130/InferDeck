@@ -270,6 +270,8 @@ private:
         const std::string& name, const RequestDemand& demand,
         const LifecycleControl& control, bool evict_borrowers);
     bool slot_growth_pays_locked(const std::string& name, time_point now) const;
+    bool slot_growth_holds_locked(const std::string& name, time_point now) const;
+    bool yields_for_growth_locked(const std::string& name, time_point now) const;
     void grow_slots(const std::string& name, const std::function<bool()>& cancelled);
     void record_request_cost(const std::string& name, const foundation::Result<InferenceResult>& result);
     int estimated_vram_locked() const;
