@@ -92,7 +92,7 @@ for edits). Load time is 16 s.
   eviction_eligible: true
   context_size: 100000        # the longest one request may be
   n_slots: 8                  # requests that run together
-  min_slots: 8
+  min_slots: 1
   vram_required_mb: 27500
   has_vision: true
   speculative:
@@ -119,6 +119,14 @@ for edits). Load time is 16 s.
 | `artifacts.kv_cache_dtype` | `--kv-cache-dtype` |
 | `artifacts.options` | passed through, split on spaces |
 | `artifacts.engine` | the engine folder; default `radiance/` beside the provider |
+
+`min_slots` has no effect here: the engine's memory is fixed when it loads, so a
+smaller minimum does not free VRAM for another model.
+
+After both the HIP and Vulkan runtimes have loaded once, about 420 MB of VRAM stays in
+use until the gateway restarts. Declare measured VRAM needs, not round numbers: a
+model declared at 30000 MB can be refused on a 32 GB card that drives a desktop.
+Ten swaps between this model, Flint, Qwen3.8-27B and Qwen3.5-4B passed on 2026-12-05.
 
 All requests share one KV cache, so `n_slots` times `context_size` may exceed it.
 The engine then queues or preempts requests instead of failing them.
