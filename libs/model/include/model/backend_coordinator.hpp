@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "foundation/result.hpp"
+#include "model/slot_policy.hpp"
 #include "model/imodel.hpp"
 #include "model/model_info.hpp"
 #include "model/model_registry.hpp"
@@ -268,6 +269,9 @@ private:
     foundation::Result<void> prepare_request_capacity(
         const std::string& name, const RequestDemand& demand,
         const LifecycleControl& control, bool evict_borrowers);
+    bool slot_growth_pays_locked(const std::string& name, time_point now) const;
+    void grow_slots(const std::string& name, const std::function<bool()>& cancelled);
+    void record_request_cost(const std::string& name, const foundation::Result<InferenceResult>& result);
     int estimated_vram_locked() const;
     int available_vram_locked() const;
     bool live_vram_observation_fresh_locked() const;
@@ -311,6 +315,7 @@ private:
         int priority{0};
     };
     std::unordered_map<std::string, ModelUse> model_use_;
+    std::unordered_map<std::string, ModelCost> model_costs_;
     std::chrono::milliseconds swap_hold_{0};
     std::chrono::milliseconds swap_quantum_{0};
     struct PrioritySession {

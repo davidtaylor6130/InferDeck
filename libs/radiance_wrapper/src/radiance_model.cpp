@@ -108,6 +108,7 @@ struct RadianceModel::State {
     bool unloading{false};
     std::atomic<bool> cancel{false};
 
+    bool calibrated() const { return info.vram_fixed_mb > 0 && info.vram_per_slot_mb > 0; }
     int busy() const { return static_cast<int>(std::count(slots.begin(), slots.end(), true)); }
 };
 
@@ -123,8 +124,15 @@ const model::ModelInfo& RadianceModel::info() const { return state_->info; }
 foundation::Result<void> RadianceModel::load()
 {
     std::lock_guard lifecycle(state_->lifecycle);
+    return open_engine();
+}
+
+foundation::Result<void> RadianceModel::open_engine()
+{
     if (state_->handle) return foundation::Ok();
-    auto options = engine_options(state_->info);
+    model::ModelInfo sized = state_->info;
+    sized.n_slots = n_slots();
+    auto options = engine_options(sized);
     if (!options) return std::unexpected(options.error());
 
     const auto folder = state_->info.artifacts.find("engine");
@@ -160,6 +168,11 @@ foundation::Result<void> RadianceModel::unload()
 foundation::Result<void> RadianceModel::unload(const model::LifecycleControl& control)
 {
     std::lock_guard lifecycle(state_->lifecycle);
+    return close_engine(control);
+}
+
+foundation::Result<void> RadianceModel::close_engine(const model::LifecycleControl& control)
+{
     std::unique_lock lock(state_->mutex);
     if (!state_->handle) return foundation::Ok();
     state_->unloading = true;
@@ -195,13 +208,61 @@ bool RadianceModel::execution_healthy() const
     return !state_->handle || state_->engine->serving(state_->handle) != 0;
 }
 
-int RadianceModel::vram_usage_mb() const { return is_loaded() ? state_->info.vram_required_mb : 0; }
-int RadianceModel::n_slots() const { return static_cast<int>(state_->slots.size()); }
+int RadianceModel::vram_usage_mb() const { return is_loaded() ? estimate_vram_mb(n_slots()) : 0; }
+
+int RadianceModel::n_slots() const
+{
+    std::lock_guard lock(state_->mutex);
+    return static_cast<int>(state_->slots.size());
+}
+
+int RadianceModel::min_slots() const { return state_->calibrated() ? state_->info.min_slots : state_->info.n_slots; }
+bool RadianceModel::can_resize_slots() const { return state_->calibrated() && n_slots() > min_slots(); }
+
+int RadianceModel::estimate_vram_mb(int slots) const
+{
+    return state_->calibrated() ? state_->info.vram_fixed_mb + state_->info.vram_per_slot_mb * slots : state_->info.vram_required_mb;
+}
+
+int RadianceModel::additional_vram_reserve_mb() const { return state_->calibrated() && is_loaded() ? 256 : 0; }
+bool RadianceModel::live_vram_accounting_complete() const { return state_->calibrated(); }
+
+foundation::Result<void> RadianceModel::resize_slots(int slots)
+{
+    std::lock_guard lifecycle(state_->lifecycle);
+    if (slots < min_slots() || slots > state_->info.n_slots)
+    {
+        return Err<void>(ErrorCode::InvalidArgument, "invalid radiance slot count: " + std::to_string(slots));
+    }
+    const int previous = n_slots();
+    if (slots == previous) return foundation::Ok();
+    const bool loaded = is_loaded();
+    if (loaded)
+    {
+        {
+            std::lock_guard lock(state_->mutex);
+            if (state_->busy() != 0) return Err<void>(ErrorCode::ResourceBusy, "cannot resize while requests are active");
+        }
+        if (auto closed = close_engine({}); !closed) return closed;
+    }
+    const auto set_slots = [this](int count)
+    {
+        std::lock_guard lock(state_->mutex);
+        state_->slots.assign(static_cast<std::size_t>(count), false);
+    };
+    set_slots(slots);
+    if (!loaded) return foundation::Ok();
+    auto opened = open_engine();
+    if (opened) return opened;
+    set_slots(previous);
+    if (auto restored = open_engine(); !restored) return restored;
+    return opened;
+}
 
 int RadianceModel::n_free_slots() const
 {
     std::lock_guard lock(state_->mutex);
-    return state_->handle && !state_->unloading ? n_slots() - state_->busy() : 0;
+    return state_->handle && !state_->unloading ? static_cast<int>(state_->slots.size()) - state_->busy() : 0;
 }
 
 foundation::Result<int> RadianceModel::acquire_slot()
@@ -226,7 +287,7 @@ foundation::Result<void> RadianceModel::release_slot(int slot_id)
 {
     {
         std::lock_guard lock(state_->mutex);
-        if (slot_id < 0 || slot_id >= n_slots() || !state_->slots[static_cast<std::size_t>(slot_id)])
+        if (slot_id < 0 || slot_id >= static_cast<int>(state_->slots.size()) || !state_->slots[static_cast<std::size_t>(slot_id)])
         {
             return Err<void>(ErrorCode::InvalidArgument, "invalid radiance slot");
         }
@@ -239,7 +300,7 @@ foundation::Result<void> RadianceModel::release_slot(int slot_id)
 bool RadianceModel::slot_busy(int slot_id) const
 {
     std::lock_guard lock(state_->mutex);
-    return slot_id >= 0 && slot_id < n_slots() && state_->slots[static_cast<std::size_t>(slot_id)];
+    return slot_id >= 0 && slot_id < static_cast<int>(state_->slots.size()) && state_->slots[static_cast<std::size_t>(slot_id)];
 }
 
 void RadianceModel::request_cancel() { state_->cancel.store(true); }

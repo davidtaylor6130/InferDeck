@@ -21,6 +21,12 @@ public:
     bool execution_healthy() const override;
     int vram_usage_mb() const override;
     int n_slots() const override;
+    int min_slots() const override;
+    bool can_resize_slots() const override;
+    int estimate_vram_mb(int slots) const override;
+    int additional_vram_reserve_mb() const override;
+    bool live_vram_accounting_complete() const override;
+    foundation::Result<void> resize_slots(int slots) override;
     int n_free_slots() const override;
     foundation::Result<int> acquire_slot() override;
     foundation::Result<void> release_slot(int slot_id) override;
@@ -36,6 +42,9 @@ public:
         const std::atomic<bool>* cancel) override;
 
 private:
+    foundation::Result<void> open_engine();
+    foundation::Result<void> close_engine(const model::LifecycleControl& control);
+
     struct State;
     std::unique_ptr<State> state_;
 };

@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "model/backend_coordinator.hpp"
 #include "model/imodel.hpp"
@@ -1766,6 +1767,102 @@ TEST_CASE("BackendCoordinator: shrinks idle capacity before loading", "[model][c
     REQUIRE(coordinator.is_loaded("b"));
     REQUIRE(coordinator.get_backend("a")->n_slots() == 1);
     REQUIRE(coordinator.get_vram_usage() == 9000);
+}
+
+TEST_CASE("Slot policy weighs reloads against waiting", "[model][residency][slots]") {
+    ModelCost cost;
+    cost.load_ms = 17000;
+    cost.request_ms = 10000;
+    cost.prompt_tokens = 20000;
+    cost.prompt_ms_per_token = 0.1;
+    CHECK_FALSE(growing_pays(cost, 1, 8, 1));
+    CHECK_FALSE(growing_pays(cost, 1, 8, 2));
+    CHECK(growing_pays(cost, 1, 8, 8));
+    CHECK_FALSE(growing_pays(cost, 2, 8, 8));
+    CHECK_FALSE(growing_pays(cost, 8, 8, 20));
+    cost.waited_ms = 30000;
+    CHECK(growing_pays(cost, 1, 8, 2));
+    CHECK_FALSE(growing_pays(cost, 1, 8, 1));
+    cost.request_ms = 0;
+    CHECK_FALSE(growing_pays(cost, 1, 8, 8));
+
+    const auto now = ModelCost::clock::now();
+    CHECK_FALSE(shrinking_pays(cost, now));
+    cost.evicted_at = now - std::chrono::minutes{5};
+    CHECK(shrinking_pays(cost, now));
+    cost.evicted_at = now - std::chrono::minutes{31};
+    CHECK_FALSE(shrinking_pays(cost, now));
+    cost.load_ms = 1000;
+    CHECK(shrinking_pays(cost, now));
+}
+
+TEST_CASE("BackendCoordinator: shrinks once and grows back only when waiting costs more",
+          "[model][coordinator][residency][slots]") {
+    ModelRegistry reg;
+    IModelMock* big = nullptr;
+    reg.set_factory([&](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        if (i.name == "big") {
+            big = backend.get();
+            backend->max_slots.store(i.n_slots);
+            backend->busy_slots.assign(i.n_slots, 0);
+        }
+        return backend;
+    });
+    auto large = make_info("big");
+    large.n_slots = large.concurrency_limit = 4;
+    large.min_slots = 1;
+    large.vram_fixed_mb = 3000;
+    large.vram_per_slot_mb = 1000;
+    large.vram_required_mb = 7000;
+    auto small = make_info("small");
+    small.vram_required_mb = 4000;
+    auto huge = make_info("huge");
+    huge.vram_required_mb = 8000;
+    reg.register_model(large);
+    reg.register_model(small);
+    reg.register_model(huge);
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(9000, 0);
+    REQUIRE(coordinator.swap_to("big"));
+
+    SECTION("a model that cannot fit either way is not worth a resize") {
+        REQUIRE(coordinator.swap_to("huge"));
+        CHECK_FALSE(coordinator.is_loaded("big"));
+    }
+    SECTION("the second model fits after one resize") {
+        REQUIRE(coordinator.swap_to("small"));
+        CHECK(coordinator.is_loaded("big"));
+        REQUIRE(big->n_slots() == 2);
+        CHECK(coordinator.last_resource_decision().find("shrunk big to 2 slots") != std::string::npos);
+
+        const bool measured = GENERATE(true, false);
+        AcquireSlotOptions options;
+        options.timeout = std::chrono::seconds{5};
+        auto first = coordinator.acquire_slot("big", options);
+        auto second = coordinator.acquire_slot("big", options);
+        REQUIRE(first);
+        REQUIRE(second);
+        if (measured) REQUIRE(coordinator.predict("big", *first, InferenceRequest{}));
+        std::vector<std::future<Result<int>>> queued;
+        for (int i = 0; i < 4; ++i) {
+            queued.push_back(std::async(std::launch::async, [&] {
+                auto slot = coordinator.acquire_slot("big", options);
+                if (slot) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+                    (void)coordinator.release_slot("big", *slot);
+                }
+                return slot;
+            }));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{150});
+        REQUIRE(coordinator.release_slot("big", *first));
+        REQUIRE(coordinator.release_slot("big", *second));
+        for (auto& slot : queued) CHECK(slot.get());
+        CHECK(big->n_slots() == (measured ? 4 : 2));
+        CHECK(coordinator.is_loaded("small") == !measured);
+    }
 }
 
 TEST_CASE("BackendCoordinator: active model defers eviction", "[model][coordinator][residency]") {

@@ -177,6 +177,43 @@ TEST_CASE("the engine home defaults to the engine folder")
     REQUIRE(model.release_slot(*slot));
 }
 
+TEST_CASE("a calibrated model resizes by reopening the engine")
+{
+    radiance_wrapper::RadianceModel fixed(info());
+    CHECK_FALSE(fixed.can_resize_slots());
+
+    auto elastic = info();
+    elastic.n_slots = 8;
+    elastic.min_slots = 1;
+    elastic.vram_fixed_mb = 20600;
+    elastic.vram_per_slot_mb = 760;
+    radiance_wrapper::RadianceModel model(elastic);
+    REQUIRE(model.load());
+    CHECK(model.vram_usage_mb() == 26680);
+    auto slot = model.acquire_slot();
+    REQUIRE(slot);
+    CHECK_FALSE(model.resize_slots(1));
+    REQUIRE(model.release_slot(*slot));
+    CHECK_FALSE(model.resize_slots(0));
+    CHECK_FALSE(model.resize_slots(9));
+    REQUIRE(model.resize_slots(1));
+    CHECK(model.is_loaded());
+    CHECK(model.n_slots() == 1);
+    CHECK(model.vram_usage_mb() == 21360);
+    CHECK_FALSE(model.can_resize_slots());
+    slot = model.acquire_slot();
+    const auto echoed = model.predict(*slot, ask("echo the request"));
+    REQUIRE(echoed);
+    const auto options = json::parse(echoed->text)["options"].get<std::vector<std::string>>();
+    CHECK(options[3] == "1");
+    REQUIRE(model.release_slot(*slot));
+    REQUIRE(model.resize_slots(8));
+    CHECK(model.n_free_slots() == 8);
+    REQUIRE(model.unload());
+    REQUIRE(model.resize_slots(2));
+    CHECK_FALSE(model.is_loaded());
+}
+
 TEST_CASE("a model that cannot load says why")
 {
     auto missing = info();

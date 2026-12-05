@@ -412,23 +412,34 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
         }
         std::string candidate;
         int next_slots = 0;
+        bool had_observation = false;
+        int previous_observed_mb = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (available_vram_locked() >= required) return foundation::Ok();
+            const int missing = required - available_vram_locked();
+            if (missing <= 0) return foundation::Ok();
+            int savings = 0;
             for (const auto& [loaded_name, backend] : instances_) {
                 const auto active = active_requests_by_model_.find(loaded_name);
                 if (loaded_name == name || !backend || !backend->is_loaded() ||
                     (active != active_requests_by_model_.end() && active->second > 0) ||
                     backend->estimate_vram_mb(backend->n_slots()) <= 0 ||
                     backend->info().residency == ResidencyPolicy::Always ||
-                    !backend->can_resize_slots() || backend->n_slots() <= backend->min_slots()) continue;
+                    !backend->can_resize_slots() || backend->n_slots() <= backend->min_slots() ||
+                    !shrinking_pays(model_costs_[loaded_name], clock::now())) continue;
+                const int current = backend->estimate_vram_mb(backend->n_slots());
+                savings += current - backend->estimate_vram_mb(backend->min_slots());
+                if (!candidate.empty()) continue;
                 candidate = loaded_name;
                 next_slots = backend->n_slots() - 1;
-                resizing_models_.insert(candidate);
-                break;
+                while (next_slots > backend->min_slots() &&
+                       current - backend->estimate_vram_mb(next_slots) < missing) --next_slots;
             }
+            if (candidate.empty() || savings < missing) break;
+            resizing_models_.insert(candidate);
+            had_observation = live_vram_observation_fresh_locked();
+            previous_observed_mb = observed_vram_used_mb_;
         }
-        if (candidate.empty()) break;
         IBackend* backend = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -442,14 +453,20 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
         }
         auto resized = backend->resize_slots(next_slots, control);
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            resizing_models_.erase(candidate);
+            std::unique_lock<std::mutex> lock(mutex_);
             if (resized) {
                 last_resource_decision_ = "shrunk " + candidate + " to " +
                     std::to_string(next_slots) + " slots for " + name;
+                model_costs_[candidate].waited_ms = 0.0;
                 invalidate_vram_observation_locked();
                 ++resource_generation_;
+                if (had_observation) {
+                    cv_.wait_until(lock, std::min(control.deadline, clock::now() + std::chrono::milliseconds{1500}), [&] {
+                        return live_vram_observation_fresh_locked() && observed_vram_used_mb_ < previous_observed_mb;
+                    });
+                }
             }
+            resizing_models_.erase(candidate);
         }
         cv_.notify_all();
         if (!resized) break;
@@ -491,6 +508,7 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
         {
             std::lock_guard<std::mutex> lock(mutex_);
             last_resource_decision_ = "evicted idle " + candidate + " for " + name;
+            model_costs_[candidate].evicted_at = clock::now();
         }
     }
 
@@ -526,6 +544,76 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
     return foundation::Err<void>(foundation::ErrorCode::OutOfMemory,
         "insufficient VRAM for " + name + ": required_mb=" + std::to_string(required) +
         " available_mb=" + std::to_string(available));
+}
+
+void BackendCoordinator::grow_slots(const std::string& name, const std::function<bool()>& cancelled) {
+    const auto retry_in = [this, &name](std::chrono::milliseconds delay) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        model_costs_[name].grow_after = clock::now() + delay;
+    };
+    std::unique_lock<std::recursive_mutex> lifecycle_lock(swap_mutex_, std::try_to_lock);
+    if (!lifecycle_lock.owns_lock()) return retry_in(std::chrono::milliseconds{500});
+    if (!require_priority_session_allows(name)) return retry_in(std::chrono::seconds{5});
+    const LifecycleControl control{clock::now() + std::chrono::minutes{2}, cancelled};
+    IBackend* backend = nullptr;
+    int slots = 0;
+    while (true) {
+        std::string candidate;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto it = instances_.find(name);
+            const auto active = active_requests_by_model_.find(name);
+            if (it == instances_.end() || !it->second || !it->second->is_loaded() ||
+                draining_models_.contains(name) || resizing_models_.contains(name) ||
+                (active != active_requests_by_model_.end() && active->second > 0)) return;
+            backend = it->second.get();
+            slots = backend->info().n_slots;
+            const int needed = backend->estimate_vram_mb(slots) - backend->estimate_vram_mb(backend->n_slots());
+            if (available_vram_locked() >= needed) {
+                resizing_models_.insert(name);
+                break;
+            }
+            for (const auto& [other, instance] : instances_) {
+                const auto busy = active_requests_by_model_.find(other);
+                const auto use = model_use_.find(other);
+                if (other != name && instance && instance->is_loaded() &&
+                    instance->estimate_vram_mb(instance->n_slots()) > 0 && instance->info().eviction_eligible &&
+                    instance->info().residency != ResidencyPolicy::Always &&
+                    (busy == active_requests_by_model_.end() || busy->second == 0) &&
+                    (use == model_use_.end() ||
+                     clock::now() - std::max(use->second.loaded, use->second.last_used) >= swap_hold_)) {
+                    candidate = other;
+                    break;
+                }
+            }
+        }
+        if (candidate.empty() || !unload_with_control(candidate, control)) return retry_in(std::chrono::seconds{5});
+    }
+    cv_.notify_all();
+    const auto began = clock::now();
+    foundation::Result<void> resized;
+    try {
+        resized = backend->resize_slots(slots, control);
+    } catch (const std::exception& error) {
+        resized = foundation::Err<void>(foundation::ErrorCode::Internal, error.what());
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        resizing_models_.erase(name);
+        ModelCost& cost = model_costs_[name];
+        if (resized) {
+            cost.load_ms = std::chrono::duration<double, std::milli>(clock::now() - began).count();
+            cost.waited_ms = 0.0;
+            last_resource_decision_ = "grew " + name + " to " + std::to_string(slots) + " slots";
+        } else {
+            cost.grow_after = clock::now() + std::chrono::minutes{1};
+        }
+        invalidate_vram_observation_locked();
+        ++resource_generation_;
+    }
+    cv_.notify_all();
+    if (resized) foundation::LOG_INFO("slots_grown", "model={} slots={}", name, slots);
+    else foundation::LOG_WARN("slot_growth_failed", "model={} error={}", name, resized.error().message);
 }
 
 foundation::Result<bool> BackendCoordinator::release_context_borrowers(
