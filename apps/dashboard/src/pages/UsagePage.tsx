@@ -325,6 +325,39 @@ const LlmUsagePage: React.FC = () => {
         </p>
       </section>
 
+      {(status?.aliasUsage?.length ?? 0) > 0 && (
+        <section>
+          <h2 className="text-sm font-semibold">Alias usage <span className="font-normal text-text-muted">all time</span></h2>
+          <div className="mt-3 overflow-x-auto rounded-lg border border-border-slate bg-panel-slate shadow-card" role="region" aria-label="Alias usage" tabIndex={0}>
+            <table className="w-full min-w-[560px] text-left text-sm">
+              <thead>
+                <tr className="text-xs text-text-muted">
+                  <th className="py-2 pl-3 pr-4 font-medium">Alias</th>
+                  <th className="py-2 pr-4 font-medium">Served by</th>
+                  <th className="py-2 pr-4 text-right font-medium">Requests</th>
+                  <th className="py-2 pr-4 text-right font-medium">Prompt</th>
+                  <th className="py-2 pr-4 text-right font-medium">Output</th>
+                  <th className="py-2 pr-3 text-right font-medium">Last used</th>
+                </tr>
+              </thead>
+              <tbody className="tabular">
+                {status!.aliasUsage!.map(row => (
+                  <tr key={`${row.alias}->${row.model}`} className="border-t border-border-slate">
+                    <td className="py-2 pl-3 pr-4 font-mono text-text-primary">{row.alias}</td>
+                    <td className="py-2 pr-4 font-mono text-text-secondary" title={row.model}>{compactModel(row.model)}</td>
+                    <td className="py-2 pr-4 text-right text-text-secondary">{row.requests.toLocaleString()}</td>
+                    <td className="py-2 pr-4 text-right text-text-secondary">{formatTokenCount(row.promptTokens)}</td>
+                    <td className="py-2 pr-4 text-right text-text-secondary">{formatTokenCount(row.completionTokens)}</td>
+                    <td className="py-2 pr-3 text-right text-text-muted">{row.lastTimestampUnixMs ? new Date(row.lastTimestampUnixMs).toLocaleDateString() : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-xs text-text-muted">Tokens and cost above are counted on the model that served each request. An alias that pointed at different models shows one row per model.</p>
+        </section>
+      )}
+
       <SubscriptionSavingsPanel apiCostsCents={equivalentApiCostCents} />
     </div>
   );

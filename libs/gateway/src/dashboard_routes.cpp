@@ -625,6 +625,20 @@ nlohmann::json build_dashboard_status(const DashboardDeps& deps) {
         });
     }
 
+    nlohmann::json alias_usage = nlohmann::json::array();
+    for (const auto& row : snapshot->aliases) {
+        alias_usage.push_back({
+            {"alias", row.alias},
+            {"model", row.model},
+            {"requests", row.requests},
+            {"promptTokens", row.prompt_tokens},
+            {"cachedPromptTokens", row.cached_prompt_tokens},
+            {"completionTokens", row.completion_tokens},
+            {"totalTokens", row.prompt_tokens + row.completion_tokens},
+            {"lastTimestampUnixMs", row.last_timestamp_unix_ms}
+        });
+    }
+
     auto monthly = usage_bucket_json(snapshot->monthly);
     auto daily = usage_bucket_json(snapshot->daily);
     auto hourly = usage_bucket_json(snapshot->hourly);
@@ -718,6 +732,7 @@ nlohmann::json build_dashboard_status(const DashboardDeps& deps) {
             {"avg_tokens_per_second", metrics.avg_tokens_per_second()}
         }},
         {"tokenUsage", usage},
+        {"aliasUsage", alias_usage},
         {"monthlyTokenUsage", monthly},
         {"dailyTokenUsage", daily},
         {"dailyTokenUsageAllTime", false},
