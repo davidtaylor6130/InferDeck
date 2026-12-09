@@ -565,3 +565,37 @@ TEST_CASE("StatsDb: concurrent new models cannot split dashboard snapshots",
   writer.join();
   CHECK(db.dashboard_snapshot()->models.size() == 40);
 }
+
+TEST_CASE("StatsDb: alias requests count on the model that served them",
+          "[observability][stats]") {
+  const auto dir = test_helpers::make_temp_dir("statsdb_alias");
+  StatsDb db((dir / "stats.db").string());
+  REQUIRE(db.healthy());
+  RequestRow row{1000, "normal", 10, 20, 500.0, 40.0, 200, 0};
+  row.resolved_model = "dense-27b";
+  db.record_request(row);
+  row.timestamp_unix_ms = 2000;
+  row.resolved_model = "moe-35b";
+  db.record_request(row);
+  db.record_request({3000, "moe-35b", 1, 2, 10.0, 0.0, 200, 0});
+
+  const auto usage = db.model_usage();
+  REQUIRE(usage.size() == 2);
+  for (const auto& model : usage) {
+    CHECK(model.model != "normal");
+    CHECK(model.prompt_tokens == (model.model == "moe-35b" ? 11 : 10));
+  }
+  const auto monthly = db.monthly_usage();
+  REQUIRE(monthly.size() == 2);
+  CHECK(monthly[0].model == "dense-27b");
+  CHECK(monthly[1].model == "moe-35b");
+  CHECK(db.daily_usage(0).size() == 2);
+
+  const auto aliases = db.alias_usage();
+  REQUIRE(aliases.size() == 2);
+  CHECK(aliases[0].alias == "normal");
+  CHECK(aliases[0].model == "moe-35b");
+  CHECK(aliases[1].model == "dense-27b");
+  CHECK(aliases[1].completion_tokens == 20);
+  CHECK(db.dashboard_snapshot()->aliases.size() == 2);
+}

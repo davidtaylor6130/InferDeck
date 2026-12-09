@@ -351,12 +351,12 @@ export function buildTokenSeries(
     }
   } else {
     for (const job of jobs) {
-      if (model !== ALL_MODELS && (job.model || 'Unknown model') !== model) continue;
+      if (model !== ALL_MODELS && (job.resolvedModel || job.model || 'Unknown model') !== model) continue;
       const date = new Date(job.timestampUnixMs || job.createdAt);
       const chartBucket = findTokenBucket(buckets, Number.isNaN(date.getTime()) ? new Date() : date);
       const bucket = chartBucket ? byBucket.get(chartBucket.key) : undefined;
       if (!bucket) continue;
-      const jobModel = job.model || 'Unknown model';
+      const jobModel = job.resolvedModel || job.model || 'Unknown model';
       const jobCost = model === ALL_MODELS ? getCostConfigForModel(jobModel, saved, defaults, fallback) : cost;
       addJob(bucket, job, jobCost);
     }
@@ -544,7 +544,7 @@ function allTimeTokenBuckets(
   }
   if (!points.size) {
     for (const job of jobs) {
-      if (model !== ALL_MODELS && (job.model || 'Unknown model') !== model) continue;
+      if (model !== ALL_MODELS && (job.resolvedModel || job.model || 'Unknown model') !== model) continue;
       const date = new Date(job.timestampUnixMs || job.createdAt);
       if (!Number.isNaN(date.getTime())) points.set(date.getTime(), date);
     }

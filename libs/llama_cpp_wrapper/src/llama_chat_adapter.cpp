@@ -216,7 +216,10 @@ foundation::Result<LlamaChatAdapterResult> adapt_generation_request(
             foundation::ErrorCode::InvalidArgument,
             "custom grammar constraints cannot be combined with tools");
     }
-    auto effort = apply_reasoning_effort(inputs, request.reasoning_effort, info);
+    const bool reasoning_off = request.enable_reasoning == false &&
+        info.reasoning.supported && info.reasoning.none_disables;
+    auto effort = apply_reasoning_effort(inputs,
+        reasoning_off ? std::optional<std::string>{"none"} : request.reasoning_effort, info);
     if (!effort) {
         return foundation::Err<LlamaChatAdapterResult>(
             effort.error().code, effort.error().message);

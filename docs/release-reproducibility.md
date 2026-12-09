@@ -16,8 +16,8 @@ The Windows release environment is pinned to:
   against SHA-256
   `48b132169b64fe65cdb0f20970195335a65354e73f1ea5373032c2a8bbad4297`;
 - vcpkg baseline `77df67cfff9c12ccfdb52284e07c87c75092f723`;
-- llama.cpp submodule `8a97fa98ab1a454709bbf5ac979661feaeadec40` (upstream
-  master, the merge of ggml-org/llama.cpp#32735);
+- llama.cpp submodule `a4e5552dbbb8128d5a3335b7dafba40a45a24eac` (upstream
+  master, 2026-12-04);
 - Vulkan-Headers submodule `015e25c3c91b70eb1a754d36fb14c4ba6ad9b0b9`;
 - stable-diffusion.cpp submodule `01c463a223203f374f70b2a0aa83c1301cdbcaae`,
   built against llama.cpp's ggml (`SD_USE_UPSTREAM_GGML=ON`);

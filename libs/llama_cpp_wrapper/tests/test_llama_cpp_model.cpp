@@ -64,6 +64,19 @@ TEST_CASE("Llama sampler full-context history windows survive current llama.cpp"
   CHECK(sampling.dry_penalty_last_n == 0);
 }
 
+TEST_CASE("LlamaCppModel: a shrunk model can grow back to its configured slots", "[llama][slots]") {
+  inferdeck::model::ModelInfo info;
+  info.name = "elastic";
+  info.n_slots = 4;
+  info.min_slots = 1;
+  info.vram_fixed_mb = 1000;
+  info.vram_per_slot_mb = 100;
+  LlamaCppModel model(std::move(info));
+  REQUIRE(model.resize_slots(1));
+  REQUIRE(model.resize_slots(4));
+  CHECK_FALSE(model.resize_slots(5));
+}
+
 TEST_CASE("LlamaCppModel: version string non-empty", "[llama][meta]") {
   REQUIRE_FALSE(LlamaCppModel::version().empty());
 }
@@ -116,6 +129,31 @@ TEST_CASE("LlamaCppModel: reasoning effort reaches chat template inputs",
   REQUIRE(effort);
   CHECK(*effort == "xhigh");
   CHECK(max_inputs.chat_template_kwargs.at("reasoning_effort") == "\"xhigh\"");
+}
+
+TEST_CASE("LlamaCppModel: disabled thinking drops the default effort",
+          "[unit][llama]") {
+  inferdeck::model::ModelInfo info;
+  info.name = "qwen4-35b-a3b";
+  info.reasoning.supported = true;
+  info.reasoning.none_disables = true;
+  info.reasoning.efforts = {"low", "high", "xhigh"};
+  info.reasoning.default_effort = "high";
+  inferdeck::inference::GenerationRequest request;
+  request.prompt = "hello";
+  request.reasoning_effort = "high";
+  request.enable_reasoning = false;
+  LlamaChatAdapterOptions options;
+  options.supports_thinking = true;
+  auto adapted = adapt_generation_request(request, info, options);
+  REQUIRE(adapted.has_value());
+  CHECK_FALSE(adapted->inputs.enable_thinking);
+  CHECK_FALSE(adapted->inputs.chat_template_kwargs.contains("reasoning_effort"));
+  request.enable_reasoning = true;
+  adapted = adapt_generation_request(request, info, options);
+  REQUIRE(adapted.has_value());
+  CHECK(adapted->inputs.enable_thinking);
+  CHECK(adapted->inputs.chat_template_kwargs.at("reasoning_effort") == "\"high\"");
 }
 
 TEST_CASE("LlamaCppModel: unsupported reasoning effort is rejected",
@@ -2096,4 +2134,8 @@ TEST_CASE("GPU compute without a GPU device is degraded", "[llama][health]") {
   CHECK(gpu_compute_unavailable(ModelCompute::VulkanGpu, 0));
   CHECK_FALSE(gpu_compute_unavailable(ModelCompute::VulkanGpu, 1));
   CHECK_FALSE(gpu_compute_unavailable(ModelCompute::Cpu, 0));
+  using inferdeck::llama_wrapper::cpu_fallback_fits;
+  CHECK(cpu_fallback_fits(8000, 22000));
+  CHECK_FALSE(cpu_fallback_fits(30000, 22000));
+  CHECK_FALSE(cpu_fallback_fits(20000, 22000));
 }

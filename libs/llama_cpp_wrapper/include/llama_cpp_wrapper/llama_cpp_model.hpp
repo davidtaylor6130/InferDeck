@@ -92,6 +92,7 @@ public:
   bool is_loaded() const noexcept override { return loaded_.load(); }
   bool execution_healthy() const override;
   bool compute_degraded() const override { return loaded_.load() && compute_degraded_.load(); }
+  std::int64_t execution_step_ms() const override;
   void request_cancel() override { cancel_all_.store(true); }
 
   int vram_usage_mb() const noexcept override;
@@ -200,9 +201,12 @@ private:
   inferdeck::foundation::Result<void> drain_task(SlotTask& task, const OnToken& on_token);
 
   inferdeck::model::ModelInfo info_;
+  const int configured_slots_{info_.n_slots};
   LlamaCppConfig cfg_;
   std::atomic<bool> loaded_{false};
   std::atomic<bool> compute_degraded_{false};
+  std::atomic<bool> partial_offload_{false};
+  std::atomic<std::int64_t> step_started_ms_{0};
   std::atomic<bool> cancel_all_{false};
   std::mutex embed_mtx_;
   std::atomic<int> sequence_capacity_{0};

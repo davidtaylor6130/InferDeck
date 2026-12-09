@@ -164,7 +164,9 @@ foundation::Result<InferenceResult> BackendCoordinator::predict(
     // Safe to call unlocked: the caller holds a slot, so unload() drains before
     // the instance can be destroyed.
     if (req.progress) req.progress->slot.store(backend_slot);
-    return inst->predict_cancellable(backend_slot, req, cancel);
+    auto result = inst->predict_cancellable(backend_slot, req, cancel);
+    record_request_cost(name, result);
+    return result;
 }
 
 foundation::Result<InferenceResult> BackendCoordinator::predict_stream(
@@ -191,7 +193,22 @@ foundation::Result<InferenceResult> BackendCoordinator::predict_stream(
         backend_slot = *slot;
     }
     if (req.progress) req.progress->slot.store(backend_slot);
-    return inst->predict_stream(backend_slot, req, callback, cancel);
+    auto result = inst->predict_stream(backend_slot, req, callback, cancel);
+    record_request_cost(name, result);
+    return result;
+}
+
+void BackendCoordinator::record_request_cost(const std::string& name,
+                                             const foundation::Result<InferenceResult>& result) {
+    if (!result || result->duration_ms <= 0.0f) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    ModelCost& cost = model_costs_[name];
+    track_average(cost.request_ms, result->duration_ms);
+    track_average(cost.prompt_tokens, result->prompt_tokens);
+    const int uncached = result->prompt_tokens - result->cached_prompt_tokens;
+    if (uncached >= 512 && result->first_token_duration_ms > 0.0f) {
+        track_average(cost.prompt_ms_per_token, result->first_token_duration_ms / uncached);
+    }
 }
 
 foundation::Result<EmbeddingResult> BackendCoordinator::embed(

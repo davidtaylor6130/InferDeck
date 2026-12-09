@@ -204,7 +204,18 @@ foundation::Result<std::string> ModelRegistry::resolve(
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (entries_.contains(name)) return foundation::Ok(name);
-        const auto alias = aliases_.find(name);
+        auto alias = aliases_.find(name);
+        if (alias == aliases_.end()) {
+            const auto matches = [&name](const auto& entry) {
+                return std::equal(entry.first.begin(), entry.first.end(), name.begin(), name.end(),
+                                  [](unsigned char left, unsigned char right) {
+                                      return std::tolower(left) == std::tolower(right);
+                                  });
+            };
+            if (std::count_if(aliases_.begin(), aliases_.end(), matches) == 1) {
+                alias = std::find_if(aliases_.begin(), aliases_.end(), matches);
+            }
+        }
         if (alias == aliases_.end() || !entries_.contains(alias->second.target)) {
             return foundation::Err<std::string>(foundation::ErrorCode::NotFound,
                                                 "model not registered: " + name);

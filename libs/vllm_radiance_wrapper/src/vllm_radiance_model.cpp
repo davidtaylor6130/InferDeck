@@ -281,6 +281,8 @@ foundation::Result<void> VllmRadianceModel::load()
 {
     std::lock_guard lifecycle(state_->lifecycle);
     if (state_->loaded) return foundation::Ok();
+    if (GetModuleHandleW(L"radiance_embed.dll"))
+        return fail("the native radiance engine is already loaded; radiance and vllm_radiance cannot run in one gateway process");
     const auto attention = state_->info.artifacts.find("prefill_attention");
     const bool int4 = attention != state_->info.artifacts.end() && attention->second == "r4d_int4";
     if (state_->info.runtime != "vllm_radiance" || state_->info.compute != model::ModelCompute::RocmGpu ||

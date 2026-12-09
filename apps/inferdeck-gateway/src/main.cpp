@@ -228,11 +228,12 @@ int run_gateway(const fs::path& config_path) {
                 coordinator.set_vram_budget(static_cast<int>(g.vram_total_mb),
                                             cfg.vram_safety_margin_mb);
             }
-            if (g.available && g.vram_total_mb > 0.0 &&
-                g.vram_mb >= 0.0) {
+            if (g.available && g.vram_total_mb > 0.0 && g.vram_usage_valid) {
                 coordinator.update_vram_observation(
                     static_cast<int>(std::ceil(g.vram_mb)),
-                    static_cast<int>(g.vram_total_mb));
+                    static_cast<int>(g.vram_total_mb),
+                    static_cast<int>(std::ceil(g.process_vram_mb)),
+                    g.sampled_at);
             }
             if (events.subscriber_count() > 0) {
                 const auto swap = swap_tracker.snapshot();
@@ -688,7 +689,7 @@ int run_gateway(const fs::path& config_path) {
         LOG_FATAL("shutdown_deadline_exceeded",
                   "backend lifecycle did not quiesce within 120 seconds");
         foundation::Logger::instance().shutdown();
-        std::quick_exit(g_gpu_lost_restart.load() ? gpu_lost_exit_code : 2);
+        hard_exit(g_gpu_lost_restart.load() ? gpu_lost_exit_code : 2);
     }
     if (default_model_loader.joinable()) default_model_loader.join();
     swap_tracker.join();
@@ -711,12 +712,17 @@ int run_gateway(const fs::path& config_path) {
             }
         }
     }
+    if (g_gpu_lost_restart.load()) {
+        LOG_INFO("server_stopped", "gpu device lost");
+        foundation::Logger::instance().shutdown();
+        hard_exit(gpu_lost_exit_code);
+    }
     if (g_reload.load()) {
         LOG_INFO("server_reloading", "graceful runtime reload");
         return runtime_reload_result;
     }
     LOG_INFO("server_stopped", "graceful shutdown");
-    return g_gpu_lost_restart.load() ? gpu_lost_exit_code : 0;
+    return 0;
 }
 
 int main(int argc, char** argv) {
@@ -746,6 +752,7 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
 
     install_gpu_lost_handler();
+    start_process_watchdog();
     g_plugins = inferdeck::provider::load_plugin_providers(provider_dir);
     while (true) {
         int result = 1;

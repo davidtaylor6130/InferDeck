@@ -4608,6 +4608,46 @@ TEST_CASE("ensure_model_loaded: load failure is returned after completion",
     REQUIRE(result.message == "model load failed: mock load failed");
 }
 
+TEST_CASE("ensure_model_loaded: a failed load is not repeated straight away",
+          "[routes][swap]") {
+    ModelRegistry registry;
+    IModelMock* backend = nullptr;
+    registry.set_factory([&backend](const ModelInfo& info) {
+        auto model = std::make_unique<IModelMock>(info);
+        model->load_should_fail.store(true);
+        backend = model.get();
+        return model;
+    });
+    registry.register_model(make_info("a"));
+    BackendCoordinator coordinator(registry);
+    SwapTracker tracker;
+    GatewayDeps deps{coordinator, "10"};
+    deps.auto_swap = true;
+    deps.swap_tracker = &tracker;
+
+    REQUIRE_FALSE(ensure_model_loaded(deps, "a").ok);
+    REQUIRE(backend != nullptr);
+    backend->load_should_fail.store(false);
+
+    const auto repeated = ensure_model_loaded(deps, "a");
+    CHECK_FALSE(repeated.ok);
+    CHECK(repeated.status == 503);
+    CHECK(repeated.code == "swap_failed");
+    CHECK_FALSE(coordinator.is_loaded("a"));
+
+    const auto snapshot = tracker.snapshot();
+    CHECK(load_recently_failed(snapshot, "a", snapshot.ended_at));
+    CHECK_FALSE(load_recently_failed(snapshot, "b", snapshot.ended_at));
+    auto timed_out = snapshot;
+    timed_out.last_error_code = inferdeck::foundation::ErrorCode::Timeout;
+    CHECK_FALSE(load_recently_failed(timed_out, "a", timed_out.ended_at));
+    CHECK_FALSE(load_recently_failed(snapshot, "a", snapshot.ended_at + failed_load_cooldown));
+
+    CHECK(start_swap_async(deps, "a").status == 202);
+    CHECK(tracker.wait_until_idle(std::chrono::steady_clock::now() + std::chrono::seconds{5}));
+    CHECK(coordinator.is_loaded("a"));
+}
+
 TEST_CASE("ensure_model_loaded: active GPU capacity is reported as transient",
           "[routes][swap][residency]") {
     ModelRegistry registry;

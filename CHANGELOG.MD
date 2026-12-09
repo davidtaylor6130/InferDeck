@@ -1,19 +1,59 @@
 # InferDeck - Changelog
 
-## Unreleased
+## [1.3.0] - 2026-12-09
 
 ### Added
 - Inkling 2 Mini (`inkling2_loop`) support through the `llama_cpp` runtime:
   text, vision, tool calls and reasoning effort. See `docs/inkling-2-mini.md`.
+- Qwen4-35B-A3B support through the `llama_cpp` runtime. See
+  `docs/qwen4-35b-a3b.md`.
+- The `radiance` runtime: text models on the native Radiance C++/HIP engine,
+  in-process, for RDNA4 cards. See `docs/radiance.md`.
+- A model with `vram_fixed_mb` and `vram_per_slot_mb` now shrinks in one step and grows
+  back only when measured waiting costs more than the reload. Other models keep
+  running while a shrunk model waits to grow. See `docs/architecture.md`.
+- The MCP tool `GrabOpenCodeConfig` can update an existing OpenCode config.
+  Given `current_config`, it returns only the edits needed to match InferDeck's
+  models and aliases, and repairs references to removed models. It edits single
+  keys and never overwrites settings the config leaves out.
 
 ### Changed
-- llama.cpp `d92ea9bb1` to `8a97fa98a`, the upstream merge of the Vulkan
-  SCALE fix ggml-org/llama.cpp#32735, which roughly triples Inkling 2 Mini
-  decode on Vulkan.
+- Generated OpenCode models list only the reasoning efforts InferDeck accepts.
+- An alias with fallbacks advertises only the reasoning efforts every candidate
+  accepts. Alias names also match when only their case differs.
+- While a Vulkan context is open the gateway touches the GPU every 5 seconds
+  (`GGML_VK_KEEPALIVE`, unless already set) so Windows does not page an idle
+  model out of VRAM. Set `GGML_VK_KEEPALIVE=0` to turn it off.
+- llama.cpp `d92ea9bb1` to `a4e5552db`. This adds Qwen4 and includes the
+  Vulkan SCALE fix ggml-org/llama.cpp#32735, which roughly triples Inkling 2
+  Mini decode on Vulkan.
 - A reasoning config may list `none` as an effort tier when `none_disables` is
   true. The `none` request then reaches the chat template as
   `reasoning_effort: "none"` instead of dropping the variable, for templates
   such as Inkling 2 that map it to an effort level.
+
+### Fixed
+- A model could be loaded on top of one that was already resident. Windows
+  pages an idle model out of VRAM, and a failed counter read was recorded as
+  0 MB used, so the GPU looked empty. Admission now counts at least the VRAM
+  the gateway process has committed, ignores failed reads, and ignores samples
+  taken before a load or unload finished.
+- After a lost GPU device the gateway exits within about 10 seconds instead of
+  freeing Vulkan contexts on a dead device, which crashed or hung it.
+- A llama.cpp GPU step running for 120 seconds, an unload or resize running for
+  5 minutes, or a load running for 25 minutes is treated as a hung device and
+  restarts the gateway. Models that run partly on the CPU are exempt from the
+  step limit.
+- Device loss during load, unload and context resizing is detected.
+- A GPU model that does not fit in free system memory is refused when no GPU is
+  available, instead of running on the CPU and exhausting RAM.
+- A failed automatic load is not retried for 30 seconds. Manual swaps still
+  retry at once.
+- Usage and cost are counted on the model that served a request, not on the
+  alias it was sent to. The Usage page lists each alias with the models that
+  served it.
+- A `vllm_radiance` model is refused once the native Radiance engine is loaded
+  in the same process, instead of loading both.
 
 ---
 

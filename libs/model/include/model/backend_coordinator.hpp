@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "foundation/result.hpp"
+#include "model/slot_policy.hpp"
 #include "model/imodel.hpp"
 #include "model/model_info.hpp"
 #include "model/model_registry.hpp"
@@ -103,7 +104,9 @@ public:
     [[nodiscard]] std::vector<std::string> degraded_models() const;
     [[nodiscard]] int get_vram_usage() const;
     void set_vram_budget(int total_mb, int safety_margin_mb = k_default_vram_safety_margin_mb);
-    void update_vram_observation(int used_mb, int total_mb);
+    void update_vram_observation(
+        int used_mb, int total_mb, int process_committed_mb = 0,
+        std::chrono::steady_clock::time_point sampled_at = std::chrono::steady_clock::now());
     [[nodiscard]] int vram_budget_mb() const;
     [[nodiscard]] int vram_available_mb() const;
     [[nodiscard]] std::string last_resource_decision() const;
@@ -266,6 +269,11 @@ private:
     foundation::Result<void> prepare_request_capacity(
         const std::string& name, const RequestDemand& demand,
         const LifecycleControl& control, bool evict_borrowers);
+    bool slot_growth_pays_locked(const std::string& name, time_point now) const;
+    bool slot_growth_holds_locked(const std::string& name, time_point now) const;
+    bool yields_for_growth_locked(const std::string& name, time_point now) const;
+    void grow_slots(const std::string& name, const std::function<bool()>& cancelled);
+    void record_request_cost(const std::string& name, const foundation::Result<InferenceResult>& result);
     int estimated_vram_locked() const;
     int available_vram_locked() const;
     bool live_vram_observation_fresh_locked() const;
@@ -296,6 +304,7 @@ private:
     int observed_vram_used_mb_{0};
     int observed_vram_total_mb_{0};
     time_point observed_vram_at_{};
+    time_point vram_invalidated_at_{};
     std::string last_resource_decision_{};
     std::condition_variable cv_;
     std::deque<SlotWaiter> waiters_;
@@ -308,6 +317,7 @@ private:
         int priority{0};
     };
     std::unordered_map<std::string, ModelUse> model_use_;
+    std::unordered_map<std::string, ModelCost> model_costs_;
     std::chrono::milliseconds swap_hold_{0};
     std::chrono::milliseconds swap_quantum_{0};
     struct PrioritySession {

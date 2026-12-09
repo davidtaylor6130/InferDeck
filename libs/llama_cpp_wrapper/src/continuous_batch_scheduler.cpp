@@ -587,6 +587,7 @@ void ContinuousBatchScheduler::run_loop() {
             tasks = active_;
         }
         if (tasks.empty()) continue;
+        const detail::StepTimer step_timer(step_started_ms_.load());
 
         std::vector<SlotTask*> runnable;
         runnable.reserve(tasks.size());

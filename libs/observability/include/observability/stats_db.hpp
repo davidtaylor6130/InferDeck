@@ -72,6 +72,16 @@ struct UsageBucketRow {
   std::int64_t output_image_count{};
 };
 
+struct AliasUsageRow {
+  std::string alias;
+  std::string model;
+  std::int64_t requests{};
+  std::int64_t prompt_tokens{};
+  std::int64_t cached_prompt_tokens{};
+  std::int64_t completion_tokens{};
+  std::int64_t last_timestamp_unix_ms{};
+};
+
 struct LifetimeTotals {
   std::int64_t requests{};
   std::int64_t swaps{};
@@ -87,6 +97,7 @@ struct DashboardStatsSnapshot
   std::vector<UsageBucketRow> daily;
   std::vector<UsageBucketRow> hourly;
   std::vector<RequestRow> recent;
+  std::vector<AliasUsageRow> aliases;
 };
 
 class StatsDb {
@@ -106,6 +117,7 @@ public:
       const std::string& endpoint = {}) const;
   std::vector<SwapRow>    recent_swaps(int limit = 100) const;
   std::vector<ModelUsageRow> model_usage() const;
+  std::vector<AliasUsageRow> alias_usage() const;
   LifetimeTotals lifetime_totals() const;
   std::vector<UsageBucketRow> monthly_usage(int months = 0) const;
   std::vector<UsageBucketRow> daily_usage(int days = 30) const;
@@ -123,6 +135,7 @@ private:
   std::vector<RequestRow> recent_requests_locked(int limit, const std::string& protocol_profile,
                                                 const std::string& endpoint) const;
   std::vector<ModelUsageRow> model_usage_locked() const;
+  std::vector<AliasUsageRow> alias_usage_locked() const;
   std::vector<UsageBucketRow> monthly_usage_locked(int months) const;
   std::vector<UsageBucketRow> bucketed_usage_locked(const char* fmt, std::int64_t since_ms) const;
   std::vector<UsageBucketRow> bucketed_usage(const char* fmt, std::int64_t since_ms) const;
