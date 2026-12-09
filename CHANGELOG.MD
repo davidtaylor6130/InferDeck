@@ -1,6 +1,6 @@
 # InferDeck - Changelog
 
-## Unreleased
+## [1.3.0] - 2026-12-09
 
 ### Added
 - Inkling 2 Mini (`inkling2_loop`) support through the `llama_cpp` runtime:
@@ -48,6 +48,9 @@
   available, instead of running on the CPU and exhausting RAM.
 - A failed automatic load is not retried for 30 seconds. Manual swaps still
   retry at once.
+- Usage and cost are counted on the model that served a request, not on the
+  alias it was sent to. The Usage page lists each alias with the models that
+  served it.
 
 ---
 
