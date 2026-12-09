@@ -5,16 +5,17 @@
 ### Added
 - Inkling 2 Mini (`inkling2_loop`) support through the `llama_cpp` runtime:
   text, vision, tool calls and reasoning effort. See `docs/inkling-2-mini.md`.
-
 - Qwen4-35B-A3B support through the `llama_cpp` runtime. See
   `docs/qwen4-35b-a3b.md`.
 - The `radiance` runtime: text models on the native Radiance C++/HIP engine,
   in-process, for RDNA4 cards. See `docs/radiance.md`.
 - A model with `vram_fixed_mb` and `vram_per_slot_mb` now shrinks in one step and grows
-  back only when measured waiting costs more than the reload. See `docs/architecture.md`.
+  back only when measured waiting costs more than the reload. Other models keep
+  running while a shrunk model waits to grow. See `docs/architecture.md`.
 - The MCP tool `GrabOpenCodeConfig` can update an existing OpenCode config.
   Given `current_config`, it returns only the edits needed to match InferDeck's
-  models and aliases, and repairs references to removed models.
+  models and aliases, and repairs references to removed models. It edits single
+  keys and never overwrites settings the config leaves out.
 
 ### Changed
 - Generated OpenCode models list only the reasoning efforts InferDeck accepts.
@@ -51,6 +52,8 @@
 - Usage and cost are counted on the model that served a request, not on the
   alias it was sent to. The Usage page lists each alias with the models that
   served it.
+- A `vllm_radiance` model is refused once the native Radiance engine is loaded
+  in the same process, instead of loading both.
 
 ---
 
