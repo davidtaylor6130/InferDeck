@@ -32,15 +32,22 @@ $log = Join-Path $StateDir 'recovery.log'
 $last = Join-Path $StateDir 'last-recovery.txt'
 $marker = Join-Path $StateDir 'recovery-in-progress.txt'
 function Write-Log([string]$Message) { Add-Content $log "$(Get-Date -Format s) $Message" }
+function Write-Alert([string]$Message) {
+    Write-Log $Message
+    eventcreate.exe /T ERROR /ID 900 /L APPLICATION /SO InferDeckGpuRecovery /D $Message | Out-Null
+}
 $flagOff = Join-Path $StateDir 'failure-flag-off.txt'
+$adapterList = Join-Path $StateDir 'adapters.txt'
 function Restore-FailureFlag {
     sc.exe failureflag $Service 1 | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Log "could not restore failure flag on $Service"; return }
     Remove-Item $flagOff -Force -ErrorAction SilentlyContinue
 }
 function Test-ServiceStopped { (Get-Service $Service -ErrorAction SilentlyContinue).Status -eq 'Stopped' }
+function Get-Adapters { @(Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' -and [string]$_.Problem -notmatch 'DISABLED' }) }
 function Test-AdaptersOk {
-    $gpus = @(Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' })
+    $gpus = @(Get-Adapters)
+    if (Test-Path $adapterList) { $ids = @(Get-Content $adapterList); $gpus = @($gpus | Where-Object { $_.InstanceId -in $ids }) }
     if (-not $gpus.Count) { Write-Log 'no display adapter found' }
     $bad = @($gpus | Where-Object { $_.Status -ne 'OK' })
     foreach ($gpu in $bad) { Write-Log "$($gpu.FriendlyName) status is $($gpu.Status)" }
@@ -59,19 +66,19 @@ if (Test-Path $marker) {
         Write-Log "recovery marker removed: $Service is missing or disabled"
         Remove-Item $marker -Force -ErrorAction SilentlyContinue
     } elseif (((Get-Date) - $started).TotalMinutes -gt 30) {
-        Write-Log "recovery marker removed: older than 30 min"
         Remove-Item $marker -Force -ErrorAction SilentlyContinue
+        if ($pending.State -ne 'Running') { Write-Alert "GPU recovery gave up after 30 min; $Service is stopped. Reboot required" }
+        else { Write-Log "recovery marker removed: older than 30 min" }
     } elseif ($pending.State -eq 'Running') {
         Remove-Item $marker -Force -ErrorAction SilentlyContinue
     } elseif ($attempts -ge 3) {
-        Write-Log "recovery marker removed: $Service still not running after $attempts resume attempts"
         Remove-Item $marker -Force -ErrorAction SilentlyContinue
+        Write-Alert "GPU recovery gave up: $Service still not running after $attempts start attempts. Reboot required"
     } elseif ($pending.State -eq 'Stopped' -and -not (Test-AdaptersOk)) {
-        Write-Log "interrupted recovery found but the display adapter is not OK; $Service not started. Reboot required"
-        Remove-Item $marker -Force -ErrorAction SilentlyContinue
+        Write-Log "interrupted recovery found but the display adapter is not OK yet; $Service not started, retrying next run"
     } elseif ($pending.State -eq 'Stopped') {
         Set-Content $marker "$($started.ToString('s'))|$($attempts + 1)"
-        Start-Service $Service -ErrorAction SilentlyContinue
+        try { Start-Service $Service } catch { Write-Log "start of $Service failed: $_" }
         $resumed = (Get-Service $Service).Status
         Write-Log "interrupted recovery found; resume attempt $($attempts + 1) started $Service, state=$resumed"
         if ($resumed -eq 'Running') { Remove-Item $marker -Force -ErrorAction SilentlyContinue }
@@ -98,13 +105,20 @@ if (-not $svc -or $svc.Status -ne 'Running') {
     return
 }
 
-Write-Log "$($hangs.Count) GPU watchdog reports in $WindowMinutes min; stopping $Service and restarting the display adapter"
 $serviceInfo = Get-CimInstance Win32_Service -Filter "Name='$Service'"
 $servicePid = [int]$serviceInfo.ProcessId
 $application = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$Service\Parameters" -ErrorAction SilentlyContinue).Application
-$flagWasOn = [bool]((sc.exe qfailureflag $Service) -match 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE')
+$flagWasOn = [int](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$Service" -ErrorAction SilentlyContinue).FailureActionsOnNonCrashFailures -eq 1
 $recovered = $false
 $stuck = $false
+$restartBegun = $false
+$stopIssued = $false
+$gpus = @(Get-Adapters)
+if (-not $gpus.Count) {
+    Write-Log "$($hangs.Count) GPU watchdog reports but no enabled display adapter; $Service left running"
+    return
+}
+Write-Log "$($hangs.Count) GPU watchdog reports in $WindowMinutes min; stopping $Service and restarting the display adapter"
 try {
     if ($flagWasOn) {
         Set-Content $flagOff 'off'
@@ -117,6 +131,8 @@ try {
     }
     Set-Content $last (Get-Date -Format s)
     Set-Content $marker "$(Get-Date -Format s)|0"
+    Set-Content $adapterList ([string[]]$gpus.InstanceId)
+    $stopIssued = $true
     sc.exe stop $Service | Out-Null
     Start-Sleep 10
     $deadline = (Get-Date).AddSeconds(180)
@@ -130,11 +146,15 @@ try {
     $stuck = -not (Test-ServiceStopped)
     if (-not $stuck) {
         $recovered = $true
-        foreach ($gpu in Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' }) {
-            if (-not (Test-ServiceStopped)) { Write-Log "$Service is no longer stopped; display adapter not restarted"; $recovered = $false; break }
+        foreach ($gpu in $gpus) {
+            $restartBegun = $true
             $restart = Start-Process pnputil -ArgumentList '/restart-device', "`"$($gpu.InstanceId)`"" -PassThru -NoNewWindow
             $null = $restart.Handle
-            if (-not $restart.WaitForExit(120000)) {
+            $waited = 0
+            while (-not $restart.WaitForExit(2000) -and ($waited += 2) -lt 120) {
+                if (-not (Test-ServiceStopped)) { Write-Log "$Service came back during the adapter restart; stopping it again"; sc.exe stop $Service | Out-Null }
+            }
+            if ($waited -ge 120) {
                 Stop-Process -Id $restart.Id -Force -ErrorAction SilentlyContinue
                 Write-Log "restart of $($gpu.FriendlyName) timed out after 120 s"
                 $recovered = $false
@@ -143,8 +163,12 @@ try {
                 if ($restart.ExitCode -ne 0) { $recovered = $false }
             }
         }
-        Start-Sleep 20
-        $adaptersOk = Test-AdaptersOk
+        $adaptersOk = $false
+        $okDeadline = (Get-Date).AddSeconds(90)
+        while ($recovered -and -not $adaptersOk -and (Get-Date) -lt $okDeadline) {
+            Start-Sleep 5
+            $adaptersOk = Test-AdaptersOk
+        }
         $recovered = $recovered -and $adaptersOk
     }
 } catch {
@@ -155,16 +179,21 @@ try {
     if ($flagWasOn) { Restore-FailureFlag }
 }
 if ($stuck) {
+    Remove-Item $last -Force -ErrorAction SilentlyContinue
     Write-Log "$Service did not stop within 180 s; display adapter not restarted; it is started once it reaches Stopped"
     return
 }
-if ($recovered -and -not (Test-ServiceStopped)) { Write-Log "$Service is no longer stopped"; $recovered = $false }
+if ($stopIssued -and -not (Test-ServiceStopped)) { Write-Log "$Service was started by something else after the adapter restart" }
 if (-not $recovered) {
-    Remove-Item $marker -Force -ErrorAction SilentlyContinue
-    Write-Log "GPU did not recover; reboot required. $Service is not restarted by this script; automatic start applies after reboot"
+    if ($restartBegun) {
+        Remove-Item $marker -Force -ErrorAction SilentlyContinue
+        Write-Alert "GPU did not recover; reboot required. $Service is not restarted by this script; automatic start applies after reboot"
+    } else {
+        Write-Log "recovery stopped before the adapter restart; $Service is started on a later run once the adapter is OK"
+    }
     return
 }
-Start-Service $Service -ErrorAction SilentlyContinue
+try { Start-Service $Service } catch { Write-Log "start of $Service failed: $_" }
 $state = (Get-Service $Service -ErrorAction SilentlyContinue).Status
 Write-Log "$Service state after start: $state"
 if ($state -eq 'Running') { Remove-Item $marker -Force -ErrorAction SilentlyContinue }

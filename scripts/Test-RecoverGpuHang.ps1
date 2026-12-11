@@ -16,7 +16,7 @@ function Update-FakeService { if ($global:restartAt -ge 0 -and $global:skew -ge 
 function sc.exe {
     $global:events += "sc $($args -join ' ')"
     $global:LASTEXITCODE = 0
-    if ($args[0] -eq 'stop') { $global:status = 'StopPending' }
+    if ($args[0] -eq 'stop') { $global:status = if ($global:stopsDone -gt 0) { 'Stopped' } else { 'StopPending' }; $global:stopsDone += 1 }
     if ($args[0] -eq 'qfailureflag') { if ($global:flag -ne 'missing') { "FAILURE_ACTIONS_ON_NONCRASH_FAILURES: $(if ($global:flag -eq 'on') { 'TRUE' } else { 'FALSE' })" } }
     if ($args[0] -eq 'failureflag') {
         if ($args[2] -eq '0' -and $global:failTurnOff) { $global:LASTEXITCODE = 1 }
@@ -25,11 +25,17 @@ function sc.exe {
     }
 }
 function Get-Service { Update-FakeService; [pscustomobject]@{ Status = $global:status } }
-function Start-Service { $global:events += 'start-service'; $global:starts += 1; $global:startedAfterOk = ($global:gpuStatus -eq 'OK'); $global:status = 'Running'; $global:restartAt = -1 }
-function Get-ItemProperty { [pscustomobject]@{ Application = $app } }
+function Start-Service { $global:events += 'start-service'; if ($global:startFails) { throw 'cannot start' }; $global:starts += 1; $global:startedAfterOk = ($global:gpuStatus -eq 'OK'); $global:status = 'Running'; $global:restartAt = -1 }
+function Get-ItemProperty {
+    $p = [ordered]@{ Application = $app }
+    if ($global:flag -ne 'missing') { $p.FailureActionsOnNonCrashFailures = [int]($global:flag -eq 'on') }
+    [pscustomobject]$p
+}
+function eventcreate.exe { $global:alerts += 1 }
 function Get-CimInstance {
     param($ClassName, $Filter)
     if ($ClassName -eq 'Win32_Service') { return [pscustomobject]@{ ProcessId = 100; PathName = "`"$nssm`" "; StartMode = $global:startMode; State = [string]$global:status } }
+    if ($global:throwOnChildQuery) { throw 'cim failed' }
     if ($Filter -match 'ParentProcessId=100') { if ($global:childAlive) { return [pscustomobject]@{ ProcessId = $global:childPid; ExecutablePath = $app } } return }
     if ($Filter -match 'ProcessId=(\d+)' -and [int]$Matches[1] -eq $global:childPid -and $global:childAlive) { return [pscustomobject]@{ ProcessId = $global:childPid; ExecutablePath = $app } }
     if ($Filter -match 'ProcessId=100') { return [pscustomobject]@{ ProcessId = 100; ExecutablePath = $nssm } }
@@ -43,18 +49,34 @@ function Stop-Process {
         else { $global:childAlive = $false; if (-not $global:stubborn) { $global:status = 'Stopped'; if ($global:flag -eq 'on') { $global:restartAt = $global:skew + 10 } } }
     }
 }
-function Get-PnpDevice { if ($global:noGpu) { return }; [pscustomobject]@{ InstanceId = 'PCI\GPU0'; FriendlyName = 'Fake GPU'; Status = $global:gpuStatus } }
+function Get-PnpDevice {
+    if ($global:noGpu) { return }
+    $s = if ($global:skew -lt $global:okAt) { 'Unknown' } else { $global:gpuStatus }
+    [pscustomobject]@{ InstanceId = 'PCI\GPU0'; FriendlyName = 'Fake GPU'; Status = $s }
+    if ($global:disabledGpu) { [pscustomobject]@{ InstanceId = 'PCI\IGPU'; FriendlyName = 'Disabled iGPU'; Status = 'Error'; Problem = 'CM_PROB_DISABLED' } }
+}
 function Start-Process {
     if ($global:throwOnRestart) { throw 'boom' }
     $global:events += 'restart-device'
+    $global:pnpElapsed = 0
+    if ($global:gpuAfter) { $global:gpuStatus = $global:gpuAfter }
+    if ($global:slowBy) { $global:okAt = $global:skew + $global:slowBy }
     $o = [pscustomobject]@{ Handle = 1; Id = 300; ExitCode = $global:exitCode }
-    $o | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $global:skew += $(if ($global:timeout) { 120 } else { 30 }); Update-FakeService; if ($global:status -eq 'Running') { $global:runningDuringRestart = $true }; -not $global:timeout }
+    $o | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
+        param($ms)
+        $global:skew += $ms / 1000; $global:pnpElapsed += $ms / 1000
+        if ($global:comeBack) { $global:comeBack = $false; $global:status = 'Running' }
+        Update-FakeService
+        if ($global:status -eq 'Running') { $global:runningDuringRestart = $true }
+        -not $global:timeout -and $global:pnpElapsed -ge 30
+    }
     $o
 }
 
 $failures = 0
 function Invoke-Case([string]$Name, [scriptblock]$Setup, [scriptblock]$Assert) {
     $global:skew = 0; $global:events = @(); $global:starts = 0; $global:nssmKilled = $false; $global:startedAfterOk = $false; $global:flag = 'off'; $global:restartAt = -1; $global:scmRestarts = 0; $global:runningDuringRestart = $false; $global:failTurnOff = $false; $global:throwOnRestart = $false; $global:childPid = 200; $global:childAlive = $true; $global:respawn = $false; $global:respawned = $false; $global:stubborn = $false; $global:noGpu = $false; $global:failRestore = 0
+    $global:alerts = 0; $global:stopsDone = 0; $global:startFails = $false; $global:throwOnChildQuery = $false; $global:okAt = -1; $global:slowBy = 0;$global:disabledGpu = $false; $global:gpuAfter = $null; $global:comeBack = $false; $global:pnpElapsed = 0
     $global:status = 'Running'; $global:startMode = 'Auto'; $global:gpuStatus = 'OK'; $global:exitCode = 0; $global:timeout = $false
     $state = Join-Path $work ([guid]::NewGuid())
     $wd = Join-Path $env:SystemRoot 'LiveKernelReports\WATCHDOG'
@@ -80,10 +102,35 @@ Invoke-Case 'adapter timeout leaves service stopped, marker gone, later run does
     if ($global:starts -ne 0 -or (Test-Path $m)) { return $false }
     $global:status = 'Stopped'
     & $copy -StateDir $args[0] 6>$null
-    $global:starts -eq 0 -and -not $global:nssmKilled -and ((Get-Content (Join-Path $args[0] 'recovery.log')) -match 'Reboot required')
+    $global:starts -eq 0 -and -not $global:nssmKilled -and $global:alerts -eq 1 -and ((Get-Content (Join-Path $args[0] 'recovery.log')) -match 'reboot required')
 }
 Invoke-Case 'exit 3010 is not recovered' { param($s, $wd) New-Dumps $wd; $global:exitCode = 3010 } { $global:starts -eq 0 }
-Invoke-Case 'adapter not OK afterwards is not recovered' { param($s, $wd) New-Dumps $wd; $global:gpuStatus = 'Error' } { $global:starts -eq 0 }
+Invoke-Case 'adapter not OK afterwards is not recovered and alerts' { param($s, $wd) New-Dumps $wd; $global:gpuAfter = 'Error' } { $global:starts -eq 0 -and $global:alerts -eq 1 }
+Invoke-Case 'adapter in error at the hang is still restarted' { param($s, $wd) New-Dumps $wd; $global:gpuStatus = 'Error'; $global:gpuAfter = 'OK' } {
+    $global:starts -eq 1 -and ($global:events -contains 'restart-device')
+}
+Invoke-Case 'slow adapter: polled until OK, then started' { param($s, $wd) New-Dumps $wd; $global:slowBy = 85 } { $global:starts -eq 1 -and $global:startedAfterOk }
+Invoke-Case 'disabled second adapter is ignored and not restarted' { param($s, $wd) New-Dumps $wd; $global:disabledGpu = $true } {
+    $global:starts -eq 1 -and @($global:events | Where-Object { $_ -eq 'restart-device' }).Count -eq 1
+}
+Invoke-Case 'service restarted by something else during adapter restart is stopped again' { param($s, $wd) New-Dumps $wd; $global:comeBack = $true } {
+    $i = $global:events.IndexOf('restart-device')
+    $global:starts -eq 1 -and @($global:events[$i..($global:events.Count - 1)] | Where-Object { $_ -eq 'sc stop InferDeck' }).Count -ge 1
+}
+Invoke-Case 'failed start is logged and marker kept for retry' { param($s, $wd) New-Dumps $wd; $global:startFails = $true } {
+    (Test-Path (Join-Path $args[0] 'recovery-in-progress.txt')) -and ((Get-Content (Join-Path $args[0] 'recovery.log')) -match 'start of InferDeck failed')
+}
+Invoke-Case 'error before adapter restart keeps marker; next run starts once adapter OK' { param($s, $wd) New-Dumps $wd; $global:throwOnChildQuery = $true } {
+    if ($global:starts -ne 0 -or -not (Test-Path (Join-Path $args[0] 'recovery-in-progress.txt'))) { return $false }
+    $global:throwOnChildQuery = $false; $global:status = 'Stopped'
+    & $copy -StateDir $args[0] 6>$null
+    $global:starts -eq 1
+}
+Invoke-Case 'stuck stop does not spend the cooldown' { param($s, $wd) New-Dumps $wd; $global:stubborn = $true } { -not (Test-Path (Join-Path $args[0] 'last-recovery.txt')) }
+Invoke-Case 'leftover marker past 30 min with service stopped alerts' {
+    param($s, $wd) New-Item $s -ItemType Directory | Out-Null; $global:status = 'Stopped'
+    Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).AddMinutes(-31).ToString('s'))|0"
+} { $global:alerts -eq 1 -and $global:starts -eq 0 }
 Invoke-Case 'interrupted marker with enabled stopped service resumes start' {
     param($s, $wd) New-Item $s -ItemType Directory | Out-Null; $global:status = 'Stopped'
     Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0"
@@ -132,10 +179,10 @@ Invoke-Case 'interrupted run with flag left off and service disabled: flag resto
 Invoke-Case 'O1: error after stop is not recovered; next run does not start' { param($s, $wd) New-Dumps $wd; $global:throwOnRestart = $true } {
     $global:starts -eq 0 -and -not (Test-Path (Join-Path $args[0] 'recovery-in-progress.txt')) -and (Test-NoStartOnNextRun $args[0])
 }
-Invoke-Case 'O1: leftover marker with adapter not OK is not started' {
+Invoke-Case 'O1: leftover marker with adapter not OK is not started, retried later' {
     param($s, $wd) New-Item $s -ItemType Directory | Out-Null; $global:status = 'Stopped'; $global:gpuStatus = 'Error'
     Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0"
-} { $global:starts -eq 0 -and -not (Test-Path (Join-Path $args[0] 'recovery-in-progress.txt')) }
+} { $global:starts -eq 0 -and (Test-Path (Join-Path $args[0] 'recovery-in-progress.txt')) }
 Invoke-Case 'O1: leftover marker with no display adapter is not started' {
     param($s, $wd) New-Item $s -ItemType Directory | Out-Null; $global:status = 'Stopped'; $global:noGpu = $true
     Set-Content (Join-Path $s 'recovery-in-progress.txt') "$((Get-Date).ToString('s'))|0"
