@@ -31,7 +31,7 @@ function Get-ItemProperty {
     if ($global:flag -ne 'missing') { $p.FailureActionsOnNonCrashFailures = [int]($global:flag -eq 'on') }
     [pscustomobject]$p
 }
-function eventcreate.exe { $global:alerts += 1 }
+function eventcreate.exe { $global:alerts += 1; if ($global:eventFails) { throw 'no eventcreate' } }
 function Get-CimInstance {
     param($ClassName, $Filter)
     if ($ClassName -eq 'Win32_Service') { return [pscustomobject]@{ ProcessId = 100; PathName = "`"$nssm`" "; StartMode = $global:startMode; State = [string]$global:status } }
@@ -53,6 +53,7 @@ function Get-PnpDevice {
     if ($global:noGpu) { return }
     $s = if ($global:skew -lt $global:okAt) { 'Unknown' } else { $global:gpuStatus }
     [pscustomobject]@{ InstanceId = 'PCI\GPU0'; FriendlyName = 'Fake GPU'; Status = $s }
+    if ($global:secondGpu -and -not ($global:secondGone -and $global:events -contains 'restart-device')) { [pscustomobject]@{ InstanceId = 'PCI\GPU1'; FriendlyName = 'Second GPU'; Status = 'OK' } }
     if ($global:disabledGpu) { [pscustomobject]@{ InstanceId = 'PCI\IGPU'; FriendlyName = 'Disabled iGPU'; Status = 'Error'; Problem = 'CM_PROB_DISABLED' } }
 }
 function Start-Process {
@@ -209,6 +210,15 @@ Invoke-Case 'O5: failed flag turn-off does not burn cooldown or dumps' { param($
     $global:failTurnOff = $false
     & $copy -StateDir $args[0] 6>$null
     $global:starts -eq 1
+}
+
+Invoke-Case 'saved adapter missing after restart is not recovered' { param($s, $wd) New-Dumps $wd; $global:secondGpu = $true; $global:secondGone = $true } { $global:starts -eq 0 -and $global:alerts -eq 1 }
+Invoke-Case 'failing eventcreate does not break the run' { param($s, $wd) New-Dumps $wd; $global:timeout = $true; $global:eventFails = $true } {
+    $global:alerts -eq 1 -and ((Get-Content (Join-Path $args[0] 'recovery.log')) -match 'eventcreate failed')
+}
+Invoke-Case 'gateway child is killed when the service comes back during adapter restart' { param($s, $wd) New-Dumps $wd; $global:comeBack = $true } {
+    $i = $global:events.IndexOf('restart-device')
+    @($global:events[$i..($global:events.Count - 1)] | Where-Object { $_ -like 'kill:*' }).Count -ge 1 -or -not $global:childAlive
 }
 
 $env:SystemRoot = $realRoot

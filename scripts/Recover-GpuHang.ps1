@@ -34,7 +34,16 @@ $marker = Join-Path $StateDir 'recovery-in-progress.txt'
 function Write-Log([string]$Message) { Add-Content $log "$(Get-Date -Format s) $Message" }
 function Write-Alert([string]$Message) {
     Write-Log $Message
-    eventcreate.exe /T ERROR /ID 900 /L APPLICATION /SO InferDeckGpuRecovery /D $Message | Out-Null
+    try {
+        eventcreate.exe /T ERROR /ID 900 /L APPLICATION /SO InferDeckGpuRecovery /D $Message | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Log "eventcreate exit $LASTEXITCODE; no event log alert written" }
+    } catch { Write-Log "eventcreate failed: $_" }
+}
+function Stop-GatewayChild {
+    $nssmPid = [int](Get-CimInstance Win32_Service -Filter "Name='$Service'").ProcessId
+    if ($nssmPid -le 0 -or -not $application) { return }
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=$nssmPid" | Where-Object { $_.ExecutablePath -eq $application } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 $flagOff = Join-Path $StateDir 'failure-flag-off.txt'
 $adapterList = Join-Path $StateDir 'adapters.txt'
@@ -47,11 +56,12 @@ function Test-ServiceStopped { (Get-Service $Service -ErrorAction SilentlyContin
 function Get-Adapters { @(Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' -and [string]$_.Problem -notmatch 'DISABLED' }) }
 function Test-AdaptersOk {
     $gpus = @(Get-Adapters)
-    if (Test-Path $adapterList) { $ids = @(Get-Content $adapterList); $gpus = @($gpus | Where-Object { $_.InstanceId -in $ids }) }
-    if (-not $gpus.Count) { Write-Log 'no display adapter found' }
+    $want = 1
+    if (Test-Path $adapterList) { $ids = @(Get-Content $adapterList); $gpus = @($gpus | Where-Object { $_.InstanceId -in $ids }); $want = [Math]::Max(1, $ids.Count) }
+    if ($gpus.Count -lt $want) { Write-Log "found $($gpus.Count) of $want display adapters" }
     $bad = @($gpus | Where-Object { $_.Status -ne 'OK' })
     foreach ($gpu in $bad) { Write-Log "$($gpu.FriendlyName) status is $($gpu.Status)" }
-    ($gpus.Count -gt 0) -and ($bad.Count -eq 0)
+    ($gpus.Count -ge $want) -and ($bad.Count -eq 0)
 }
 
 if (Test-Path $flagOff) { Restore-FailureFlag }
@@ -105,8 +115,6 @@ if (-not $svc -or $svc.Status -ne 'Running') {
     return
 }
 
-$serviceInfo = Get-CimInstance Win32_Service -Filter "Name='$Service'"
-$servicePid = [int]$serviceInfo.ProcessId
 $application = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$Service\Parameters" -ErrorAction SilentlyContinue).Application
 $flagWasOn = [int](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$Service" -ErrorAction SilentlyContinue).FailureActionsOnNonCrashFailures -eq 1
 $recovered = $false
@@ -137,10 +145,7 @@ try {
     Start-Sleep 10
     $deadline = (Get-Date).AddSeconds(180)
     do {
-        if ($servicePid -gt 0 -and $application) {
-            Get-CimInstance Win32_Process -Filter "ParentProcessId=$servicePid" | Where-Object { $_.ExecutablePath -eq $application } |
-                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        }
+        Stop-GatewayChild
         Start-Sleep 2
     } until ((Test-ServiceStopped) -or (Get-Date) -gt $deadline)
     $stuck = -not (Test-ServiceStopped)
@@ -152,7 +157,7 @@ try {
             $null = $restart.Handle
             $waited = 0
             while (-not $restart.WaitForExit(2000) -and ($waited += 2) -lt 120) {
-                if (-not (Test-ServiceStopped)) { Write-Log "$Service came back during the adapter restart; stopping it again"; sc.exe stop $Service | Out-Null }
+                if (-not (Test-ServiceStopped)) { Write-Log "$Service came back during the adapter restart; stopping it again"; sc.exe stop $Service | Out-Null; Stop-GatewayChild }
             }
             if ($waited -ge 120) {
                 Stop-Process -Id $restart.Id -Force -ErrorAction SilentlyContinue
@@ -187,7 +192,8 @@ if ($stopIssued -and -not (Test-ServiceStopped)) { Write-Log "$Service was start
 if (-not $recovered) {
     if ($restartBegun) {
         Remove-Item $marker -Force -ErrorAction SilentlyContinue
-        Write-Alert "GPU did not recover; reboot required. $Service is not restarted by this script; automatic start applies after reboot"
+        if (Test-ServiceStopped) { Write-Alert "GPU did not recover; reboot required. $Service is not restarted by this script; automatic start applies after reboot" }
+        else { Write-Alert "GPU did not recover but $Service was started by something else and may be running on a broken GPU; reboot required" }
     } else {
         Write-Log "recovery stopped before the adapter restart; $Service is started on a later run once the adapter is OK"
     }
