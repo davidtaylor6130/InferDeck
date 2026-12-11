@@ -11,8 +11,10 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "foundation/logging.hpp"
 #include "model/imodel.hpp"
 #include "provider/sdk.hpp"
 
@@ -40,6 +42,11 @@ public:
         {
             return foundation::Err<void>(ErrorCode::Unavailable, "echo provider was asked to fail its load");
         }
+        if (info_.artifacts.contains("device_lost_on_load"))
+        {
+            foundation::Logger::instance().log(foundation::LogLevel::Error, "native", "ggml_vulkan: device lost on Vulkan0");
+            return foundation::Err<void>(ErrorCode::OutOfMemory, "model load returned null");
+        }
         loaded_ = true;
         cancel_all_ = false;
         return foundation::Ok();
@@ -47,6 +54,10 @@ public:
 
     foundation::Result<void> unload() override
     {
+        if (const auto wait = info_.artifacts.find("unload_ms"); wait != info_.artifacts.end())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds{std::stoi(wait->second)});
+        }
         std::lock_guard lock(mutex_);
         loaded_ = false;
         std::fill(busy_.begin(), busy_.end(), false);
@@ -68,6 +79,11 @@ public:
     int additional_vram_reserve_mb() const override { return 7; }
     bool live_vram_accounting_complete() const override { return true; }
     bool compute_degraded() const override { return info_.artifacts.contains("degraded"); }
+    std::int64_t execution_step_ms() const override
+    {
+        const auto step = info_.artifacts.find("step_ms");
+        return step == info_.artifacts.end() ? 0 : std::stoll(step->second);
+    }
     int reclaimable_idle_context_mb() const override { return 40; }
 
     foundation::Result<void> resize_slots(int slots) override

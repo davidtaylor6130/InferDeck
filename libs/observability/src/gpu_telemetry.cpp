@@ -15,7 +15,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <dxgi.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
 #include <pdh.h>
 #include <pdhmsg.h>
 #endif
@@ -122,11 +123,15 @@ public:
     status = PdhGetFormattedCounterArrayW(counter_, PDH_FMT_LARGE, &buffer_size, &item_count, items);
     if (status != ERROR_SUCCESS) return std::nullopt;
     std::uint64_t total = 0;
+    bool valid = false;
     for (DWORD i = 0; i < item_count; ++i) {
-      if (items[i].FmtValue.CStatus == ERROR_SUCCESS && items[i].FmtValue.largeValue > 0) {
+      if (items[i].FmtValue.CStatus != ERROR_SUCCESS) continue;
+      valid = true;
+      if (items[i].FmtValue.largeValue > 0) {
         total += static_cast<std::uint64_t>(items[i].FmtValue.largeValue);
       }
     }
+    if (!valid) return std::nullopt;
     return total;
   }
 
@@ -150,12 +155,18 @@ private:
   bool initialized_{false};
 };
 
-std::optional<std::pair<std::string, std::uint64_t>> read_dxgi_adapter() {
+struct DxgiAdapter {
+  std::string name;
+  std::uint64_t dedicated_bytes{};
+  Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
+};
+
+std::optional<DxgiAdapter> read_dxgi_adapter() {
   IDXGIFactory1* factory = nullptr;
   if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) {
     return std::nullopt;
   }
-  std::optional<std::pair<std::string, std::uint64_t>> best;
+  std::optional<DxgiAdapter> best;
   for (UINT index = 0;; ++index) {
     IDXGIAdapter1* adapter = nullptr;
     const auto status = factory->EnumAdapters1(index, &adapter);
@@ -164,7 +175,8 @@ std::optional<std::pair<std::string, std::uint64_t>> read_dxgi_adapter() {
     DXGI_ADAPTER_DESC1 desc{};
     if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
         desc.DedicatedVideoMemory > 0) {
-      best = {narrow(desc.Description), static_cast<std::uint64_t>(desc.DedicatedVideoMemory)};
+      best = DxgiAdapter{narrow(desc.Description), static_cast<std::uint64_t>(desc.DedicatedVideoMemory), {}};
+      adapter->QueryInterface(IID_PPV_ARGS(best->adapter.GetAddressOf()));
       adapter->Release();
       break;
     }
@@ -306,13 +318,14 @@ void GpuTelemetry::run_loop() {
   PdhGpuEngineCounter gpu_util(L"\\GPU Engine(*)\\Utilization Percentage");
   PdhLargeSumCounter dedicated_usage(L"\\GPU Adapter Memory(*)\\Dedicated Usage");
   detail::GpuUtilizationWindow gpu_utilization;
-  std::optional<std::pair<std::string, std::uint64_t>> adapter;
+  std::optional<DxgiAdapter> adapter;
   auto next_adapter_refresh = steady_clock::time_point::min();
 #endif
   while (running_.load()) {
     GpuStats s;
+    s.sampled_at = steady_clock::now();
 #ifdef _WIN32
-    const auto steady_now = steady_clock::now();
+    const auto steady_now = s.sampled_at;
     if (steady_now >= next_adapter_refresh) {
       adapter = read_dxgi_adapter();
       next_adapter_refresh = steady_now + (adapter ? seconds{30} : seconds{5});
@@ -322,15 +335,20 @@ void GpuTelemetry::run_loop() {
     if (adapter || util || used_bytes) {
       s.available = true;
       s.provider = "windows_pdh_dxgi";
-      s.gpu_name = adapter ? adapter->first : "Windows GPU";
+      s.gpu_name = adapter ? adapter->name : "Windows GPU";
       s.utilization_pct = util
           ? gpu_utilization.add(steady_ms(), *util)
           : 0.0;
       s.vram_mb = used_bytes ? static_cast<double>(*used_bytes) / (1024.0 * 1024.0) : 0.0;
-      if (adapter && adapter->second > 0) {
-        const double total_mb = static_cast<double>(adapter->second) / (1024.0 * 1024.0);
+      if (adapter && adapter->dedicated_bytes > 0) {
+        const double total_mb = static_cast<double>(adapter->dedicated_bytes) / (1024.0 * 1024.0);
         s.vram_total_mb = total_mb;
-        if (s.vram_mb <= 0.0) s.vram_mb = 0.0;
+        DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+        if (adapter->adapter && SUCCEEDED(adapter->adapter->QueryVideoMemoryInfo(
+                0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local))) {
+          s.process_vram_mb = static_cast<double>(local.CurrentUsage) / (1024.0 * 1024.0);
+          s.vram_usage_valid = used_bytes.has_value();
+        }
         s.reason = "vram_total_mb=" + std::to_string(static_cast<int>(total_mb));
       }
     } else {

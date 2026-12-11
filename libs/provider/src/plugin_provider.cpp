@@ -14,6 +14,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -76,6 +77,7 @@ struct Library
     inferdeck_host_v2 host{};
     bool initialized{false};
     mutable std::atomic<bool> device_failed{false};
+    std::atomic<bool> device_loss_logged{false};
 };
 
 std::mutex g_libraries_mutex;
@@ -187,10 +189,15 @@ CallState::CallState()
 {
 }
 
-void host_log(void*, int32_t level, const char* event, const char* message)
+void host_log(void* context, int32_t level, const char* event, const char* message)
 {
     try
     {
+        if (context && message && event && std::string_view(event) == "native" && level >= static_cast<int32_t>(foundation::LogLevel::Error) &&
+            is_fatal_device_error(message))
+        {
+            static_cast<Library*>(context)->device_loss_logged.store(true);
+        }
         foundation::Logger::instance().log(
             static_cast<foundation::LogLevel>(std::clamp(level, 0, 5)),
             event ? event : "provider", message ? message : "");
@@ -221,6 +228,24 @@ foundation::Result<void> to_result(int32_t status, const CallState& state, const
 
 std::mutex g_fatal_handler_mutex;
 FatalDeviceHandler g_fatal_handler;
+
+void fail_device(const Library& library, const std::string& runtime, const std::string& model,
+                 const char* operation, const std::string& message)
+{
+    if (library.device_failed.exchange(true)) return;
+    foundation::LOG_ERROR("provider_device_failed", "runtime={} model={} operation={} error={}",
+                          runtime, model, operation, message);
+    FatalDeviceHandler handler;
+    {
+        std::lock_guard lock(g_fatal_handler_mutex);
+        handler = g_fatal_handler;
+    }
+    if (handler) handler(runtime, message);
+}
+
+class PluginBackend;
+std::mutex g_backends_mutex;
+std::unordered_set<const PluginBackend*> g_backends;
 
 template <typename T>
 foundation::Result<T> forward_error(const foundation::Result<void>& failed)
@@ -269,10 +294,18 @@ class PluginBackend final : public model::IModel,
 public:
     PluginBackend(std::shared_ptr<const Library> library, void* instance, model::ModelInfo info)
         : library_(std::move(library)), v1_(library_->v1), v2_(library_->v2), instance_(instance),
-          info_(std::move(info)), slots_(static_cast<std::size_t>(std::max(1, info_.n_slots)), false) {}
+          info_(std::move(info)), slots_(static_cast<std::size_t>(std::max(1, info_.n_slots)), false)
+    {
+        std::lock_guard lock(g_backends_mutex);
+        g_backends.insert(this);
+    }
 
     ~PluginBackend() override
     {
+        {
+            std::lock_guard lock(g_backends_mutex);
+            g_backends.erase(this);
+        }
         if (loaded_.load())
         {
             (void)unload();
@@ -302,10 +335,11 @@ public:
         cancel_all_.store(false);
         CallState state;
         lifecycle(state, control);
-        const foundation::Result<void> loaded = to_result(guard([&]
+        const LifecycleTimer timer(load_started_ms_);
+        const foundation::Result<void> loaded = check_device(to_result(guard([&]
         {
             return v2_ ? v2_->load(instance_, &state.v2) : v1_->load(instance_, &state.v1);
-        }), state, "load");
+        }), state, "load"), "load");
         if (loaded)
         {
             refresh_after_load();
@@ -318,10 +352,11 @@ public:
     {
         CallState state;
         lifecycle(state, control);
-        const foundation::Result<void> unloaded = to_result(guard([&]
+        const LifecycleTimer timer(lifecycle_started_ms_);
+        const foundation::Result<void> unloaded = check_device(to_result(guard([&]
         {
             return v2_ ? v2_->unload(instance_, &state.v2) : v1_->unload(instance_, &state.v1);
-        }), state, "unload");
+        }), state, "unload"), "unload");
         if (unloaded)
         {
             set_loaded(false);
@@ -367,6 +402,21 @@ public:
     int min_slots() const override { return static_cast<int>(query(INFERDECK_QUERY_MIN_SLOTS, 0, n_slots())); }
     bool can_resize_slots() const override { return query(INFERDECK_QUERY_CAN_RESIZE_SLOTS, 0, 0) != 0; }
     bool compute_degraded() const override { return query(INFERDECK_QUERY_COMPUTE_DEGRADED, 0, 0) != 0; }
+    std::int64_t execution_step_ms() const override { return query(INFERDECK_QUERY_EXECUTION_STEP_MS, 0, 0); }
+    const std::shared_ptr<const Library>& library() const { return library_; }
+    std::string stalled(std::int64_t step_limit, std::int64_t lifecycle_limit, std::int64_t load_limit) const
+    {
+        if (info_.compute == model::ModelCompute::Cpu) return {};
+        const auto running = [](const std::atomic<std::int64_t>& started)
+        {
+            const std::int64_t value = started.load();
+            return value == 0 ? std::int64_t{0} : now_ms() - value;
+        };
+        if (const std::int64_t ms = execution_step_ms(); ms >= step_limit) return "GPU step running for " + std::to_string(ms) + " ms";
+        if (const std::int64_t ms = running(lifecycle_started_ms_); ms >= lifecycle_limit) return "unload or resize running for " + std::to_string(ms) + " ms";
+        if (const std::int64_t ms = running(load_started_ms_); ms >= load_limit) return "load running for " + std::to_string(ms) + " ms";
+        return {};
+    }
     int reclaimable_idle_context_mb() const override
     {
         return static_cast<int>(std::clamp<int64_t>(
@@ -401,10 +451,11 @@ public:
         }
         CallState state;
         lifecycle(state, control);
-        const foundation::Result<void> ran = to_result(guard([&]
+        const LifecycleTimer timer(lifecycle_started_ms_);
+        const foundation::Result<void> ran = check_device(to_result(guard([&]
         {
             return v2_->reclaim_idle_context(instance_, additional_reserve_mb, &state.v2);
-        }), state, "reclaim_idle_context");
+        }), state, "reclaim_idle_context"), "reclaim_idle_context");
         if (!ran)
         {
             return forward_error<bool>(ran);
@@ -425,8 +476,9 @@ public:
         }
         CallState state;
         lifecycle(state, control);
-        return to_result(guard([&] { return v2_->resize_slots(instance_, slots, &state.v2); }),
-                         state, "resize_slots");
+        const LifecycleTimer timer(lifecycle_started_ms_);
+        return check_device(to_result(guard([&] { return v2_->resize_slots(instance_, slots, &state.v2); }),
+                                      state, "resize_slots"), "resize_slots");
     }
 
     foundation::Result<int> acquire_slot() override
@@ -534,8 +586,9 @@ public:
         CallState state;
         lifecycle(state, control);
         const int32_t status = invoke("ensure_request_capacity", codec::encode(demand), {}, state);
-        return status == INFERDECK_NOT_IMPLEMENTED ? foundation::Ok()
-                                                   : to_result(status, state, "ensure_request_capacity");
+        return status == INFERDECK_NOT_IMPLEMENTED
+            ? foundation::Ok()
+            : check_device(to_result(status, state, "ensure_request_capacity"), "ensure_request_capacity");
     }
 
     const model::ChatTemplateMeta& chat_template_meta() const override { return template_meta_; }
@@ -702,6 +755,26 @@ public:
     }
 
 private:
+    static std::int64_t now_ms()
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+    }
+
+    class LifecycleTimer
+    {
+    public:
+        explicit LifecycleTimer(std::atomic<std::int64_t>& started) : started_(started) { started_.store(now_ms()); }
+        ~LifecycleTimer() { started_.store(0); }
+        LifecycleTimer(const LifecycleTimer&) = delete;
+        LifecycleTimer& operator=(const LifecycleTimer&) = delete;
+
+    private:
+        std::atomic<std::int64_t>& started_;
+    };
+
+    std::atomic<std::int64_t> lifecycle_started_ms_{0};
+    std::atomic<std::int64_t> load_started_ms_{0};
+
     bool provider_slots() const { return v2_ && v2_->acquire_slot; }
 
     int64_t query(int32_t what, int64_t argument, int64_t fallback) const
@@ -783,23 +856,24 @@ private:
         });
     }
 
+    foundation::Result<void> check_device(foundation::Result<void> result, const char* operation) const
+    {
+        if (result) return result;
+        const ErrorCode code = result.error().code;
+        const bool fatal_message = (code == ErrorCode::Internal || code == ErrorCode::Unavailable) &&
+            is_fatal_device_error(result.error().message);
+        if (fatal_message || library_->device_loss_logged.load())
+        {
+            fail_device(*library_, info_.runtime, info_.name, operation,
+                        fatal_message ? result.error().message : "device lost: " + result.error().message);
+        }
+        return result;
+    }
+
     foundation::Result<void> run(const char* operation, const json& body,
                                  std::span<const inferdeck_blob> blobs, CallState& state)
     {
-        foundation::Result<void> result = to_result(invoke(operation, body, blobs, state), state, operation);
-        if (!result && (result.error().code == ErrorCode::Internal || result.error().code == ErrorCode::Unavailable) &&
-            is_fatal_device_error(result.error().message) && !library_->device_failed.exchange(true))
-        {
-            foundation::LOG_ERROR("provider_device_failed", "runtime={} model={} operation={} error={}",
-                                  info_.runtime, info_.name, operation, result.error().message);
-            FatalDeviceHandler handler;
-            {
-                std::lock_guard lock(g_fatal_handler_mutex);
-                handler = g_fatal_handler;
-            }
-            if (handler) handler(info_.runtime, result.error().message);
-        }
-        return result;
+        return check_device(to_result(invoke(operation, body, blobs, state), state, operation), operation);
     }
 
     void track_progress(CallState& state, const std::function<bool(int)>& progress)
@@ -952,7 +1026,7 @@ foundation::Result<void> initialize_library(Library& library, const std::vector<
         library.host_jsons.push_back(dump({{"abi_version", INFERDECK_PROVIDER_ABI_VERSION_2},
                                            {"gateway", g_gateway_settings}, {"models", std::move(configured)}}));
     }
-    library.host = {sizeof(inferdeck_host_v2), library.host_jsons.back().c_str(), nullptr, host_log};
+    library.host = {sizeof(inferdeck_host_v2), library.host_jsons.back().c_str(), &library, host_log};
     CallState state;
     const foundation::Result<void> initialized =
         to_result(guard([&] { return library.v2->init(&library.host, &state.v2); }), state, "init");
@@ -1280,6 +1354,29 @@ void set_fatal_device_handler(FatalDeviceHandler handler)
 {
     std::lock_guard lock(g_fatal_handler_mutex);
     g_fatal_handler = std::move(handler);
+}
+
+void report_stalled_devices(std::chrono::milliseconds step_limit, std::chrono::milliseconds lifecycle_limit,
+                            std::chrono::milliseconds load_limit)
+{
+    std::shared_ptr<const Library> library;
+    model::ModelInfo info;
+    std::string stall;
+    {
+        std::lock_guard lock(g_backends_mutex);
+        for (const PluginBackend* backend : g_backends)
+        {
+            stall = backend->stalled(step_limit.count(), lifecycle_limit.count(), load_limit.count());
+            if (stall.empty()) continue;
+            library = backend->library();
+            info = backend->info();
+            break;
+        }
+    }
+    if (library)
+    {
+        fail_device(*library, info.runtime, info.name, "watchdog", "device hung: " + stall);
+    }
 }
 
 }

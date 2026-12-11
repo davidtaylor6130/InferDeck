@@ -127,6 +127,7 @@ foundation::Result<void> BackendCoordinator::load_with_lock_deadline(
         const auto resized = instance->resize_slots(*recovery_slots, control);
         if (!resized) return resized;
     }
+    const auto load_began = clock::now();
     auto r = instance->load(control);
     if (!r) {
         {
@@ -145,6 +146,8 @@ foundation::Result<void> BackendCoordinator::load_with_lock_deadline(
             current_loaded_ = name;
         }
         const auto loaded_at = clock::now();
+        model_costs_[name].load_ms = std::chrono::duration<double, std::milli>(loaded_at - load_began).count();
+        model_costs_[name].waited_ms = 0.0;
         model_use_[name] = ModelUse{loaded_at, loaded_at, 0};
         context_borrowers_.erase(name);
         reduced_lenders_.erase(name);

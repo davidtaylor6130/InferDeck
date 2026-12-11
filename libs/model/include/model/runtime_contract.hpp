@@ -179,6 +179,15 @@ inline RuntimeContractRegistry standard_runtime_contracts() {
         {"mtp"},
     });
     registry.register_runtime(RuntimeContract{
+        "radiance",
+        {{"text", {"chat_completions", "responses"}}},
+        RuntimeArtifactPolicy::ArtifactMap,
+        true,
+        true,
+        true,
+        {"mtp", "dflash2"},
+    });
+    registry.register_runtime(RuntimeContract{
         "jev_style",
         {{"decision", {"decisions"}}},
         RuntimeArtifactPolicy::Gguf,

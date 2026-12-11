@@ -57,6 +57,10 @@ limits. OpenCode also keeps model metadata in `opencode.json`, so those values
 must not exceed the alias target's advertised limits. Update the local metadata
 when a target's capabilities change; the alias name itself remains stable.
 
+To update it, ask an agent connected to the InferDeck MCP server to "update the
+OpenCode config from InferDeck". It edits only the InferDeck model entries and
+dead model references. See [`mcp/README.md`](../mcp/README.md#opencode-config).
+
 For large repository tasks, keep discovery and implementation as separate
 turns when the complete working set would exceed the advertised context.
 ## Reasoning Effort

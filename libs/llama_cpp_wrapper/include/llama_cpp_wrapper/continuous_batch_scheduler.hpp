@@ -67,6 +67,26 @@ inline int recurrent_checkpoint_capture_pos(
     return static_cast<int>(i);
 }
 
+inline std::int64_t step_clock_ms() noexcept {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+class StepTimer {
+public:
+    explicit StepTimer(std::atomic<std::int64_t>* started_ms) noexcept : started_ms_(started_ms) {
+        if (started_ms_) started_ms_->store(step_clock_ms());
+    }
+    ~StepTimer() {
+        if (started_ms_) started_ms_->store(0);
+    }
+    StepTimer(const StepTimer&) = delete;
+    StepTimer& operator=(const StepTimer&) = delete;
+
+private:
+    std::atomic<std::int64_t>* started_ms_;
+};
+
 constexpr bool is_block_draft_type(std::string_view type) noexcept {
     return type == "dflash" || type == "dflash2";
 }
@@ -271,6 +291,7 @@ public:
     void stop();
 
     void set_cancel_all(const std::atomic<bool>* cancel_all) noexcept { cancel_all_ = cancel_all; }
+    void set_step_clock(std::atomic<std::int64_t>* started_ms) noexcept { step_started_ms_.store(started_ms); }
 
     llama_context* ctx() const noexcept { return ctx_; }
     bool healthy() const noexcept { return !failed_.load() && !stop_.load(); }
@@ -314,6 +335,7 @@ private:
     std::atomic<bool> failed_{false};
     std::atomic<bool> stop_{false};
     const std::atomic<bool>* cancel_all_{nullptr};
+    std::atomic<std::atomic<std::int64_t>*> step_started_ms_{nullptr};
     std::thread thread_;
 };
 

@@ -199,6 +199,35 @@ nlohmann::json model_limits_json(const model::ModelInfo& info) {
     };
 }
 
+nlohmann::json reasoning_json(const model::ReasoningConfig& reasoning) {
+    return {
+        {"supported", reasoning.supported},
+        {"efforts", reasoning.efforts},
+        {"default", reasoning.default_effort},
+        {"none_disables", reasoning.none_disables},
+        {"aliases", reasoning.aliases},
+    };
+}
+
+void keep_shared_reasoning(model::ReasoningConfig& shared, const model::ReasoningConfig& other) {
+    if (!shared.supported || !other.supported) {
+        shared = {};
+        return;
+    }
+    const auto accepts = [](const model::ReasoningConfig& reasoning, const std::string& effort) {
+        return reasoning.aliases.contains(effort) ||
+               std::find(reasoning.efforts.begin(), reasoning.efforts.end(), effort) !=
+                   reasoning.efforts.end();
+    };
+    std::erase_if(shared.efforts, [&](const std::string& effort) { return !accepts(other, effort); });
+    std::erase_if(shared.aliases, [&](const auto& alias) { return !accepts(other, alias.first); });
+    shared.none_disables = shared.none_disables && other.none_disables;
+    if (!accepts(shared, shared.default_effort) &&
+        !(shared.default_effort == "none" && shared.none_disables)) {
+        shared.default_effort.clear();
+    }
+}
+
 nlohmann::json alias_discovery_json(model::BackendCoordinator& coordinator,
                                     const model::ModelAlias& alias) {
     auto& registry = coordinator.registry();
@@ -206,6 +235,7 @@ nlohmann::json alias_discovery_json(model::BackendCoordinator& coordinator,
         alias.name, [&coordinator](const std::string& name) { return coordinator.is_ready(name); });
     std::optional<model::ModelInfo> limiting;
     std::vector<std::string> capabilities;
+    model::ReasoningConfig reasoning;
     bool has_vision = true;
     std::vector<std::string> candidates{alias.target};
     candidates.insert(candidates.end(), alias.fallbacks.begin(), alias.fallbacks.end());
@@ -214,7 +244,9 @@ nlohmann::json alias_discovery_json(model::BackendCoordinator& coordinator,
         if (!info) continue;
         if (!limiting) {
             capabilities = info->capabilities;
+            reasoning = info->reasoning;
         } else {
+            keep_shared_reasoning(reasoning, info->reasoning);
             std::erase_if(capabilities, [&](const std::string& capability) {
                 return !info->supports(capability);
             });
@@ -228,6 +260,7 @@ nlohmann::json alias_discovery_json(model::BackendCoordinator& coordinator,
         {"context_size", limiting ? limiting->context_size : 0},
         {"capabilities", capabilities},
         {"has_vision", limiting && has_vision},
+        {"reasoning", reasoning_json(reasoning)},
     };
 }
 
@@ -272,13 +305,7 @@ nlohmann::json dashboard_model_entry(
         {"active_requests", resident ? resident->active_requests : 0},
         {"resizing", resident && resident->resizing},
         {"has_vision", info.has_vision},
-        {"reasoning", {
-            {"supported", info.reasoning.supported},
-            {"efforts", info.reasoning.efforts},
-            {"default", info.reasoning.default_effort},
-            {"none_disables", info.reasoning.none_disables},
-            {"aliases", info.reasoning.aliases},
-        }},
+        {"reasoning", reasoning_json(info.reasoning)},
     };
 }
 
@@ -598,6 +625,20 @@ nlohmann::json build_dashboard_status(const DashboardDeps& deps) {
         });
     }
 
+    nlohmann::json alias_usage = nlohmann::json::array();
+    for (const auto& row : snapshot->aliases) {
+        alias_usage.push_back({
+            {"alias", row.alias},
+            {"model", row.model},
+            {"requests", row.requests},
+            {"promptTokens", row.prompt_tokens},
+            {"cachedPromptTokens", row.cached_prompt_tokens},
+            {"completionTokens", row.completion_tokens},
+            {"totalTokens", row.prompt_tokens + row.completion_tokens},
+            {"lastTimestampUnixMs", row.last_timestamp_unix_ms}
+        });
+    }
+
     auto monthly = usage_bucket_json(snapshot->monthly);
     auto daily = usage_bucket_json(snapshot->daily);
     auto hourly = usage_bucket_json(snapshot->hourly);
@@ -691,6 +732,7 @@ nlohmann::json build_dashboard_status(const DashboardDeps& deps) {
             {"avg_tokens_per_second", metrics.avg_tokens_per_second()}
         }},
         {"tokenUsage", usage},
+        {"aliasUsage", alias_usage},
         {"monthlyTokenUsage", monthly},
         {"dailyTokenUsage", daily},
         {"dailyTokenUsageAllTime", false},

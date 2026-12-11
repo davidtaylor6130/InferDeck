@@ -28,6 +28,8 @@ void record_gpu_lost_restart() {
     if (!out) foundation::LOG_WARN("gpu_lost_stamp_write_failed", "path={}", gpu_lost_stamp_path().string());
 }
 
+fs::path model_load_marker_path() { return executable_dir() / "default-model-load.pending"; }
+
 bool gpu_backoff_active(const model::BackendCoordinator& coordinator) {
     if (coordinator.get_loaded_model()) g_gpu_backoff_until.store(0);
     return g_gpu_backoff_until.load() > unix_seconds();
@@ -35,6 +37,10 @@ bool gpu_backoff_active(const model::BackendCoordinator& coordinator) {
 
 void configure_gpu_lost_backoff(inferdeck::gateway::GatewayDeps& deps) {
     static bool first_boot = true;
+    if (std::error_code error; first_boot && fs::remove(model_load_marker_path(), error)) {
+        foundation::LOG_WARN("default_model_load_interrupted", "counted_as=gpu_lost_restart");
+        record_gpu_lost_restart();
+    }
     if (const auto until = std::exchange(first_boot, false)
             ? inferdeck::gateway::gpu_backoff_until(read_gpu_lost_stamps(), unix_seconds())
             : std::nullopt) {
@@ -53,10 +59,44 @@ nlohmann::json build_health_json(const model::BackendCoordinator& coordinator, b
     return body;
 }
 
+constexpr std::chrono::seconds gpu_step_limit{120};
+constexpr std::chrono::seconds gpu_lost_exit_grace{10};
+constexpr std::chrono::seconds shutdown_exit_limit{135};
+
+[[noreturn]] void hard_exit(int code) {
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+#endif
+    std::_Exit(code);
+}
+
+void start_process_watchdog() {
+    std::thread([] {
+        std::optional<std::chrono::steady_clock::time_point> exit_at;
+        auto last_tick = std::chrono::steady_clock::now();
+        auto check_from = last_tick;
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::seconds{1});
+            const auto now = std::chrono::steady_clock::now();
+            if (g_stop.load() && !exit_at) exit_at = now + shutdown_exit_limit;
+            if (exit_at && now >= *exit_at) hard_exit(g_gpu_lost_restart.load() ? gpu_lost_exit_code : 2);
+            if (now - last_tick > std::chrono::seconds{10}) check_from = now + gpu_step_limit;
+            last_tick = now;
+            if (!g_stop.load() && now >= check_from) inferdeck::provider::report_stalled_devices(gpu_step_limit);
+        }
+    }).detach();
+}
+
 void install_gpu_lost_handler() {
     inferdeck::provider::set_fatal_device_handler([](const std::string& runtime, const std::string& message) {
         if (g_gpu_lost_restart.exchange(true)) return;
+        std::thread([] {
+            std::this_thread::sleep_for(gpu_lost_exit_grace);
+            hard_exit(gpu_lost_exit_code);
+        }).detach();
         foundation::LOG_FATAL("gpu_device_lost_restart", "runtime={} error={}", runtime, message);
+        std::error_code marker_error;
+        fs::remove(model_load_marker_path(), marker_error);
         record_gpu_lost_restart();
         g_stop.store(true);
         if (auto* coordinator = g_coordinator.load()) coordinator->request_shutdown();
@@ -86,10 +126,13 @@ std::thread start_default_model_loader(model::BackendCoordinator& coordinator,
         options.prepare = [&coordinator, default_model, aborted] {
             return coordinator.swap_to_cancellable(default_model, std::chrono::minutes{5}, aborted);
         };
+        std::ofstream(model_load_marker_path()) << unix_seconds();
         auto slot = coordinator.acquire_slot(default_model, options);
         auto loaded = slot
             ? coordinator.release_slot(default_model, *slot)
             : foundation::Err<void>(slot.error().code, slot.error().message);
+        std::error_code marker_error;
+        fs::remove(model_load_marker_path(), marker_error);
         if (loaded) {
             foundation::LOG_INFO("default_model_load_complete", "name={}", default_model);
         } else {

@@ -140,6 +140,17 @@ export interface UsageRow {
   outputImageCount?: number;
 }
 
+export interface AliasUsageRow {
+  alias: string;
+  model: string;
+  requests: number;
+  promptTokens: number;
+  cachedPromptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  lastTimestampUnixMs: number;
+}
+
 export interface MonthlyUsageRow {
   bucket: string;
   model: string;
@@ -219,6 +230,7 @@ export interface StatusPayload {
     avg_tokens_per_second: number;
   };
   tokenUsage: UsageRow[];
+  aliasUsage?: AliasUsageRow[];
   monthlyTokenUsage: MonthlyUsageRow[];
   dailyTokenUsage?: MonthlyUsageRow[];
   dailyTokenUsageAllTime?: boolean;

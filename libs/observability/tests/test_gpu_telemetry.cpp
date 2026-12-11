@@ -43,6 +43,7 @@ TEST_CASE("GpuTelemetry: poll thread publishes an in-process provider sample", "
   t.stop();
   REQUIRE_FALSE(s.provider.empty());
   REQUIRE(s.timestamp_unix_ms > 0);
+  REQUIRE(s.sampled_at != std::chrono::steady_clock::time_point{});
   if (s.available) {
     auto opt = t.try_fetch_blocking(100ms);
     REQUIRE(opt.has_value());

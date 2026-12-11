@@ -5,6 +5,9 @@ std::string LlamaCppModel::version() {
 
 void LlamaCppModel::init_backend() {
   if (!g_backend_initialized) {
+#ifdef _WIN32
+    if (!std::getenv("GGML_VK_KEEPALIVE")) _putenv_s("GGML_VK_KEEPALIVE", "5");
+#endif
     llama_backend_init();
     g_backend_initialized = true;
     LOG_INFO("llama_backend_init", "llama.cpp backends initialized");
@@ -268,6 +271,23 @@ Result<void> LlamaCppModel::load(
            cfg_.mtp_draft_tokens,
            cfg_.mtp_max_active_requests,
            cfg_.swa_full);
+#ifdef _WIN32
+  if (gpu_compute_unavailable(info_.compute, gpu_device_count(mparams))) {
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    if (GlobalMemoryStatusEx(&memory)) {
+      const auto available_mb = static_cast<std::int64_t>(memory.ullAvailPhys / (1024 * 1024));
+      if (!cpu_fallback_fits(info_.vram_required_mb, available_mb)) {
+        LOG_ERROR("llama_gpu_unavailable_load_refused", "model={} required_mb={} available_ram_mb={}",
+                  info_.name, info_.vram_required_mb, available_mb);
+        return Result<void>(std::unexpect,
+            make_error(ErrorCode::Unavailable,
+                       "no GPU is available and " + info_.name + " is too large to run from system memory; "
+                       "restart the PC if the GPU does not come back"));
+      }
+    }
+  }
+#endif
   log_memory_snapshot("llama_model_load_memory_before", info_.name);
 
   model_ = llama_model_load_from_file(resolved_gguf_path_.string().c_str(), mparams);
@@ -292,6 +312,7 @@ Result<void> LlamaCppModel::load(
     const std::size_t gpu_devices = gpu_device_count(mparams);
     const bool degraded = gpu_compute_unavailable(info_.compute, gpu_devices);
     compute_degraded_.store(degraded);
+    partial_offload_.store(mparams.n_gpu_layers >= 0 && mparams.n_gpu_layers <= llama_model_n_layer(model_));
     if (degraded) LOG_WARN("llama_gpu_unavailable_cpu_fallback", "model={} compute={}", info_.name, to_string(info_.compute));
   }
   vocab_ = llama_model_get_vocab(model_);
@@ -613,6 +634,7 @@ Result<void> LlamaCppModel::init_shared_context_locked(
         info_.context_pool_size > 0 || info_.context_pool_auto,
         cfg_.max_batch_draft_tokens);
     scheduler_->set_cancel_all(&cancel_all_);
+    scheduler_->set_step_clock(&step_started_ms_);
   }
 
   return Result<void>{};
@@ -1194,7 +1216,7 @@ int LlamaCppModel::estimate_vram_mb(int slots) const noexcept {
 Result<void> LlamaCppModel::resize_slots(int slots) {
   if (info_.concurrency_auto) return Result<void>(std::unexpect,
       make_error(ErrorCode::Unavailable, "automatic sequence capacity is fitted at load time"));
-  if (slots < info_.min_slots || slots > info_.n_slots) {
+  if (slots < info_.min_slots || slots > configured_slots_) {
     return Result<void>(std::unexpect,
         make_error(ErrorCode::InvalidArgument, "invalid slot capacity: " + std::to_string(slots)));
   }
@@ -1227,6 +1249,13 @@ int LlamaCppModel::n_free_slots() const noexcept {
   int free = 0;
   for (const auto& s : slots_) if (!s.busy) ++free;
   return free;
+}
+
+std::int64_t LlamaCppModel::execution_step_ms() const {
+  if (info_.compute == inferdeck::model::ModelCompute::Cpu || compute_degraded_.load() ||
+      partial_offload_.load()) return 0;
+  const std::int64_t started = step_started_ms_.load();
+  return started == 0 ? 0 : detail::step_clock_ms() - started;
 }
 
 bool LlamaCppModel::execution_healthy() const {

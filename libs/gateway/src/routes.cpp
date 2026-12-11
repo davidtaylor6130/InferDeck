@@ -592,6 +592,14 @@ EnsureLoadedResult ensure_model_loaded(
                 foundation::ErrorCode::Unavailable};
     }
 
+    const auto previous = deps.swap_tracker->snapshot();
+    if (load_recently_failed(previous, model_name, std::chrono::steady_clock::now())) {
+        return {false, 503, "swap_failed",
+                "model load failed less than " + std::to_string(failed_load_cooldown.count()) +
+                    " seconds ago: " + previous.last_error,
+                previous.last_error_code};
+    }
+
     LOG_INFO("auto_swap_begin", "requested={}", model_name);
     while (std::chrono::steady_clock::now() < deadline) {
         if (cancelled && cancelled()) {

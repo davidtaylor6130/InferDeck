@@ -1068,9 +1068,11 @@ TEST_CASE("Model discovery reports an alias's resolved target and its limits",
     large.default_max_output_tokens = 16384;
     large.has_vision = true;
     large.capabilities = {"chat_completions", "responses"};
+    large.reasoning = {true, {"low", "medium", "xhigh"}, "xhigh", true, {{"high", "xhigh"}}};
     routes.registry.register_model(large);
     inferdeck::model::ModelInfo compact = large;
     compact.name = "small-target";
+    compact.reasoning = {true, {"low", "high", "max"}, "max", true, {{"medium", "high"}}};
     compact.context_size = 32768;
     compact.default_max_output_tokens = 0;
     compact.has_vision = false;
@@ -1118,6 +1120,10 @@ TEST_CASE("Model discovery reports an alias's resolved target and its limits",
     CHECK(fallback["limits"]["context_tokens"] == 32768);
     CHECK(fallback["context_size"] == 32768);
     CHECK(fallback["has_vision"] == false);
+    CHECK(fallback["reasoning"]["efforts"] == nlohmann::json::array({"low", "high"}));
+    CHECK(fallback["reasoning"]["aliases"] == nlohmann::json{{"medium", "high"}});
+    CHECK(fallback["reasoning"]["default"] == "");
+    CHECK(fallback["reasoning"]["none_disables"] == true);
 }
 
 TEST_CASE("Unloading an alias with fallbacks unloads its resident candidate",

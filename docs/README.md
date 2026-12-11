@@ -12,6 +12,8 @@
 - [`decisions.md`](decisions.md) - `POST /v1/decisions`, decision models, and the Jev-Style runtime
 - [`providers.md`](providers.md) - how runtimes plug in; recipes to add or upgrade a runtime as a provider DLL; the C ABI
 - [`inkling-2-mini.md`](inkling-2-mini.md) - Inkling 2 Mini weights, configuration, long-context limits, and measurements
+- [`radiance.md`](radiance.md) - the native Radiance C++/HIP runtime: layout, configuration, limits
+- [`qwen4-35b-a3b.md`](qwen4-35b-a3b.md) - Qwen4-35B-A3B weights, configuration, and known MTP problems
 - [`qwen-image-2.1.md`](qwen-image-2.1.md) - Qwen-Image-2.1 weights, configuration, image-edit API, and runtime pin
 - [`architecture.md`](architecture.md) — system architecture, layer by layer
 - [`DEPLOY.md`](DEPLOY.md) — unattended Windows deployment (scheduled tasks + watchdog)

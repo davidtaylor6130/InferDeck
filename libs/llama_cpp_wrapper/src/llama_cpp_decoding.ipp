@@ -47,8 +47,9 @@ Result<InferenceResult> LlamaCppModel::predict_cancellable(
   auto& setup = *setup_res;
 
   const auto start = std::chrono::steady_clock::now();
-  std::string generated;
-  generated.reserve(4096);
+  common_chat_input generated;
+  generated.text.reserve(4096);
+  generated.tokens.reserve(4096);
   std::vector<llama_token> decoded_ids;
   bool string_stopped = false;
 
@@ -79,11 +80,11 @@ Result<InferenceResult> LlamaCppModel::predict_cancellable(
     const llama_token id = event.id;
     if (string_stopped) return false; // already stopping
     const std::string piece = token_to_piece(vocab_, id);
-    generated.append(piece);
+    generated.append(piece, id);
     for (const auto& stop : setup.stop_strings) {
       if (!stop.empty() && generated.size() >= stop.size() &&
-          generated.compare(generated.size() - stop.size(), stop.size(), stop) == 0) {
-        generated.resize(generated.size() - stop.size());
+          generated.text.compare(generated.size() - stop.size(), stop.size(), stop) == 0) {
+        generated.truncate(generated.size() - stop.size());
         string_stopped = true;
         task.caller_stop.store(true);
         return false; // do NOT push this token — it's part of the stop string
@@ -167,10 +168,10 @@ Result<InferenceResult> LlamaCppModel::predict_cancellable(
     auto msg = parse_final_message_with_ids(generated, setup.parser_params);
     apply_parsed_message(out, msg);
     if (setup.parse_tool_calls && out.tool_calls.empty())
-      apply_fallback_tool_calls(out, generated);
+      apply_fallback_tool_calls(out, generated.text);
   } catch (const std::exception& e) {
     LOG_ERROR("chat_parse_failed", "model={} error={}", info_.name, e.what());
-    out.text = std::move(generated);
+    out.text = std::move(generated.text);
     if (setup.parse_tool_calls)
       apply_fallback_tool_calls(out, out.text);
   }
@@ -202,8 +203,9 @@ Result<InferenceResult> LlamaCppModel::predict_stream(
   auto& setup = *setup_res;
 
   const auto start = std::chrono::steady_clock::now();
-  std::string generated;
-  generated.reserve(4096);
+  common_chat_input generated;
+  generated.text.reserve(4096);
+  generated.tokens.reserve(4096);
   std::vector<llama_token> decoded_ids;
   StreamingChatParserState parser_state(setup.parser_params);
   detail::StreamingToolCallState tool_call_stream_state;
@@ -239,12 +241,12 @@ Result<InferenceResult> LlamaCppModel::predict_stream(
 
     std::string piece = token_to_piece(vocab_, id);
     if (!piece.empty()) {
-      generated.append(piece);
+      generated.append(piece, id);
 
       for (const auto& stop : setup.stop_strings) {
         if (!stop.empty() && generated.size() >= stop.size() &&
-            generated.compare(generated.size() - stop.size(), stop.size(), stop) == 0) {
-          generated.resize(generated.size() - stop.size());
+            generated.text.compare(generated.size() - stop.size(), stop.size(), stop) == 0) {
+          generated.truncate(generated.size() - stop.size());
           string_stopped = true;
           task.caller_stop.store(true);
           return false; // do NOT push this token — it's part of the stop string
@@ -272,7 +274,9 @@ Result<InferenceResult> LlamaCppModel::predict_stream(
       }
       std::vector<common_chat_msg_diff> diffs;
       try {
-        diffs = parser_state.update(piece, /*is_partial=*/true,
+        common_chat_input chunk;
+        chunk.append(piece, id);
+        diffs = parser_state.update(chunk, /*is_partial=*/true,
                                     setup.parse_tool_calls);
       } catch (...) {}
 
@@ -354,7 +358,7 @@ Result<InferenceResult> LlamaCppModel::predict_stream(
 
   bool fallback_tool_calls_used = false;
   try {
-    auto final_diffs = parser_state.update("", /*is_partial=*/false,
+    auto final_diffs = parser_state.update({}, /*is_partial=*/false,
                                             setup.parse_tool_calls);
     for (const auto& diff : final_diffs) {
       auto delta = to_delta(diff);
@@ -366,12 +370,12 @@ Result<InferenceResult> LlamaCppModel::predict_stream(
     auto msg = parse_final_message_with_ids(generated, setup.parser_params);
     apply_parsed_message(out, msg);
     if (setup.parse_tool_calls && out.tool_calls.empty()) {
-      apply_fallback_tool_calls(out, generated);
+      apply_fallback_tool_calls(out, generated.text);
       fallback_tool_calls_used = !out.tool_calls.empty();
     }
   } catch (const std::exception& e) {
     LOG_ERROR("chat_parse_failed", "model={} error={}", info_.name, e.what());
-    out.text = std::move(generated);
+    out.text = std::move(generated.text);
     if (setup.parse_tool_calls) {
       apply_fallback_tool_calls(out, out.text);
       fallback_tool_calls_used = !out.tool_calls.empty();
