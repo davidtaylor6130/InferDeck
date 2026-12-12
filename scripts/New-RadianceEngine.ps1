@@ -6,15 +6,16 @@
   architectures). It is never changed after it is made: name it radiance-<version>-<commit> and make
   a new one for every build. The provider refuses a folder whose files do not match engine.json.
 
-  -Template names an existing engine folder whose file list is copied from -BuildBin. Without
-  -BuildBin, only engine.json is written for the files already in -Out.
+  -Template names an existing engine folder whose file list is copied from -BuildRoot, the
+  engine's build-win\hip folder (bin\ and radiance_home\). Without -BuildRoot, only engine.json
+  is written for the files already in -Out.
 .EXAMPLE
-  .\New-RadianceEngine.ps1 -Out F:\stage\radiance-2.9.0-30d271a3 -BuildBin F:\radiance-win\build-win\hip\bin `
+  .\New-RadianceEngine.ps1 -Out F:\stage\radiance-2.9.0-30d271a3 -BuildRoot F:\radiance-win\build-win\hip `
       -Template C:\InferDeck\providers\radiance -Version 2.9.0 -BasedOn "Brilliance 0.4.5" -Commit 30d271a3
 #>
 param(
     [Parameter(Mandatory)][string]$Out,
-    [string]$BuildBin,
+    [string]$BuildRoot,
     [string]$Template,
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$BasedOn,
@@ -23,15 +24,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-if ($BuildBin) {
-    if (-not $Template) { throw '-BuildBin needs -Template for the list of files to copy' }
+if ($BuildRoot) {
+    if (-not $Template) { throw '-BuildRoot needs -Template for the list of files to copy' }
     if (Test-Path $Out) { throw "$Out exists; engine folders are never changed, make a new one" }
     $templateRoot = (Resolve-Path $Template).Path
     foreach ($file in Get-ChildItem $templateRoot -Recurse -File | Where-Object Name -ne 'engine.json') {
         $relative = $file.FullName.Substring($templateRoot.Length + 1)
-        $candidates = @((Join-Path $BuildBin $file.Name), (Join-Path $BuildBin ($relative -replace '^home\\', 'radiance_home\')))
-        $source = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-        if (-not $source) { throw "the build has no $relative (looked for $($candidates -join ', '))" }
+        $source = Join-Path $BuildRoot ($relative -replace '^home\\', 'radiance_home\')
+        if (-not (Test-Path $source)) { throw "the build has no $relative ($source)" }
         $target = Join-Path $Out $relative
         New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
         Copy-Item $source $target
