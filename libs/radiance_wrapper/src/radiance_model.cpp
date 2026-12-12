@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -14,8 +15,12 @@
 #include <windows.h>
 
 #include "foundation/logging.hpp"
+#include "foundation/path_utils.hpp"
+#include "foundation/sha256.hpp"
 #include "radiance_embed.h"
 #include "radiance_wrapper/radiance_request.hpp"
+
+#include <nlohmann/json.hpp>
 
 namespace inferdeck::radiance_wrapper {
 
@@ -47,15 +52,50 @@ std::filesystem::path provider_directory()
     return module_directory(self);
 }
 
+foundation::Result<std::string> verify_engine(const std::filesystem::path& root)
+{
+    const std::filesystem::path path = root / "engine.json";
+    std::ifstream input(path);
+    if (!input)
+    {
+        foundation::LOG_WARN("radiance_engine_unverified", "radiance engine {} has no engine.json; its files are not verified", root.string());
+        return std::string("unverified");
+    }
+    const nlohmann::json manifest = nlohmann::json::parse(input, nullptr, false);
+    if (!manifest.is_object() || !manifest.contains("files") || !manifest["files"].is_object() || manifest["files"].empty())
+        return Err<std::string>(ErrorCode::InvalidArgument, path.string() + " is not a valid engine manifest");
+    if (manifest.value("embed_abi", 0u) != RADIANCE_EMBED_ABI)
+    {
+        return Err<std::string>(ErrorCode::Unavailable, path.string() + " is built for embed ABI " +
+            std::to_string(manifest.value("embed_abi", 0u)) + "; this provider needs " + std::to_string(RADIANCE_EMBED_ABI));
+    }
+    if (!manifest["files"].contains("bin/radiance_embed.dll"))
+        return Err<std::string>(ErrorCode::InvalidArgument, path.string() + " does not list bin/radiance_embed.dll");
+    for (const auto& [name, expected] : manifest["files"].items())
+    {
+        const std::filesystem::path file = (root / std::filesystem::path(name)).lexically_normal();
+        if (!expected.is_string() || !foundation::is_path_within(root, file))
+            return Err<std::string>(ErrorCode::InvalidArgument, path.string() + " has an invalid entry for " + name);
+        auto actual = foundation::sha256_file(file);
+        if (!actual) return Err<std::string>(ErrorCode::NotFound, "radiance engine file " + file.string() + ": " + actual.error().message);
+        if (*actual != expected.get<std::string>())
+            return Err<std::string>(ErrorCode::Unavailable, file.string() + " does not match " + path.string());
+    }
+    return manifest.value("version", std::string("?")) + " (" + manifest.value("based_on", std::string("?")) + ", " +
+           manifest.value("commit", std::string("?")) + ")";
+}
+
 foundation::Result<const Engine*> load_engine(const std::filesystem::path& root)
 {
     static std::mutex mutex;
     static std::filesystem::path loaded_from;
     static Engine engine;
     std::lock_guard lock(mutex);
+    if (!loaded_from.empty() && loaded_from == root) return &engine;
+    auto identity = verify_engine(root);
+    if (!identity) return std::unexpected(identity.error());
     if (!loaded_from.empty())
     {
-        if (loaded_from == root) return &engine;
         return Err<const Engine*>(ErrorCode::InvalidArgument,
             "radiance is already loaded from " + loaded_from.string() + "; restart the gateway to use another engine folder");
     }
@@ -90,6 +130,7 @@ foundation::Result<const Engine*> load_engine(const std::filesystem::path& root)
     }
     engine = found;
     loaded_from = root;
+    foundation::LOG_INFO("radiance_engine_loaded", "radiance engine {} loaded from {}", *identity, root.string());
     return &engine;
 }
 

@@ -4,6 +4,7 @@ project(foundation LANGUAGES CXX)
 add_library(foundation STATIC
     src/logging.cpp
     src/json_utils.cpp
+    src/sha256.cpp
 )
 
 target_include_directories(foundation PUBLIC
@@ -15,6 +16,10 @@ target_link_libraries(foundation PUBLIC
     nlohmann_json::nlohmann_json
     fmt::fmt
 )
+
+if(WIN32)
+    target_link_libraries(foundation PRIVATE bcrypt)
+endif()
 
 set_target_properties(foundation PROPERTIES
     CXX_STANDARD 23

@@ -28,15 +28,16 @@ the first token after 3 minutes idle took 0.03 s.
 ```
 providers/
   radiance.provider.dll
-  radiance/
+  radiance-2.9.0-30d271a3/
+    engine.json
     bin/    radiance_embed.dll, amdhip64_7.dll, amd_comgr.dll, rocm_kpack.dll,
             libomp.dll, av*.dll, sw*.dll
     home/   kernels/{libr4d,libgeneric,libavx,libref}.dll, architectures/*.dll
 ```
 
-`radiance.provider.dll` is built with the gateway. The `radiance/` folder comes
-from the engine repository; `runtimes/radiance_2.5.0/README.md` names the commit and
-how to build it. All four kernel libraries are needed: without `libgeneric.dll`
+`radiance.provider.dll` is built with the gateway. The engine folder comes from the
+engine repository; `runtimes/radiance_2.9.0/README.md` names the commit, how to build and
+package it, and how to roll back to a previous folder. All four kernel libraries are needed: without `libgeneric.dll`
 the load fails with `unsupported`. Point the `engine` artifact at another copy to test one.
 
 ## Model file
@@ -121,7 +122,7 @@ for edits). Load time is 16 s.
 | `artifacts.model` | `--model`, a `.rad` file |
 | `artifacts.kv_cache_dtype` | `--kv-cache-dtype` |
 | `artifacts.options` | passed through, split on spaces |
-| `artifacts.engine` | the engine folder; default `radiance/` beside the provider |
+| `artifacts.engine` | the engine folder, `providers/radiance-<version>-<commit>`; default `radiance/` beside the provider |
 
 The engine's memory is fixed when it loads, so changing the slot count reloads it
 (about 17 s) and clears its saved conversations. With `vram_fixed_mb` and
