@@ -28,7 +28,7 @@ the first token after 3 minutes idle took 0.03 s.
 ```
 providers/
   radiance.provider.dll
-  radiance-2.9.0-30d271a3/
+  radiance-2.9.0-25c624c2/
     engine.json
     bin/    radiance_embed.dll, amdhip64_7.dll, amd_comgr.dll, rocm_kpack.dll,
             libomp.dll, av*.dll, sw*.dll

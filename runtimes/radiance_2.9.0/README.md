@@ -5,10 +5,10 @@ The source of the native Radiance engine lives in its own private repository, no
 | | |
 |---|---|
 | Repository | https://github.com/davidtaylor6130/InferDeck-Radiance (branch `inferdeck/brilliance-0.4.5`) |
-| Commit InferDeck uses | `30d271a3` |
+| Commit InferDeck uses | `25c624c2` |
 | Made from | [Brilliance](https://github.com/adamczhang/Brilliance) 0.4.5 (`6481d945`), the Windows port of [Radiance](https://codeberg.org/StillDeadcode/radiance) 2.9.0 (`acd90986`) |
 | Licence | Apache-2.0 |
-| Our additions | one commit: `win/embed/` (`radiance_embed.dll`, the in-process C ABI) and three small edits to `win/cmake` and `win/compat` |
+| Our additions | two commits: `win/embed/` (`radiance_embed.dll`, the in-process C ABI) with three small edits to `win/cmake` and `win/compat`, and the plugin loader checking host exports in `radiance_embed.dll` instead of the exe |
 
 It is separate because it has its own toolchain (ROCm 10.2, about 2,400 files and the
 full upstream history) and its own release cycle. It is not a submodule, because a
@@ -36,8 +36,8 @@ Then package it as a new engine folder. The script copies the files that the tem
 has and writes `engine.json`:
 
 ```powershell
-scripts\New-RadianceEngine.ps1 -Out <stage>\radiance-2.9.0-30d271a3 -BuildBin <checkout>\build-win\hip\bin `
-    -Template C:\InferDeck\providers\radiance-2.5.0-9fb19d4c -Version 2.9.0 -BasedOn "Brilliance 0.4.5" -Commit 30d271a3
+scripts\New-RadianceEngine.ps1 -Out <stage>\radiance-2.9.0-25c624c2 -BuildRoot <checkout>\build-win\hip `
+    -Template C:\InferDeck\providers\radiance-2.5.0-9fb19d4c -Version 2.9.0 -BasedOn "Brilliance 0.4.5" -Commit 25c624c2
 ```
 
 All four kernel libraries (`libr4d`, `libgeneric`, `libavx`, `libref`) are required.
@@ -56,7 +56,7 @@ for. The provider refuses a folder whose files or ABI do not match, and logs
 
 ## Move to a new engine version
 
-1. Rebase our commit onto the new Brilliance release in the engine repository and push it.
+1. Rebase our commits onto the new Brilliance release in the engine repository and push it.
 2. Keep `win/embed/embed.h` unchanged. Only add to it, as new exports the provider looks up
    with `GetProcAddress`. Bump `RADIANCE_EMBED_ABI` only for a breaking change, and then keep
    the provider accepting the previous ABI for one release so rollback still works. Copy the
