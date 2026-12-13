@@ -64,14 +64,22 @@ foundation::Result<std::string> verify_engine(const std::filesystem::path& root)
     const nlohmann::json manifest = nlohmann::json::parse(input, nullptr, false);
     if (!manifest.is_object() || !manifest.contains("files") || !manifest["files"].is_object() || manifest["files"].empty())
         return Err<std::string>(ErrorCode::InvalidArgument, path.string() + " is not a valid engine manifest");
-    if (manifest.value("embed_abi", 0u) != RADIANCE_EMBED_ABI)
+    const nlohmann::json abi = manifest.contains("embed_abi") ? manifest["embed_abi"] : nlohmann::json();
+    if (!abi.is_number_unsigned() || abi.get<std::uint64_t>() != RADIANCE_EMBED_ABI)
     {
         return Err<std::string>(ErrorCode::Unavailable, path.string() + " is built for embed ABI " +
-            std::to_string(manifest.value("embed_abi", 0u)) + "; this provider needs " + std::to_string(RADIANCE_EMBED_ABI));
+            abi.dump() + "; this provider needs " + std::to_string(RADIANCE_EMBED_ABI));
     }
-    if (!manifest["files"].contains("bin/radiance_embed.dll"))
+    const nlohmann::json& files = manifest["files"];
+    if (!files.contains("bin/radiance_embed.dll"))
         return Err<std::string>(ErrorCode::InvalidArgument, path.string() + " does not list bin/radiance_embed.dll");
-    for (const auto& [name, expected] : manifest["files"].items())
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(root))
+    {
+        const std::string name = entry.path().lexically_relative(root).generic_string();
+        if (entry.is_regular_file() && name != "engine.json" && !files.contains(name))
+            return Err<std::string>(ErrorCode::InvalidArgument, entry.path().string() + " is not listed in " + path.string());
+    }
+    for (const auto& [name, expected] : files.items())
     {
         const std::filesystem::path file = (root / std::filesystem::path(name)).lexically_normal();
         if (!expected.is_string() || !foundation::is_path_within(root, file))
@@ -81,8 +89,9 @@ foundation::Result<std::string> verify_engine(const std::filesystem::path& root)
         if (*actual != expected.get<std::string>())
             return Err<std::string>(ErrorCode::Unavailable, file.string() + " does not match " + path.string());
     }
-    return manifest.value("version", std::string("?")) + " (" + manifest.value("based_on", std::string("?")) + ", " +
-           manifest.value("commit", std::string("?")) + ")";
+    const auto text = [&](const char* key)
+    { return manifest.contains(key) && manifest[key].is_string() ? manifest[key].get<std::string>() : std::string("?"); };
+    return text("version") + " (" + text("based_on") + ", " + text("commit") + ")";
 }
 
 foundation::Result<const Engine*> load_engine(const std::filesystem::path& root)

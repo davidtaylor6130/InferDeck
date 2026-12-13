@@ -14,8 +14,10 @@ bad = 0
 for folder in [root]:
     try:
         manifest = json.loads((folder / "engine.json").read_text(encoding="utf-8-sig"))
+        if "bin/radiance_embed.dll" not in manifest["files"]: raise ValueError("engine.json does not list bin/radiance_embed.dll")
         for name, digest in manifest["files"].items():
-            if hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest: raise ValueError(f"{name} does not match engine.json")
+            with open(folder / name, "rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != digest: raise ValueError(f"{name} does not match engine.json")
         os.add_dll_directory(str(folder / "bin"))
         dll = ctypes.WinDLL(str(folder / "bin" / "radiance_embed.dll"))
         missing = [e for e in EXPORTS if not hasattr(dll, e)]

@@ -1,3 +1,4 @@
+#Requires -Version 7
 <#
 .SYNOPSIS
   Packages a Radiance engine folder for the radiance provider and writes its engine.json.

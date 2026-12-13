@@ -251,5 +251,9 @@ TEST_CASE("an engine folder whose files do not match its engine.json is refused"
     CHECK(load_with({{"embed_abi", 99}, {"files", files}}).find("embed ABI 99") != std::string::npos);
     CHECK(load_with({{"embed_abi", 1}, {"files", {{"bin/radiance_embed.dll", *digest}, {"../escape.dll", *digest}}}}).find("invalid entry") != std::string::npos);
     CHECK(load_with({{"embed_abi", 1}, {"files", {{"bin/other.dll", *digest}}}}).find("bin/radiance_embed.dll") != std::string::npos);
+    CHECK(load_with({{"embed_abi", "1"}, {"files", files}}).find("embed ABI \"1\"") != std::string::npos);
+    CHECK(load_with(json::parse("[1]")).find("not a valid engine manifest") != std::string::npos);
+    std::ofstream(copy / "bin" / "extra.dll") << "x";
+    CHECK(load_with({{"embed_abi", 1}, {"files", files}, {"version", 2}}).find("is not listed in") != std::string::npos);
     std::filesystem::remove_all(copy);
 }

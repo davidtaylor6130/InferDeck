@@ -51,8 +51,13 @@ and the `.rad` file it used. The gateway loads one Radiance engine per process.
 
 `engine.json` lists the SHA-256 of every file in the folder and the embed ABI it was built
 for. The provider refuses a folder whose files or ABI do not match, and logs
-`radiance engine <version> (<based on>, <commit>) loaded from <folder>`. A folder without
-`engine.json` still loads, with a warning.
+`radiance engine <version> (<based on>, <commit>) loaded from <folder>`. It also refuses a
+file in the folder that `engine.json` does not list. A folder without `engine.json` still
+loads, with a warning, so engine folders made before manifests keep working.
+
+The manifest catches partial copies, corrupted files and the wrong build in a folder. It is
+not tamper protection: `engine.json` sits in the same folder, so anyone who can change the
+DLLs can change it too. Only Administrators and SYSTEM may write to `C:\InferDeck`.
 
 ## Move to a new engine version
 

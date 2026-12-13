@@ -2,7 +2,7 @@
 """Radiance #1056 check through the InferDeck gateway: a prefix-cache hit must answer exactly like the cold run.
 Each cycle uses a new seeded text, so the first request is cold (cached 0) and the second is a hit.
   GATEWAY_URL (default http://127.0.0.1:11434), GATEWAY_MODEL (default qwen4-35b-a3b), GATEWAY_API_KEY
-  python repro_prefix_hit.py [cycles]      exit 1 when any hit differs"""
+  python radiance_prefix_hit_check.py [cycles]      exit 1 when any hit differs or a first run was not cold"""
 import json, os, random, sys, urllib.request
 BASE = os.environ.get("GATEWAY_URL", "http://127.0.0.1:11434").rstrip("/")
 MODEL = os.environ.get("GATEWAY_MODEL", "qwen4-35b-a3b")
@@ -19,13 +19,14 @@ def ask(P):
     u = j.get("usage") or {}
     return j["choices"][0]["message"].get("content") or "", (u.get("prompt_tokens_details") or {}).get("cached_tokens"), u.get("prompt_tokens")
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 10
-seed = int(os.environ.get("REPRO_SEED", "1000"))
+seed = int(os.environ.get("REPRO_SEED") or random.randrange(1 << 30))
+print(f"REPRO_SEED={seed}")
 bad = 0
 for c in range(N):
     rnd = random.Random(seed + c)
     P = " ".join(rnd.choice(WORDS) for _ in range(14000 if c % 2 == 0 else 28000))
     cold, k0, pt = ask(P); hit, k1, _ = ask(P)
-    d = cold != hit or not k1; bad += d
+    d = cold != hit or not k1 or (k0 or 0) * 2 > pt; bad += d
     print(f"cycle {c}: prompt {pt} tok | cold cached {k0} | hit cached {k1} | {'DIFF' if d else 'same'}", flush=True)
     if d: print(f"    cold {cold[:70]!r}\n    hit  {hit[:70]!r}", flush=True)
 print(f"{N} cycles: hit != cold in {bad}")
