@@ -26,7 +26,7 @@ for c in range(N):
     rnd = random.Random(seed + c)
     P = " ".join(rnd.choice(WORDS) for _ in range(14000 if c % 2 == 0 else 28000))
     cold, k0, pt = ask(P); hit, k1, _ = ask(P)
-    d = cold != hit or not k1 or (k0 or 0) * 2 > pt; bad += d
+    d = cold != hit or not k1 or (k0 or 0) * 2 > (pt or 0); bad += d
     print(f"cycle {c}: prompt {pt} tok | cold cached {k0} | hit cached {k1} | {'DIFF' if d else 'same'}", flush=True)
     if d: print(f"    cold {cold[:70]!r}\n    hit  {hit[:70]!r}", flush=True)
 print(f"{N} cycles: hit != cold in {bad}")

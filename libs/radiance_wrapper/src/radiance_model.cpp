@@ -73,12 +73,16 @@ foundation::Result<std::string> verify_engine(const std::filesystem::path& root)
     const nlohmann::json& files = manifest["files"];
     if (!files.contains("bin/radiance_embed.dll"))
         return Err<std::string>(ErrorCode::InvalidArgument, path.string() + " does not list bin/radiance_embed.dll");
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(root))
+    std::error_code error;
+    for (std::filesystem::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error))
     {
-        const std::string name = entry.path().lexically_relative(root).generic_string();
-        if (entry.is_regular_file() && name != "engine.json" && !files.contains(name))
-            return Err<std::string>(ErrorCode::InvalidArgument, entry.path().string() + " is not listed in " + path.string());
+        const std::u8string relative = it->path().lexically_relative(root).generic_u8string();
+        const std::string name(relative.begin(), relative.end());
+        if (it->is_regular_file(error) && name != "engine.json" && !files.contains(name))
+            return Err<std::string>(ErrorCode::InvalidArgument, it->path().string() + " is not listed in " + path.string());
     }
+    if (error)
+        return Err<std::string>(ErrorCode::Internal, "cannot list radiance engine " + root.string() + ": " + error.message());
     for (const auto& [name, expected] : files.items())
     {
         const std::filesystem::path file = (root / std::filesystem::path(name)).lexically_normal();
