@@ -1,9 +1,12 @@
 #include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
+#include "foundation/sha256.hpp"
 #include "radiance_wrapper/radiance_model.hpp"
 #include "radiance_wrapper/radiance_request.hpp"
 
@@ -222,4 +225,35 @@ TEST_CASE("a model that cannot load says why")
     const auto loaded = model.load();
     REQUIRE_FALSE(loaded);
     CHECK(loaded.error().message.find("no such container") != std::string::npos);
+}
+
+TEST_CASE("an engine folder whose files do not match its engine.json is refused")
+{
+    const std::filesystem::path stub = RADIANCE_STUB_DIR;
+    const std::filesystem::path copy = std::filesystem::temp_directory_path() / "inferdeck-radiance-manifest-test";
+    std::filesystem::remove_all(copy);
+    std::filesystem::create_directories(copy / "bin");
+    std::filesystem::copy_file(stub / "bin" / "radiance_embed.dll", copy / "bin" / "radiance_embed.dll");
+    const auto digest = foundation::sha256_file(copy / "bin" / "radiance_embed.dll");
+    REQUIRE(digest);
+    const auto load_with = [&](const json& manifest)
+    {
+        std::ofstream(copy / "engine.json") << manifest.dump();
+        auto value = info();
+        value.artifacts["engine"] = copy.string();
+        radiance_wrapper::RadianceModel model(value);
+        const auto loaded = model.load();
+        REQUIRE_FALSE(loaded);
+        return loaded.error().message;
+    };
+    const json files = {{"bin/radiance_embed.dll", *digest}};
+    CHECK(load_with({{"embed_abi", 1}, {"files", {{"bin/radiance_embed.dll", std::string(64, '0')}}}}).find("does not match") != std::string::npos);
+    CHECK(load_with({{"embed_abi", 99}, {"files", files}}).find("embed ABI 99") != std::string::npos);
+    CHECK(load_with({{"embed_abi", 1}, {"files", {{"bin/radiance_embed.dll", *digest}, {"../escape.dll", *digest}}}}).find("invalid entry") != std::string::npos);
+    CHECK(load_with({{"embed_abi", 1}, {"files", {{"bin/other.dll", *digest}}}}).find("bin/radiance_embed.dll") != std::string::npos);
+    CHECK(load_with({{"embed_abi", "1"}, {"files", files}}).find("embed ABI \"1\"") != std::string::npos);
+    CHECK(load_with(json::parse("[1]")).find("not a valid engine manifest") != std::string::npos);
+    std::ofstream(copy / "bin" / "extra.dll") << "x";
+    CHECK(load_with({{"embed_abi", 1}, {"files", files}, {"version", 2}}).find("is not listed in") != std::string::npos);
+    std::filesystem::remove_all(copy);
 }
