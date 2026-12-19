@@ -92,6 +92,12 @@ size, up to 1 MiB. A repository without `readout_config.json` is not offered. Th
 The store installs whatever revision Hugging Face currently serves; the
 revision column below is the one verified here.
 
+A Model Store install has no `model_registry` entry, so its Settings tab offers
+**Add to configuration**. That copies the install into the active profile
+(`POST /api/inferdeck/v1/model-store/configure`), after which Capacity, Pricing,
+and Advanced edit it like any configured model. Removing or archiving the
+install from the store also removes that entry.
+
 To install by hand instead, download one GGUF and `readout_config.json` into
 the same folder and add a registry entry.
 
@@ -108,7 +114,7 @@ model_registry:
     modality: decision
     capabilities: [decisions]
     gguf_path: "F:/InferDeck/models/decision/jev-style-0.8b-v3/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
-    n_slots: 1
+    n_slots: 2
     vram_required_mb: 2000
   - name: jev-style-2b
     family: jev-style
@@ -116,8 +122,8 @@ model_registry:
     modality: decision
     capabilities: [decisions]
     gguf_path: "F:/InferDeck/models/decision/jev-style-2b-v4/Jev-Style-2B-Decision-v4-Q8_0.gguf"
-    n_slots: 1
-    vram_required_mb: 3000   # estimate, not measured
+    n_slots: 2
+    vram_required_mb: 3000   # used until the first load measures it
 ```
 
 `readout_config.json` is read from beside the GGUF. Set the `readout_config`
@@ -179,6 +185,26 @@ sequence 1 on a copy of it. Probabilities are `softmax(scores / T)`, where `T`
 is the fitted temperature for the question type (`choice`, `noul` for
 predicates, `score`).
 
+## Concurrency
+
+Each slot is its own llama.cpp context ("lane") on one shared copy of the
+weights, so `n_slots` requests score at once (1 to 8, default 2). A lane scores
+exactly as a single context does; concurrent results match sequential ones.
+
+Requests are not batched into one `llama_decode`. For render v2 it would not
+help: llama.cpp splits a non-causal batch of a hybrid model (the 2B is
+`qwen35`, attention plus SSM layers) into one micro-batch per sequence
+(`llama-memory-hybrid.cpp`, `split_seq`), so the requests would still run one
+after another.
+
+At load the runtime measures GPU memory for the weights and for one lane and
+reports `weights + n_slots × lane` as the model's VRAM, which the coordinator
+uses for placement. A lane that does not fit is not created: the model starts
+with the lanes that did fit, logs `jev_style_slots_reduced`, and the
+coordinator adds lanes back when requests queue and memory allows. Lanes share
+the CPU threads one context would use. On the CPU, a 2B lane needs about 2.5 GB
+of RAM (flash attention is off there).
+
 ## Measured
 
 Jev-Style 0.8B v3, Q8_0, Vulkan on the R9700, 2026-11-12:
@@ -197,8 +223,8 @@ VRAM use is about 1.5 GB.
   were ported from the model's published reference runtime and the answer
   tokens are checked at load, but the reference itself was not run here, so
   bit-level agreement on arbitrary text is untested.
-- One request at a time per model. Each question re-reads the input; shared
-  input caching across questions is not implemented.
+- Each question re-reads the input on 0.8B v3; shared input caching across
+  questions is not implemented.
 - **2B v4 is experimental.** Its renderer and block scorer are implemented
   and unit-tested, and a previous review found them consistent with the
   reference source. On 2026-11-16 the model loaded and returned HTTP 200 for a

@@ -6,7 +6,8 @@ add_library(decision_runtime STATIC
 )
 target_include_directories(decision_runtime
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    PRIVATE ${CMAKE_SOURCE_DIR}/libs/third_party/llama.cpp/include)
+    PRIVATE ${CMAKE_SOURCE_DIR}/libs/third_party/llama.cpp/include
+            ${CMAKE_SOURCE_DIR}/libs/third_party/llama.cpp/src)
 target_link_libraries(decision_runtime
     PUBLIC model foundation
     PRIVATE llama nlohmann_json::nlohmann_json)
