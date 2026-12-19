@@ -35,7 +35,7 @@ import { SystemPage } from './pages/SystemPage';
 import { UsagePage } from './pages/UsagePage';
 import { VideoPage } from './pages/VideoPage';
 import { DecisionPage } from './pages/DecisionPage';
-import { NAV_ITEMS, navIdForRoute, parseRoute, routeDepth, routeTitle, type NavId, type Route } from './routes';
+import { NAV_ITEMS, navIdForRoute, parseRoute, routeDepth, routeTitle, sectionStep, type NavId, type Route } from './routes';
 import { compactModel, timeAgo } from './utils';
 import { INFERDECK_VERSION } from './version';
 import logoUrl from '../../../Assets/Logo.png';
@@ -75,7 +75,9 @@ const Shell: React.FC = () => {
       const doc = document as Document & { startViewTransition?: (update: () => void) => unknown };
       const depthChange = routeDepth(next) - routeDepth(previous);
       const sameArea = navIdForRoute(next) === navIdForRoute(previous);
-      document.documentElement.dataset.nav = depthChange > 0 ? 'forward' : depthChange < 0 ? 'back' : sameArea ? 'lateral' : 'switch';
+      const step = sectionStep(previous, next);
+      document.documentElement.dataset.nav = step > 0 ? 'section-next' : step < 0 ? 'section-prev'
+        : depthChange > 0 ? 'forward' : depthChange < 0 ? 'back' : sameArea ? 'lateral' : 'switch';
       if (doc.startViewTransition) doc.startViewTransition(() => flushSync(() => setRoute(next)));
       else setRoute(next);
     };
@@ -115,7 +117,8 @@ const Shell: React.FC = () => {
         <ConnectionBanner />
         <main id="main-scroll" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
           <HealthNotices />
-          <div key={routeKey} className={`page-surface mx-auto max-w-[1200px] px-4 pb-28 pt-6 sm:px-6 md:pb-16 lg:px-8 ${supportsViewTransitions ? '' : 'animate-page-in'}`}>
+          <RouteSectionSwitch route={route} />
+          <div key={routeKey} className={`page-surface mx-auto max-w-[1200px] px-4 pb-28 sm:px-6 md:pb-16 lg:px-8 ${hasSectionSwitch(route) ? '' : 'pt-6'} ${supportsViewTransitions ? '' : 'animate-page-in'}`}>
             <RouteView route={route} />
           </div>
         </main>
@@ -126,23 +129,35 @@ const Shell: React.FC = () => {
   );
 };
 
-const RouteView: React.FC<{ route: Route }> = ({ route }) => {
+const hasSectionSwitch = (route: Route) => route.page === 'generate' || 'section' in route;
+
+/**
+ * The AI type switch sits outside the keyed page so it survives section changes:
+ * its indicator glides while the page content slides underneath.
+ */
+const RouteSectionSwitch: React.FC<{ route: Route }> = ({ route }) => {
   const { models } = useGateway();
+  if (!hasSectionSwitch(route)) return null;
+  return (
+    <div className="mx-auto max-w-[1200px] px-4 pt-6 sm:px-6 lg:px-8">
+      {route.page === 'generate'
+        ? <SectionSwitch area="generate" value={route.kind} models={models} />
+        : 'section' in route && <SectionSwitch area={route.page} value={route.section} models={models} />}
+    </div>
+  );
+};
+
+const RouteView: React.FC<{ route: Route }> = ({ route }) => {
   switch (route.page) {
     case 'home': return <OverviewPage />;
     case 'requests': return <RequestsPage />;
     case 'settings': return <ApiSettingsPage />;
     case 'post-training': return <FutureWorkspacePage area="post-training" />;
     case 'model': return <ModelDetailPage id={route.id} tab={route.tab} />;
-    case 'generate': return (
-      <>
-        <SectionSwitch area="generate" value={route.kind} models={models} />
-        {route.kind === 'image' ? <ImagePage /> : route.kind === 'music' ? <MusicPage /> : route.kind === 'decision' ? <DecisionPage /> : <VideoPage />}
-      </>
-    );
+    case 'generate':
+      return route.kind === 'image' ? <ImagePage /> : route.kind === 'music' ? <MusicPage /> : route.kind === 'decision' ? <DecisionPage /> : <VideoPage />;
     default: return (
       <>
-        <SectionSwitch area={route.page} value={route.section} models={models} />
         {route.page === 'models' && <OperatePage section={route.section} />}
         {route.page === 'store' && <ModelsPage section={route.section} repo={route.repo} />}
         {route.page === 'usage' && <UsagePage section={route.section} />}

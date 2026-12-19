@@ -90,6 +90,20 @@ export function routeDepth(route: Route): number {
   return 0;
 }
 
+/**
+ * Direction of a move along the section switch: 1 to a later tab, -1 to an earlier one,
+ * 0 when the two routes are not sibling sections of the same page.
+ */
+export function sectionStep(previous: Route, next: Route): number {
+  if (previous.page === 'generate' && next.page === 'generate') {
+    return Math.sign(GENERATE_KINDS.indexOf(next.kind) - GENERATE_KINDS.indexOf(previous.kind));
+  }
+  if ('section' in previous && 'section' in next && previous.page === next.page && !previous.repo && !next.repo) {
+    return Math.sign(DASHBOARD_SECTIONS.indexOf(next.section) - DASHBOARD_SECTIONS.indexOf(previous.section));
+  }
+  return 0;
+}
+
 /** A CSS-safe view-transition-name so a list item can morph into its detail page title. */
 export const morphName = (kind: 'model' | 'repo', id: string) =>
   `${kind}-${id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
