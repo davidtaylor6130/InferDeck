@@ -3,7 +3,7 @@ import { useFeedback } from '../components/Feedback';
 import { ChevronRightIcon } from '@heroicons/react/20/solid';
 import { parseDocument } from 'yaml';
 import {
-  cancelProfileBenchmark, getConfig, getOptimizationSchedule, getProfileBenchmark, saveActiveConfig,
+  cancelProfileBenchmark, configureStoreModel, getConfig, getOptimizationSchedule, getProfileBenchmark, saveActiveConfig,
   startProfileBenchmark, waitForActiveConfig,
   type ConfigDocument, type ProfileBenchmarkSnapshot, type ProfileOptimizationCandidate,
   type ScheduledOptimizationRecord,
@@ -214,10 +214,32 @@ export const ModelSettingsPanel: React.FC<{
         { id: 'pricing', label: 'Pricing' },
         { id: 'yaml', label: 'Advanced' },
       ]
-    : [
-        { id: 'resources', label: 'Capacity' },
-        { id: 'yaml', label: 'Advanced' },
-      ];
+    : section === 'decision'
+      ? [
+          { id: 'resources', label: 'Capacity' },
+          { id: 'pricing', label: 'Pricing' },
+          { id: 'yaml', label: 'Advanced' },
+        ]
+      : [
+          { id: 'resources', label: 'Capacity' },
+          { id: 'yaml', label: 'Advanced' },
+        ];
+
+  const addToConfiguration = async () => {
+    if (!config) return;
+    setBusy(true);
+    try {
+      const configured = await configureStoreModel(model.id, config.activeRevision);
+      const document = await waitForActiveConfig(configured.activeRevision);
+      setConfig(document);
+      setYaml(document.activeYaml || document.yaml);
+      setMessage('');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -534,7 +556,11 @@ export const ModelSettingsPanel: React.FC<{
           {[0, 1, 2, 3].map(key => <div key={key} className="h-11 rounded bg-panel-slate" />)}
         </div>
       ) : index < 0 ? (
-        <EmptyState title="Model not found in the active configuration" detail="Reload the gateway configuration and try again." />
+        <EmptyState
+          title="Installed from the Model Store"
+          detail="Add it to the configuration to change its settings."
+          action={<Button tone="blue" disabled={busy} onClick={() => { void addToConfiguration(); }}>Add to configuration</Button>}
+        />
       ) : (
         <>
           <Segmented aria-label="Model settings sections" value={tab} onChange={id => setTab(id as DialogTab)} items={tabs} className="mb-1" />
@@ -570,11 +596,12 @@ export const ModelSettingsPanel: React.FC<{
                   <span className="inline-block transition-transform group-open:rotate-90" aria-hidden="true">›</span> Exact values
                 </summary>
                 <GroupList>
-                  {numberField('Slots', ['n_slots'], model.n_slots, { min: 1 }, 'Concurrent requests this model serves')}
+                  {numberField('Slots', ['n_slots'], model.n_slots, section === 'decision' ? { min: 1, max: 8 } : { min: 1 },
+                    section === 'decision' ? 'Requests scored at once, each on its own context' : 'Concurrent requests this model serves')}
                   {numberField('Minimum slots', ['min_slots'], 1, { min: 1 })}
                   {numberField('VRAM budget (MB)', ['vram_required_mb'], model.vram_required_mb, { min: 0 })}
                   {section === 'llm' && numberField('Context tokens', ['context_size'], model.context_size, { min: 1 }, 'Per slot')}
-                  {section === 'llm' && numberField('GPU layers', ['n_gpu_layers'], -1, { min: -1 }, '-1 offloads every layer')}
+                  {(section === 'llm' || section === 'decision') && numberField('GPU layers', ['n_gpu_layers'], -1, { min: -1 }, '-1 offloads every layer')}
                 </GroupList>
               </details>
             </>
@@ -589,6 +616,16 @@ export const ModelSettingsPanel: React.FC<{
                 {numberField('Repeat penalty', ['sampling', 'repeat_penalty'], 1, { min: 0.01, step: 0.01 })}
               </GroupList>
               <p className="mt-1.5 text-xs text-text-muted">Clients can still override these per request.</p>
+            </>
+          )}
+
+          {tab === 'pricing' && section === 'decision' && (
+            <>
+              <GroupHeader title="API-equivalent price per 1M input tokens (USD)" />
+              <GroupList>
+                {numberField('Input', ['prompt_price_per_million'], 0, { min: 0, step: 0.001 })}
+              </GroupList>
+              <p className="mt-1.5 text-xs text-text-muted">Decisions have no output tokens. Used for Usage cost estimates.</p>
             </>
           )}
 
