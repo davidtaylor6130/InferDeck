@@ -222,6 +222,27 @@
             if (info->has_vision) entry["has_vision"] = true;
             entry["n_slots"] = info->n_slots;
             if (info->vram_required_mb > 0) entry["vram_required_mb"] = info->vram_required_mb;
+            if (body.contains("settings")) {
+                const auto& settings = body["settings"];
+                if (!settings.is_object() || settings.contains("name")) {
+                    write_error(resp, 400, "invalid_model_configure",
+                                "settings must be an object and cannot rename the model");
+                    return;
+                }
+                // Merged into the entry so the first save of a store model costs one reload.
+                std::function<YAML::Node(const nlohmann::json&)> to_yaml = [&](const nlohmann::json& value)
+                {
+                    YAML::Node node;
+                    if (value.is_object()) for (const auto& [key, child] : value.items()) node[key] = to_yaml(child);
+                    else if (value.is_array()) for (const auto& child : value) node.push_back(to_yaml(child));
+                    else if (value.is_boolean()) node = value.get<bool>();
+                    else if (value.is_number_integer()) node = value.get<std::int64_t>();
+                    else if (value.is_number()) node = value.get<double>();
+                    else if (value.is_string()) node = value.get<std::string>();
+                    return node;
+                };
+                for (const auto& [key, value] : settings.items()) entry[key] = to_yaml(value);
+            }
             const auto written = deps.config_repository->transact_active(
                 body["revision"].get<std::string>(),
                 [&](const ConfigSnapshot& snapshot) -> foundation::Result<std::string> {

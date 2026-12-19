@@ -8,7 +8,7 @@ import { ModelsPage } from './ModelsPage';
 import { defaultStoreModelName, recommendFile } from './ModelStoreHubPanel';
 import { ModelDetailPage } from './ModelDetailPage';
 import type { StoreFile } from '../api';
-import { OperatePage, stageProfileOptimization } from './OperatePage';
+import { OperatePage, setStaged, stageProfileOptimization } from './OperatePage';
 import type { ProfileOptimizationCandidate } from '../api';
 import { UsagePage } from './UsagePage';
 import { parseDashboardLogLine, SystemPage } from './SystemPage';
@@ -237,6 +237,16 @@ describe('pages', () => {
     });
     expect(updated.gateway).toMatchObject({
       flash_attn: 'auto',
+    });
+  });
+
+  it('stages store-model edits as a nested settings object without mutating the previous one', () => {
+    const first = setStaged({}, ['prompt_price_per_million'], 0.05);
+    const second = setStaged(first, ['speculative', 'max_active_requests'], 2);
+    expect(first).toEqual({ prompt_price_per_million: 0.05 });
+    expect(setStaged(second, ['speculative', 'enabled'], true)).toEqual({
+      prompt_price_per_million: 0.05,
+      speculative: { max_active_requests: 2, enabled: true },
     });
   });
 

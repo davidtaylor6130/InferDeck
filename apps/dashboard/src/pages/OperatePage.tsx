@@ -30,6 +30,18 @@ import { ModelAliasPanel } from './ModelAliasPanel';
 const fieldClass = 'tabular h-8 w-full px-2.5 text-right text-sm sm:w-56';
 type ConfigValue = string | number | boolean | null;
 type DialogTab = ModelTab;
+type Staged = Record<string, unknown>;
+
+/** Returns a copy of `target` with `value` written at `path`, creating objects on the way. */
+export function setStaged(target: Staged, path: Array<string | number>, value: ConfigValue): Staged {
+  const [head, ...rest] = path;
+  const key = String(head);
+  const child = target[key];
+  return {
+    ...target,
+    [key]: rest.length ? setStaged(child && typeof child === 'object' ? child as Staged : {}, rest, value) : value,
+  };
+}
 
 const SETTINGS_DESCRIPTION: Record<DashboardSection, string> = {
   llm: 'Load, unload, and tune the models the gateway actually runs. Saving applies the active profile automatically.',
@@ -225,21 +237,8 @@ export const ModelSettingsPanel: React.FC<{
           { id: 'yaml', label: 'Advanced' },
         ];
 
-  const addToConfiguration = async () => {
-    if (!config) return;
-    setBusy(true);
-    try {
-      const configured = await configureStoreModel(model.id, config.activeRevision);
-      const document = await waitForActiveConfig(configured.activeRevision);
-      setConfig(document);
-      setYaml(document.activeYaml || document.yaml);
-      setMessage('');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
+  // Edits to a Model Store install that has no profile entry yet; the first save sends them to model-store/configure.
+  const [staged, setStagedState] = useState<Staged>({});
 
   useEffect(() => {
     let active = true;
@@ -290,7 +289,10 @@ export const ModelSettingsPanel: React.FC<{
   const index = modelIndex(yaml);
 
   const read = (path: Array<string | number>): ConfigValue | undefined => {
-    if (index < 0) return undefined;
+    if (index < 0) {
+      const value = path.reduce<unknown>((node, key) => node && typeof node === 'object' ? (node as Staged)[String(key)] : undefined, staged);
+      return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : undefined;
+    }
     try {
       const value = parseDocument(yaml).getIn(['model_registry', index, ...path]);
       return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null
@@ -311,7 +313,12 @@ export const ModelSettingsPanel: React.FC<{
   };
 
   const update = (path: Array<string | number>, value: ConfigValue) => {
-    if (index < 0) return;
+    if (index < 0) {
+      setStagedState(current => setStaged(current, path, value));
+      setDirty(true);
+      setMessage('');
+      return;
+    }
     try {
       const document = parseDocument(yaml);
       document.setIn(['model_registry', index, ...path], value);
@@ -438,9 +445,25 @@ export const ModelSettingsPanel: React.FC<{
 
   const save = async () => {
     if (!config) return;
+    const profileYaml = config.activeYaml || config.yaml;
+    const configuring = index < 0 && Object.keys(staged).length > 0;
+    if (configuring && yaml !== profileYaml) {
+      setMessage('Save the model settings and the profile edits separately.');
+      return;
+    }
     setBusy(true);
     setMessage('');
     try {
+      if (configuring) {
+        const configured = await configureStoreModel(model.id, config.activeRevision || config.revision, staged);
+        const applied = await waitForActiveConfig(configured.activeRevision);
+        setConfig(applied);
+        setYaml(applied.activeYaml || applied.yaml);
+        setStagedState({});
+        setDirty(false);
+        toast('Settings saved', { detail: `${model.id} is now in the active profile.` });
+        return;
+      }
       const result = await saveActiveConfig(yaml, config.activeRevision || config.revision);
       setDirty(false);
       setMessage('Profile saved. InferDeck is applying it now; the dashboard will reconnect automatically.');
@@ -522,7 +545,12 @@ export const ModelSettingsPanel: React.FC<{
     { slots: 4, label: 'Many clients', detail: 'Four requests at once with shorter context' },
   ];
   const applyShape = (slots: number) => {
-    if (index < 0 || !pool) return;
+    if (!pool) return;
+    if (index < 0) {
+      update(['n_slots'], slots);
+      update(['context_size'], Math.floor(pool / slots / 1024) * 1024);
+      return;
+    }
     try {
       const document = parseDocument(yaml);
       document.setIn(['model_registry', index, 'n_slots'], slots);
@@ -544,7 +572,7 @@ export const ModelSettingsPanel: React.FC<{
         </div>
         <div className="flex items-center gap-2">
           {dirty && <span className="text-xs text-warning-amber">Unsaved changes</span>}
-          <Button tone="blue" disabled={busy || benchmarkRunning || !dirty || index < 0} onClick={() => { void save(); }}>
+          <Button tone="blue" disabled={busy || benchmarkRunning || !dirty} onClick={() => { void save(); }}>
             {busy && config ? 'Saving...' : 'Save changes'}
           </Button>
         </div>
@@ -555,12 +583,6 @@ export const ModelSettingsPanel: React.FC<{
           <span className="sr-only">Loading configuration...</span>
           {[0, 1, 2, 3].map(key => <div key={key} className="h-11 rounded bg-panel-slate" />)}
         </div>
-      ) : index < 0 ? (
-        <EmptyState
-          title="Installed from the Model Store"
-          detail="Add it to the configuration to change its settings."
-          action={<Button tone="blue" disabled={busy} onClick={() => { void addToConfiguration(); }}>Add to configuration</Button>}
-        />
       ) : (
         <>
           <Segmented aria-label="Model settings sections" value={tab} onChange={id => setTab(id as DialogTab)} items={tabs} className="mb-1" />

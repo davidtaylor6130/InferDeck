@@ -92,11 +92,12 @@ size, up to 1 MiB. A repository without `readout_config.json` is not offered. Th
 The store installs whatever revision Hugging Face currently serves; the
 revision column below is the one verified here.
 
-A Model Store install has no `model_registry` entry, so its Settings tab offers
-**Add to configuration**. That copies the install into the active profile
-(`POST /api/inferdeck/v1/model-store/configure`), after which Capacity, Pricing,
-and Advanced edit it like any configured model. Removing or archiving the
-install from the store also removes that entry.
+A Model Store install has no `model_registry` entry until its settings are first
+saved. Capacity, Pricing, and Advanced are editable straight away; the first save
+copies the install into the active profile with those edits merged in
+(`POST /api/inferdeck/v1/model-store/configure` with an optional `settings`
+object), so it costs one reload. Removing or archiving the install from the
+store also removes that entry.
 
 To install by hand instead, download one GGUF and `readout_config.json` into
 the same folder and add a registry entry.
