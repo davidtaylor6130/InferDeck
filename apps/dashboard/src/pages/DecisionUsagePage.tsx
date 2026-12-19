@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getPricing } from '../api';
 import { USAGE_RANGE_PHRASE, UsageHeader, UsageLineChart } from '../components/UsageCharts';
-import { EmptyState, Panel, SectionTitle } from '../components/ui';
+import { Panel, SectionTitle } from '../components/ui';
+import { UsageTable, lastUsedColumn, successColumn, type UsageColumn } from '../components/UsageTable';
 import {
   DEFAULT_COST_CONFIG,
   TOKEN_RANGE_LABELS,
@@ -16,7 +17,7 @@ import {
 import { bucketUsageForSection, usageForSection } from '../dashboardSections';
 import { useGateway } from '../gateway';
 import type { MonthlyUsageRow } from '../types';
-import { compactModel, formatCurrency, formatDuration, formatTokenCount, timeAgo } from '../utils';
+import { formatCurrency, formatDuration, formatTokenCount } from '../utils';
 import { selectBuckets } from './MediaGenerationUsagePage';
 
 interface DecisionAggregate {
@@ -52,6 +53,16 @@ const average = (row: Pick<DecisionAggregate, 'successful' | 'durationMs'>) =>
 export function decisionCost(row: Pick<DecisionAggregate, 'model' | 'inputTokens'>, cost: ModelCostConfig): number {
   return estimateUsageCost({ model: row.model, promptTokens: row.inputTokens, cachedPromptTokens: 0, completionTokens: 0 }, cost);
 }
+
+type DecisionTableRow = DecisionAggregate & { cost: number; lastUsed?: number };
+const DECISION_COLUMNS: UsageColumn<DecisionTableRow>[] = [
+  { key: 'requests', label: 'Requests', value: row => row.requests, render: row => row.requests.toLocaleString() },
+  successColumn<DecisionTableRow>(row => row.successful),
+  { key: 'input', label: 'Input tokens', value: row => row.inputTokens, render: row => formatTokenCount(row.inputTokens) },
+  { key: 'latency', label: 'Avg latency', value: average, render: row => formatDuration(average(row)) },
+  lastUsedColumn<DecisionTableRow>(row => row.lastUsed),
+  { key: 'cost', label: 'Est. API cost', strong: true, value: row => row.cost, render: row => formatCurrency(row.cost) },
+];
 
 /** Usage page for #usage/decision. Selected by UsagePage. */
 export const DecisionUsagePage: React.FC = () => {
@@ -116,44 +127,14 @@ export const DecisionUsagePage: React.FC = () => {
         />
       </Panel>
 
-      <Panel>
-        <SectionTitle title="Per-model usage" aside={TOKEN_RANGE_LABELS[range]} />
-        {perModel.length === 0 ? (
-          <div className="mt-3"><EmptyState title="No persisted decision usage" /></div>
-        ) : (
-          <div className="mt-3 overflow-x-auto" role="region" aria-label="Per-model decision usage" tabIndex={0}>
-            <table className="w-full min-w-[720px] text-left text-sm">
-              <thead>
-                <tr className="border-b border-border-slate text-xs text-text-muted">
-                  <th className="py-2 pr-4 font-medium">Model</th>
-                  <th className="py-2 pr-4 font-medium">Requests</th>
-                  <th className="py-2 pr-4 font-medium">Success</th>
-                  <th className="py-2 pr-4 font-medium">Input tokens</th>
-                  <th className="py-2 pr-4 font-medium">Avg latency</th>
-                  <th className="py-2 pr-4 font-medium">Est. API cost</th>
-                  <th className="py-2 font-medium">Last used</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-slate">
-                {perModel.map(row => {
-                  const lastUsed = lifetime.find(item => item.model === row.model)?.lastTimestampUnixMs;
-                  return (
-                    <tr key={row.model}>
-                      <td className="py-2.5 pr-4 font-mono text-text-primary">{compactModel(row.model)}</td>
-                      <td className="tabular py-2.5 pr-4 text-text-secondary">{row.requests.toLocaleString()}</td>
-                      <td className="tabular py-2.5 pr-4 text-text-secondary">{row.requests ? `${(row.successful / row.requests * 100).toFixed(1)}%` : 'N/A'}</td>
-                      <td className="tabular py-2.5 pr-4 text-text-secondary">{formatTokenCount(row.inputTokens)}</td>
-                      <td className="tabular py-2.5 pr-4 text-text-secondary">{formatDuration(average(row))}</td>
-                      <td className="tabular py-2.5 pr-4 text-text-secondary">{formatCurrency(costOf(row))}</td>
-                      <td className="py-2.5 text-text-secondary">{lastUsed ? timeAgo(lastUsed) : 'Never'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
+      <UsageTable
+        label="decision"
+        aside={TOKEN_RANGE_LABELS[range]}
+        rows={perModel.map(row => ({ ...row, cost: costOf(row), lastUsed: lifetime.find(item => item.model === row.model)?.lastTimestampUnixMs }))}
+        columns={DECISION_COLUMNS}
+        share={row => row.inputTokens}
+        emptyTitle="No persisted decision usage"
+      />
     </div>
   );
 };
