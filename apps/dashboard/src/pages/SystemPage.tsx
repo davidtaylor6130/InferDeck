@@ -161,7 +161,7 @@ export const SystemPage: React.FC<{ section?: DashboardSection }> = ({ section =
         </section>
       </div>
 
-      {(section === 'image' || section === 'music' || section === 'video') && (
+      {section !== 'llm' && section !== 'dictation' && (
         <RuntimeList title={`${label} runtimes`} models={scopedModels} emptyTitle={`No ${label.toLowerCase()} runtimes configured`} />
       )}
       {section === 'dictation' && <MediaJobsPanel showEmpty />}

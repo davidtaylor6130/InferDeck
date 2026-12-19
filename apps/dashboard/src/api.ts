@@ -252,6 +252,8 @@ export interface StoreModel {
 
 export interface StoreFile {
   repo: string;
+  /** Why the gateway cannot run this artifact, when it says (decision layouts). */
+  incompatibleReason?: string;
   revision: string;
   name: string;
   size: number;
@@ -866,6 +868,42 @@ export async function generateVideo(
     jobId: responseInteger(response.headers.get('X-InferDeck-Job-Id')),
   };
 }
+export type DecisionQuestion =
+  | { type: 'predicate'; name?: string; instructions: string }
+  | { type: 'choice'; name?: string; instructions: string; choices: Array<{ value: string; description?: string }> }
+  | { type: 'score'; name?: string; instructions: string; levels: Array<{ label: string; description?: string }> };
+
+export type DecisionAnswer =
+  | { type: 'predicate'; name: string | null; probability: number }
+  | { type: 'choice'; name: string | null; choice: string | boolean; confidence: number; probabilities: Array<{ value: string | boolean; probability: number }> }
+  | { type: 'score'; name: string | null; score: number; confidence: number; probabilities: Array<{ value: number; label: string; probability: number }> };
+
+export interface DecisionResponse {
+  model: string;
+  answers: DecisionAnswer[];
+  usage: { input_tokens: number; total_tokens: number };
+}
+
+/** Posts to the dashboard mirror of POST /v1/decisions (control principal, same handler). */
+export async function decide(
+  input: { model: string; input: string; questions: DecisionQuestion[] },
+  signal?: AbortSignal,
+): Promise<DecisionResponse> {
+  const path = `${CONTROL_API_BASE}/media/decisions`;
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    signal: mediaSignal(signal),
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const payload = await response.json().catch(() => ({})) as DecisionResponse & { error?: { message?: string } };
+  if (!response.ok) throw new Error(payload.error?.message || `${path} responded ${response.status}`);
+  if (!Array.isArray(payload.answers) || payload.answers.length !== input.questions.length) {
+    throw new Error('InferDeck returned an invalid decision response');
+  }
+  return payload;
+}
+
 export function mediaOutputUrl(output: MediaJobOutput): string {
   return `${API_BASE}${output.url}`;
 }

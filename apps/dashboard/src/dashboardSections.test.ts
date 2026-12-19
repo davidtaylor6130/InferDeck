@@ -12,6 +12,7 @@ const models: ModelInfo[] = [
   { id: 'supertonic', modality: 'audio_speech', context_size: 0, vram_required_mb: 0, n_slots: 1, has_vision: false, loaded: false },
   { id: 'stable-diffusion', modality: 'image', context_size: 0, vram_required_mb: 4096, n_slots: 1, has_vision: false, loaded: false },
   { id: 'ace-step', modality: 'audio_generation', context_size: 0, vram_required_mb: 8192, n_slots: 1, has_vision: false, loaded: false },
+  { id: 'jev-style-0.8b', modality: 'decision', context_size: 0, vram_required_mb: 2000, n_slots: 1, has_vision: false, loaded: false },
 ];
 
 const usage = (model: string): UsageRow => ({
@@ -42,6 +43,7 @@ describe('dashboard section data boundaries', () => {
     expect(modelsForSection(models, 'dictation').map(model => model.id)).toEqual(['parakeet', 'supertonic']);
     expect(modelsForSection(models, 'image').map(model => model.id)).toEqual(['stable-diffusion']);
     expect(modelsForSection(models, 'music').map(model => model.id)).toEqual(['ace-step']);
+    expect(modelsForSection(models, 'decision').map(model => model.id)).toEqual(['jev-style-0.8b']);
   });
 
   it('uses the same split for persisted lifetime and bucketed usage', () => {
@@ -70,5 +72,7 @@ describe('dashboard section data boundaries', () => {
     expect(usageForSection([usage('musicgen-small')], models, 'music')).toHaveLength(1);
     expect(usageForSection([usage('stable-diffusion-xl')], models, 'llm')).toHaveLength(0);
     expect(usageForSection([usage('ace-step-v1.5')], models, 'llm')).toHaveLength(0);
+    expect(usageForSection([usage('jev-style-2b')], models, 'decision')).toHaveLength(1);
+    expect(usageForSection([usage('jev-style-2b')], models, 'llm')).toHaveLength(0);
   });
 });

@@ -68,6 +68,7 @@ const SECTION_SHELVES: Record<DashboardSection, ShelfId[]> = {
   image: ['trending', 'popular', 'recent'],
   music: ['trending', 'popular', 'recent'],
   video: ['trending', 'popular', 'recent'],
+  decision: ['trending', 'popular', 'recent'],
 };
 
 export function recommendFile(files: StoreFile[], section: DashboardSection, vramTotalMb: number): StoreFile | undefined {
@@ -79,7 +80,7 @@ export function recommendFile(files: StoreFile[], section: DashboardSection, vra
 }
 
 function bundleRuntime(file: StoreFile): boolean {
-  return file.runtime === 'sherpa_onnx' || file.runtime === 'ace_step_cpp' || file.runtime === 'ltx_video_cpp';
+  return file.runtime === 'sherpa_onnx' || file.runtime === 'ace_step_cpp' || file.runtime === 'ltx_video_cpp' || file.runtime === 'jev_style';
 }
 
 function fitFor(estimateMb: number, vramTotalMb: number): { label: string; tone: Tone } | null {
@@ -602,7 +603,7 @@ const StoreProduct: React.FC<{
                             <span className="text-xs text-text-muted">
                               {file.quantization}
                               {file.name === recommended?.name ? ', recommended' : ''}
-                              {requiresBundle ? ', included in bundle' : !file.compatible ? ', unverified' : ''}
+                              {requiresBundle ? ', included in bundle' : !file.compatible ? `, ${file.incompatibleReason || 'unverified'}` : ''}
                             </span>
                           </td>
                           <td className="tabular whitespace-nowrap px-3 py-2 text-right text-text-secondary">{formatBytes(file.size)}</td>

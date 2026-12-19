@@ -47,7 +47,8 @@ function aggregate(rows: MediaUsageRow[]): MediaAggregate {
   });
 }
 
-function selectBuckets(
+/** Picks the bucket granularity for a usage range. Shared with DecisionUsagePage. */
+export function selectBuckets(
   range: TokenRange,
   monthly: MonthlyUsageRow[],
   daily: MonthlyUsageRow[],
