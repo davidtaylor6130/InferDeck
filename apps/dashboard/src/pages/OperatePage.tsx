@@ -37,6 +37,7 @@ const SETTINGS_DESCRIPTION: Record<DashboardSection, string> = {
   image: 'Control image generation runtimes, residency, and model profiles used by the Image API and dashboard generator.',
   music: 'Control music generation runtimes, residency, and model profiles used by the audio generation API and dashboard generator.',
   video: 'Control video generation runtimes, residency, and model profiles used by the video API and dashboard generator.',
+  decision: 'Control decision models that answer typed questions with calibrated probabilities through POST /v1/decisions.',
 };
 
 export function stageProfileOptimization(

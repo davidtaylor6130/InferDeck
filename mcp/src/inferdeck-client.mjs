@@ -5,6 +5,7 @@ const DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const DATA_PLANE_ROUTES = new Map([
   ['/v1/models', new Set(['GET'])],
   ['/v1/audio/speech', new Set(['POST'])],
+  ['/v1/decisions', new Set(['POST'])],
 ]);
 const CONTROL_READ_ROUTES = new Map([
   ['/api/inferdeck/v1/health', new Set(['GET'])],

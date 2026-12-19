@@ -15,8 +15,8 @@ import {
 import type { CostDefaults, ModelCostConfig, TokenRange } from '../cost';
 import {
   bucketUsageForSection,
-  isDictationModel,
   modelsForSection,
+  sectionForModality,
   usageForSection,
   type DashboardSection,
 } from '../dashboardSections';
@@ -26,12 +26,14 @@ import { clamp, compactModel, formatCurrency, formatTokenCount } from '../utils'
 import { DictationUsagePage } from './DictationUsagePage';
 import { SubscriptionSavingsPanel } from '../components/SubscriptionSavingsPanel';
 import { MediaGenerationUsagePage } from './MediaGenerationUsagePage';
+import { DecisionUsagePage } from './DecisionUsagePage';
 
 export const UsagePage: React.FC<{ section?: DashboardSection }> = ({ section = 'llm' }) => {
   if (section === 'dictation') return <DictationUsagePage />;
   if (section === 'image' || section === 'music' || section === 'video') {
     return <MediaGenerationUsagePage section={section} />;
   }
+  if (section === 'decision') return <DecisionUsagePage />;
   return <LlmUsagePage />;
 };
 
@@ -86,11 +88,11 @@ const LlmUsagePage: React.FC = () => {
     [status?.hourlyTokenUsage, models],
   );
   const llmModels = useMemo(() => modelsForSection(models, 'llm'), [models]);
-  const dictationIds = useMemo(
-    () => new Set(models.filter(isDictationModel).map(model => model.id)),
+  const otherSectionIds = useMemo(
+    () => new Set(models.filter(model => sectionForModality(model.modality) !== 'llm').map(model => model.id)),
     [models],
   );
-  const llmJobs = useMemo(() => jobs.filter(job => !dictationIds.has(job.model)), [jobs, dictationIds]);
+  const llmJobs = useMemo(() => jobs.filter(job => !otherSectionIds.has(job.model)), [jobs, otherSectionIds]);
 
   const modelNames = useMemo(() => {
     const names = new Set<string>([ALL_MODELS]);

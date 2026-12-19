@@ -18,6 +18,7 @@ export const storeScope: Record<DashboardSection, {
   image: { runtime: 'stable_diffusion_cpp', modality: 'image', runtimeLabel: 'Stable Diffusion / stable-diffusion.cpp' },
   music: { runtime: 'ace_step_cpp', modality: 'audio_generation', runtimeLabel: 'ACE-Step C++' },
   video: { runtime: 'ltx_video_cpp', modality: 'video', runtimeLabel: 'LTX video' },
+  decision: { runtime: 'jev_style', modality: 'decision', runtimeLabel: 'Jev-Style / llama.cpp' },
 };
 
 export const storeSearchPlaceholder: Record<DashboardSection, string> = {
@@ -26,6 +27,7 @@ export const storeSearchPlaceholder: Record<DashboardSection, string> = {
   image: 'Search image generation models',
   music: 'Search music generation models',
   video: 'Search video generation models',
+  decision: 'Search decision models',
 };
 
 export function serverModelType(entry: InstalledStoreModel): string {
@@ -34,6 +36,7 @@ export function serverModelType(entry: InstalledStoreModel): string {
   if (entry.modality === 'audio_speech') return 'Text to speech';
   if (entry.modality === 'image') return 'Image generation';
   if (entry.modality === 'audio_generation') return 'Music generation';
+  if (entry.modality === 'decision') return 'Decision';
   return entry.modality || 'Text';
 }
 

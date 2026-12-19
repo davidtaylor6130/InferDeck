@@ -1,6 +1,6 @@
 import { DASHBOARD_SECTIONS, type DashboardSection } from './dashboardSections';
 
-export type GenerateKind = 'image' | 'music' | 'video';
+export type GenerateKind = 'image' | 'music' | 'video' | 'decision';
 export type SectionArea = 'models' | 'store' | 'usage' | 'health';
 export type ModelTab = 'resources' | 'sampling' | 'pricing' | 'runtime' | 'optimize' | 'yaml';
 
@@ -24,7 +24,7 @@ export const NAV_ITEMS: ReadonlyArray<{ id: NavId; label: string; href: string }
   { id: 'health', label: 'Health', href: '#health/llm' },
 ];
 
-export const GENERATE_KINDS: ReadonlyArray<GenerateKind> = ['image', 'music', 'video'];
+export const GENERATE_KINDS: ReadonlyArray<GenerateKind> = ['image', 'music', 'video', 'decision'];
 const MODEL_TABS: ReadonlyArray<ModelTab> = ['resources', 'sampling', 'pricing', 'runtime', 'optimize', 'yaml'];
 
 const LEGACY_AREA: Record<string, SectionArea | 'generate'> = {

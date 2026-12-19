@@ -34,6 +34,7 @@ import { RequestsPage } from './pages/RequestsPage';
 import { SystemPage } from './pages/SystemPage';
 import { UsagePage } from './pages/UsagePage';
 import { VideoPage } from './pages/VideoPage';
+import { DecisionPage } from './pages/DecisionPage';
 import { NAV_ITEMS, navIdForRoute, parseRoute, routeDepth, routeTitle, type NavId, type Route } from './routes';
 import { compactModel, timeAgo } from './utils';
 import { INFERDECK_VERSION } from './version';
@@ -136,7 +137,7 @@ const RouteView: React.FC<{ route: Route }> = ({ route }) => {
     case 'generate': return (
       <>
         <SectionSwitch area="generate" value={route.kind} models={models} />
-        {route.kind === 'image' ? <ImagePage /> : route.kind === 'music' ? <MusicPage /> : <VideoPage />}
+        {route.kind === 'image' ? <ImagePage /> : route.kind === 'music' ? <MusicPage /> : route.kind === 'decision' ? <DecisionPage /> : <VideoPage />}
       </>
     );
     default: return (

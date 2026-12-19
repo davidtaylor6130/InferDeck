@@ -95,6 +95,7 @@ The paths below are the canonical Phase 4 routes.
 - `POST /api/inferdeck/v1/swap/cancel`
 - `POST /api/inferdeck/v1/media/images/generations`
 - `POST /api/inferdeck/v1/media/audio/generations`
+- `POST /api/inferdeck/v1/media/decisions`
 - `POST /api/inferdeck/v1/media/jobs/:id/cancel`
 - `POST /api/inferdeck/v1/optimize/profile`
 - `POST /api/inferdeck/v1/optimize/benchmark`

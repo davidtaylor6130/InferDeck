@@ -1,12 +1,13 @@
 import type { ModelInfo, MonthlyUsageRow, UsageRow } from './types';
 
-export const DASHBOARD_SECTIONS = ['llm', 'dictation', 'image', 'music', 'video'] as const;
+export const DASHBOARD_SECTIONS = ['llm', 'dictation', 'image', 'music', 'video', 'decision'] as const;
 export type DashboardSection = typeof DASHBOARD_SECTIONS[number];
 
 const DICTATION_MODALITIES = new Set(['audio_transcription', 'audio_speech']);
 const DICTATION_MODEL_NAME = /(?:^|[-_.])(sapi|whisper|parakeet|supertonic|speech|tts|stt|asr)(?:$|[-_.])/i;
 const IMAGE_MODEL_NAME = /(?:^|[-_.])(stable[-_.]?diffusion|sdxl|flux|z[-_.]?image|imagegen)(?:$|[-_.])/i;
 const VIDEO_MODEL_NAME = /(?:^|[-_.])(ltx(?:[-_.]?video|[-_.]?[-0-9.]+)|video[-_.]?generation)(?:$|[-_.])/i;
+const DECISION_MODEL_NAME = /(?:^|[-_.])(jev[-_.]?style)(?:$|[-_.])/i;
 const MUSIC_MODEL_NAME = /(?:^|[-_.])(ace[-_.]?step|musicgen|audiocraft|audio[-_.]?generation)(?:$|[-_.])/i;
 
 export function isDictationModel(model: Pick<ModelInfo, 'modality'> | undefined): boolean {
@@ -25,6 +26,7 @@ export function sectionForModality(modality?: string): DashboardSection {
   if (modality === 'image') return 'image';
   if (modality === 'audio_generation') return 'music';
   if (modality === 'video' || modality === 'video_generation') return 'video';
+  if (modality === 'decision') return 'decision';
   return 'llm';
 }
 
@@ -56,6 +58,7 @@ export function modelNameLooksLikeSection(model: string): DashboardSection {
   if (IMAGE_MODEL_NAME.test(model)) return 'image';
   if (MUSIC_MODEL_NAME.test(model)) return 'music';
   if (VIDEO_MODEL_NAME.test(model)) return 'video';
+  if (DECISION_MODEL_NAME.test(model)) return 'decision';
   return 'llm';
 }
 
@@ -82,6 +85,7 @@ export function modalityLabel(modality?: string): string {
   if (modality === 'image') return 'Image';
   if (modality === 'audio_generation') return 'Music generation';
   if (modality === 'video' || modality === 'video_generation') return 'Video generation';
+  if (modality === 'decision') return 'Decision';
   return 'Language model';
 }
 
@@ -90,5 +94,6 @@ export function sectionLabel(section: DashboardSection): string {
   if (section === 'image') return 'Image';
   if (section === 'music') return 'Music';
   if (section === 'video') return 'Video';
+  if (section === 'decision') return 'Decision';
   return 'LLM';
 }

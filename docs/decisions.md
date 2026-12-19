@@ -82,8 +82,18 @@ Any other field is rejected with `unsupported_parameter`.
 
 ## Model setup
 
-Two models are supported (Apache-2.0). For each, download one GGUF and
-`readout_config.json` into the same folder.
+Two models are supported (Apache-2.0). The dashboard's Model Store installs
+them: Get models, Decision, pick a repository, then a GGUF. Each install
+downloads that GGUF and `readout_config.json` into one folder and registers the
+model with `runtime: jev_style`. The GGUF is checked against its published
+SHA-256. `readout_config.json` is a plain git file with no published SHA-256,
+so the store accepts it only at a pinned 40-character commit, at its listed
+size, up to 1 MiB. A repository without `readout_config.json` is not offered. The store also reads each repository's `readout_config.json` and hides layouts the runtime cannot load (for example 2B v3, whose 25,600 token limit differs from 2B v4's 32,768); installing one fails with that reason.
+The store installs whatever revision Hugging Face currently serves; the
+revision column below is the one verified here.
+
+To install by hand instead, download one GGUF and `readout_config.json` into
+the same folder and add a registry entry.
 
 | Model | Repository | Revision |
 |---|---|---|
