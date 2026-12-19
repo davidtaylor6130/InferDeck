@@ -185,10 +185,7 @@ std::string infer_runtime(const std::string& filename, const std::string& pipeli
     const std::string name = lower(filename);
     const std::string tag = lower(pipeline);
     const std::string searchable = lower(filename + " " + pipeline + " " + context);
-    if (searchable.find("jev-style") != std::string::npos ||
-        searchable.find("decision-model") != std::string::npos) {
-        return "jev_style";
-    }
+    if (searchable.find("jev-style") != std::string::npos) return "jev_style";
     if (searchable.find("ltx-2.3") != std::string::npos || searchable.find("ltx2.3") != std::string::npos) return "ltx_video_cpp";
     if (searchable.find("ace-step") != std::string::npos ||
         searchable.find("acestep") != std::string::npos) {
@@ -491,14 +488,17 @@ bool trusted_unhashed_sidecar(const StoreFile& artifact) {
 /// True when a readout_config.json selects a layout the jev_style runtime can load.
 /// Mirrors JevStyleBackend::read_readout_config in
 /// libs/decision_runtime/src/jev_style_backend.cpp; keep the two in sync.
+/// Reads with the type-checked catalogue_* helpers: a field of the wrong type counts
+/// as missing, so a malformed config from the source is unsupported, never a throw.
 bool jev_readout_supported(const nlohmann::json& config) {
-    if (!config.is_object() || config.value("readout", "") != "verdict") return false;
-    const std::string format = config.value("format", "");
-    const std::string layout = config.value("template", "");
+    if (catalogue_string(config, "readout") != "verdict") return false;
+    const std::string format = catalogue_string(config, "format");
+    const std::string layout = catalogue_string(config, "template");
     if (format == "macjev-readout-v1") return layout == "macjev-render-v1";
     return format == "macjev-readout-v2" && layout == "macjev-render-v2-long-options" &&
-           config.value("layout", "") == "sb" && config.value("block_size", 0) == 2048 &&
-           config.value("total_context_limit", 0) == 32768;
+           catalogue_string(config, "layout") == "sb" &&
+           catalogue_integer(config, "block_size") == 2048 &&
+           catalogue_integer(config, "total_context_limit") == 32768;
 }
 
 /// Reads a Jev-Style repository's readout_config.json at one revision and returns
@@ -510,10 +510,8 @@ std::string jev_readout_problem(IModelStoreTransport& transport, const std::stri
             "/readout_config.json", token);
     if (!config) return "readout_config.json could not be read: " + config.error().message;
     if (!jev_readout_supported(*config)) {
-        const bool object = config->is_object();
-        const int limit = object ? config->value("total_context_limit", 0) : 0;
-        return "unsupported decision layout \"" +
-               (object ? config->value("template", std::string{}) : std::string{}) + "\"" +
+        const auto limit = catalogue_integer(*config, "total_context_limit");
+        return "unsupported decision layout \"" + catalogue_string(*config, "template") + "\"" +
                (limit > 0 ? " with a " + std::to_string(limit) + " token limit" : std::string{}) +
                "; InferDeck supports the Jev-Style 0.8B v3 and 2B v4 layouts";
     }

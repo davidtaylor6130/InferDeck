@@ -438,20 +438,21 @@ void ModelStore::run_bundle(
             return;
         }
         const bool unhashed = trusted_unhashed_sidecar(artifact);
+        // Unhashed sidecars are tiny and cannot be verified, so always fetch them fresh.
         auto valid_existing = false;
-        if (local_file_size(target) == artifact.size) {
+        if (!unhashed && local_file_size(target) == artifact.size) {
             const auto checksum = sha256_file(target, cancelled);
             if (!checksum && checksum.error().code == ErrorCode::Cancelled) {
                 finish_job(id, "cancelled", checksum.error().message);
                 return;
             }
-            valid_existing = checksum && (unhashed || lower(*checksum) == lower(artifact.sha256));
+            valid_existing = checksum && lower(*checksum) == lower(artifact.sha256);
         }
         if (!valid_existing) {
             std::filesystem::remove(target, error);
             const auto partial = std::filesystem::path(target.string() + ".partial");
             auto offset = local_file_size(partial);
-            if (offset > artifact.size) {
+            if (unhashed || offset > artifact.size) {
                 std::filesystem::remove(partial, error);
                 offset = 0;
             }

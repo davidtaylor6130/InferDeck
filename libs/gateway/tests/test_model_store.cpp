@@ -921,6 +921,17 @@ TEST_CASE("Model store hides and refuses decision layouts the runtime cannot loa
         CHECK(install.error().message.find("unsupported decision layout") == 0);
         CHECK_FALSE(registry.has("jev-2b-v3"));
     }
+    {
+        // Wrong-typed fields from the source must read as unsupported, not throw.
+        const nlohmann::json malformed{
+            {"format", 2}, {"template", nullptr}, {"readout", "verdict"},
+            {"total_context_limit", "32768"}};
+        gateway::ModelStore store(root, "", coordinator,
+                                  std::make_unique<JevStyleTransport>(std::string(40, 'a'), malformed));
+        const auto search = store.search("", "jev_style", "decision");
+        REQUIRE(search);
+        CHECK(search->empty());
+    }
     std::filesystem::remove_all(root);
 }
 
