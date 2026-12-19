@@ -586,6 +586,59 @@ public:
     }
 };
 
+class JevStyleTransport final : public FakeTransport {
+public:
+    /// readout_config.json of the real 0.8B v3 repository (layout fields only).
+    static nlohmann::json supported_readout() {
+        return {{"format", "macjev-readout-v1"}, {"template", "macjev-render-v1"}, {"readout", "verdict"}};
+    }
+
+    explicit JevStyleTransport(std::string revision = std::string(40, 'a'),
+                               nlohmann::json readout = supported_readout())
+        : revision_(std::move(revision)), readout_(std::move(readout)) {}
+
+    foundation::Result<nlohmann::json> get_json(
+        const std::string& url, const std::string&) override {
+        const nlohmann::json tags = nlohmann::json::array({"gguf", "decision-model", "jev-style"});
+        if (url.find("/resolve/") != std::string::npos && url.ends_with("/readout_config.json")) {
+            return foundation::Ok(readout_);
+        }
+        if (url.find("/api/models?") != std::string::npos) {
+            return foundation::Ok(nlohmann::json::array({
+                {{"id", "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-GGUF"},
+                 {"pipeline_tag", "text-classification"}, {"tags", tags}, {"downloads", 4387},
+                 {"siblings", nlohmann::json::array({
+                     {{"rfilename", "Jev-Style-0.8B-Decision-v3-Q8_0.gguf"}},
+                     {{"rfilename", "readout_config.json"}}})}},
+                {{"id", "someone/Jev-Style-2B-Decision-v3-GGUF"},
+                 {"pipeline_tag", "text-classification"}, {"tags", tags}, {"downloads", 412},
+                 {"siblings", nlohmann::json::array({
+                     {{"rfilename", "Jev-Style-2B-Decision-v3.Q4_K_M.gguf"}}})}},
+                {{"id", "owner/text-GGUF"}, {"pipeline_tag", "text-generation"},
+                 {"downloads", 12}, {"siblings", nlohmann::json::array({{{"rfilename", "model.gguf"}}})}}
+            }));
+        }
+        const std::string checksum = "9f86d081884c7d659a2feaa0c55ad015"
+                                     "a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        nlohmann::json siblings = nlohmann::json::array();
+        for (const auto* name : {"Jev-Style-0.8B-Decision-v3-F16.gguf",
+                                 "Jev-Style-0.8B-Decision-v3-Q4_K_M.gguf",
+                                 "Jev-Style-0.8B-Decision-v3-Q8_0.gguf",
+                                 "tokenizer/tokenizer.json"}) {
+            siblings.push_back({{"rfilename", name}, {"lfs", {{"size", 4}, {"sha256", checksum}}}});
+        }
+        siblings.push_back({{"rfilename", "readout_config.json"}, {"size", 4}});
+        siblings.push_back({{"rfilename", "README.md"}, {"size", 5}});
+        return foundation::Ok(nlohmann::json{
+            {"sha", revision_}, {"pipeline_tag", "text-classification"},
+            {"tags", tags}, {"siblings", siblings}});
+    }
+
+private:
+    std::string revision_;
+    nlohmann::json readout_;
+};
+
 class IncompleteSherpaTransport final : public SherpaBundleTransport {
 public:
     foundation::Result<nlohmann::json> get_json(
@@ -760,6 +813,136 @@ TEST_CASE("Model store discovers and installs a verified ACE-Step bundle",
                   .filename().string() ==
               "acestep-v15-turbo-Q4_K_M.gguf");
         CHECK(info->vram_required_mb == 1);
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Model store discovers and installs Jev-Style decision bundles",
+          "[model-store][decision]") {
+    const auto root = test_root();
+    const std::string repo = "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-GGUF";
+    const std::string bundle = "__inferdeck_jev_bundle__:Jev-Style-0.8B-Decision-v3-Q8_0.gguf";
+    {
+        model::ModelRegistry registry;
+        model::BackendCoordinator coordinator(registry);
+        gateway::ModelStore store(root, "", coordinator, std::make_unique<JevStyleTransport>());
+
+        const auto search = store.search("", "jev_style", "decision");
+        REQUIRE(search);
+        REQUIRE(search->size() == 1);
+        CHECK((*search)[0]["id"] == repo);
+        CHECK((*search)[0]["runtime"] == "jev_style");
+        CHECK((*search)[0]["modality"] == "decision");
+        const auto text = store.search("", "llama_cpp", "text");
+        REQUIRE(text);
+        REQUIRE(text->size() == 1);
+        CHECK((*text)[0]["id"] == "owner/text-GGUF");
+
+        const auto inspected = store.inspect(repo);
+        REQUIRE(inspected);
+        const auto& files = inspected->at("files");
+        CHECK(std::count_if(files.begin(), files.end(), [](const auto& file) {
+            return file.value("format", "") == "bundle";
+        }) == 3);
+        CHECK(std::none_of(files.begin(), files.end(), [](const auto& file) {
+            return file.value("name", "").starts_with("tokenizer/");
+        }));
+        const auto selected = std::find_if(files.begin(), files.end(), [&bundle](const auto& file) {
+            return file.value("name", "") == bundle;
+        });
+        REQUIRE(selected != files.end());
+        CHECK(selected->value("compatible", false));
+        CHECK(selected->value("artifactCount", 0) == 2);
+        CHECK(selected->value("variant", "") == "Jev-Style-0.8B-Decision-v3-Q8_0.gguf");
+        CHECK(selected->value("quantization", "") == "q8_0");
+
+        CHECK_FALSE(store.install(repo, "Jev-Style-0.8B-Decision-v3-Q8_0.gguf", "jev_style",
+                                  "decision", "single-file"));
+        const auto install = store.install(repo, bundle, "jev_style", "decision", "jev-style-0.8b");
+        REQUIRE(install);
+        const auto job = wait_for_terminal(store, *install);
+        REQUIRE(job);
+        INFO(job->error);
+        CHECK(job->state == "installed");
+        const auto info = registry.get_info_result("jev-style-0.8b");
+        REQUIRE(info);
+        CHECK(info->runtime == "jev_style");
+        CHECK(info->modality == "decision");
+        CHECK(info->supports("decisions"));
+        CHECK(std::filesystem::path(info->gguf_path).filename().string() ==
+              "Jev-Style-0.8B-Decision-v3-Q8_0.gguf");
+        REQUIRE(info->artifacts.contains("readout_config"));
+        CHECK(std::filesystem::path(info->artifacts.at("readout_config")).parent_path() ==
+              std::filesystem::path(info->gguf_path).parent_path());
+    }
+    {
+        model::ModelRegistry registry;
+        model::BackendCoordinator coordinator(registry);
+        gateway::ModelStore store(root, "", coordinator, std::make_unique<JevStyleTransport>());
+        const auto reloaded = registry.get_info_result("jev-style-0.8b");
+        REQUIRE(reloaded);
+        CHECK(std::filesystem::path(reloaded->gguf_path).filename().string() ==
+              "Jev-Style-0.8B-Decision-v3-Q8_0.gguf");
+        CHECK(reloaded->artifacts.contains("readout_config"));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Model store hides and refuses decision layouts the runtime cannot load",
+          "[model-store][decision]") {
+    model::ModelRegistry registry;
+    model::BackendCoordinator coordinator(registry);
+    const auto root = test_root();
+    {
+        // Real Jev-Style 2B v3 layout: render v2 with a 25,600 token limit.
+        const nlohmann::json v3_2b{
+            {"format", "macjev-readout-v2"}, {"template", "macjev-render-v2-long-options"},
+            {"readout", "verdict"}, {"layout", "sb"}, {"block_size", 2048},
+            {"total_context_limit", 25600}};
+        gateway::ModelStore store(root, "", coordinator,
+                                  std::make_unique<JevStyleTransport>(std::string(40, 'a'), v3_2b));
+        const auto search = store.search("", "jev_style", "decision");
+        REQUIRE(search);
+        CHECK(search->empty());
+
+        const std::string repo = "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-GGUF";
+        const std::string bundle = "__inferdeck_jev_bundle__:Jev-Style-0.8B-Decision-v3-Q8_0.gguf";
+        const auto inspected = store.inspect(repo);
+        REQUIRE(inspected);
+        const auto& files = inspected->at("files");
+        const auto selected = std::find_if(files.begin(), files.end(), [&bundle](const auto& file) {
+            return file.value("name", "") == bundle;
+        });
+        REQUIRE(selected != files.end());
+        CHECK_FALSE(selected->value("compatible", true));
+        CHECK(selected->value("incompatibleReason", "").find("unsupported decision layout") == 0);
+        const auto install = store.install(repo, bundle, "jev_style", "decision", "jev-2b-v3");
+        REQUIRE_FALSE(install);
+        CHECK(install.error().message.find("unsupported decision layout") == 0);
+        CHECK_FALSE(registry.has("jev-2b-v3"));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Model store rejects an unhashed decision sidecar at a moving revision",
+          "[model-store][decision]") {
+    model::ModelRegistry registry;
+    model::BackendCoordinator coordinator(registry);
+    const auto root = test_root();
+    {
+        gateway::ModelStore store(root, "", coordinator, std::make_unique<JevStyleTransport>("main"));
+        const std::string repo = "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-GGUF";
+        const std::string bundle = "__inferdeck_jev_bundle__:Jev-Style-0.8B-Decision-v3-Q8_0.gguf";
+        const auto inspected = store.inspect(repo);
+        REQUIRE(inspected);
+        const auto& files = inspected->at("files");
+        const auto selected = std::find_if(files.begin(), files.end(), [&bundle](const auto& file) {
+            return file.value("name", "") == bundle;
+        });
+        REQUIRE(selected != files.end());
+        CHECK_FALSE(selected->value("compatible", true));
+        CHECK_FALSE(store.install(repo, bundle, "jev_style", "decision", "jev-unpinned"));
+        CHECK_FALSE(registry.has("jev-unpinned"));
     }
     std::filesystem::remove_all(root);
 }

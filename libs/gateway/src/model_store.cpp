@@ -135,6 +135,13 @@ std::string ltx_artifact_key(const std::string& name) {
     if (lower_name == "gemma-3-12b-it-qat-ud-q4_k_xl.gguf") return "llm";
     return {};
 }
+std::string lower_filename(const std::string& name) {
+    auto filename = std::filesystem::path(name).generic_string();
+    std::transform(filename.begin(), filename.end(), filename.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return filename;
+}
+
 bool compatible_extension(const std::string& filename, const std::string& runtime) {
     std::string extension = std::filesystem::path(filename).extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
@@ -144,6 +151,7 @@ bool compatible_extension(const std::string& filename, const std::string& runtim
     if (runtime == "stable_diffusion_cpp") return extension == ".safetensors" || extension == ".gguf" ||
                                                      extension == ".ckpt" || extension == ".pth" || extension == ".pt";
     if (runtime == "ace_step_cpp") return extension == ".gguf";
+    if (runtime == "jev_style") return extension == ".gguf" || lower_filename(filename) == "readout_config.json";
     if (runtime == "whisper_cpp") return extension == ".bin" || extension == ".gguf";
     if (runtime == "sherpa_onnx") {
         return extension == ".onnx" || extension == ".ort" || extension == ".bin" ||
@@ -158,6 +166,7 @@ std::vector<std::string> capabilities_for(const std::string& runtime,
     if (runtime == "stable_diffusion_cpp") return {"image_generation"};
     if (runtime == "ltx_video_cpp") return {"video_generation"};
     if (runtime == "ace_step_cpp") return {"audio_generation"};
+    if (runtime == "jev_style") return {"decisions"};
     if (runtime == "whisper_cpp") return {"audio_transcription"};
     if (runtime == "sherpa_onnx") {
         return {modality == "audio_transcription" ? "audio_transcription" : "audio_speech"};
@@ -176,6 +185,10 @@ std::string infer_runtime(const std::string& filename, const std::string& pipeli
     const std::string name = lower(filename);
     const std::string tag = lower(pipeline);
     const std::string searchable = lower(filename + " " + pipeline + " " + context);
+    if (searchable.find("jev-style") != std::string::npos ||
+        searchable.find("decision-model") != std::string::npos) {
+        return "jev_style";
+    }
     if (searchable.find("ltx-2.3") != std::string::npos || searchable.find("ltx2.3") != std::string::npos) return "ltx_video_cpp";
     if (searchable.find("ace-step") != std::string::npos ||
         searchable.find("acestep") != std::string::npos) {
@@ -192,6 +205,7 @@ std::string infer_modality(const std::string& runtime, const std::string& pipeli
     if (runtime == "ltx_video_cpp") return "video";
     if (runtime == "stable_diffusion_cpp") return "image";
     if (runtime == "ace_step_cpp") return "audio_generation";
+    if (runtime == "jev_style") return "decision";
     if (runtime == "whisper_cpp") return "audio_transcription";
     if (runtime == "sherpa_onnx") {
         return lower(pipeline).find("automatic-speech-recognition") != std::string::npos
@@ -333,11 +347,15 @@ std::optional<CatalogueCompatibility> catalogue_compatibility(
     if (!siblings.is_array()) return std::nullopt;
     std::size_t standalone_count = 0;
     std::unordered_set<std::string> bundle_keys;
+    bool has_readout_config = false;
     for (const auto& sibling : siblings) {
         const std::string name = catalogue_string(sibling, "rfilename");
         if (name.empty()) continue;
-        if (runtime == "llama_cpp" && is_primary_llama_artifact(name)) {
+        if ((runtime == "llama_cpp" || runtime == "jev_style") &&
+            is_primary_llama_artifact(name)) {
             ++standalone_count;
+        } else if (runtime == "jev_style" && lower_filename(name) == "readout_config.json") {
+            has_readout_config = true;
         } else if (runtime == "stable_diffusion_cpp" &&
                    is_primary_image_artifact(name)) {
             ++standalone_count;
@@ -390,6 +408,7 @@ std::optional<CatalogueCompatibility> catalogue_compatibility(
         return std::nullopt;
     }
     if (standalone_count == 0) return std::nullopt;
+    if (runtime == "jev_style" && !has_readout_config) return std::nullopt;
     const std::string format = runtime == "stable_diffusion_cpp"
         ? "checkpoint" : runtime == "whisper_cpp" ? "whisper" : "GGUF";
     return CatalogueCompatibility{standalone_count, format};
@@ -431,6 +450,82 @@ std::optional<std::string> ace_step_bundle_dit(const std::string& name) {
         return std::nullopt;
     }
     return dit_name;
+}
+
+constexpr std::string_view jev_bundle_prefix = "__inferdeck_jev_bundle__:";
+constexpr std::uint64_t max_unhashed_sidecar_bytes = 1024 * 1024;
+
+bool is_jev_bundle(const std::string& name) {
+    return name.rfind(jev_bundle_prefix, 0) == 0;
+}
+
+std::string jev_bundle_name(const std::string& gguf_name) {
+    return std::string(jev_bundle_prefix) + gguf_name;
+}
+
+/// Returns the GGUF a Jev-Style bundle name selects, or nothing for any other name.
+std::optional<std::string> jev_bundle_gguf(const std::string& name) {
+    if (!is_jev_bundle(name)) return std::nullopt;
+    const std::string gguf_name = name.substr(jev_bundle_prefix.size());
+    if (!is_primary_llama_artifact(gguf_name)) return std::nullopt;
+    return gguf_name;
+}
+
+/// True when a Jev-Style readout_config.json without a published SHA-256 may
+/// still be installed: it is fetched at an immutable 40-hex commit and is small.
+// ponytail: readout_config.json is a plain git file, so Hugging Face publishes no
+// SHA-256 for it and the store checks only its size at a pinned commit. Ceiling:
+// trusts the source to serve that commit; upgrade by checking the git blob SHA-1.
+bool trusted_unhashed_sidecar(const std::string& revision, std::uint64_t size) {
+    return revision.size() == 40 &&
+           std::all_of(revision.begin(), revision.end(),
+                       [](unsigned char c) { return std::isxdigit(c) != 0; }) &&
+           size > 0 && size <= max_unhashed_sidecar_bytes;
+}
+
+bool trusted_unhashed_sidecar(const StoreFile& artifact) {
+    return artifact.runtime == "jev_style" && artifact.artifact_key == "readout_config" &&
+           artifact.sha256.empty() && trusted_unhashed_sidecar(artifact.revision, artifact.size);
+}
+
+/// True when a readout_config.json selects a layout the jev_style runtime can load.
+/// Mirrors JevStyleBackend::read_readout_config in
+/// libs/decision_runtime/src/jev_style_backend.cpp; keep the two in sync.
+bool jev_readout_supported(const nlohmann::json& config) {
+    if (!config.is_object() || config.value("readout", "") != "verdict") return false;
+    const std::string format = config.value("format", "");
+    const std::string layout = config.value("template", "");
+    if (format == "macjev-readout-v1") return layout == "macjev-render-v1";
+    return format == "macjev-readout-v2" && layout == "macjev-render-v2-long-options" &&
+           config.value("layout", "") == "sb" && config.value("block_size", 0) == 2048 &&
+           config.value("total_context_limit", 0) == 32768;
+}
+
+/// Reads a Jev-Style repository's readout_config.json at one revision and returns
+/// why the jev_style runtime cannot load it, or an empty string when it can.
+std::string jev_readout_problem(IModelStoreTransport& transport, const std::string& token,
+                                const std::string& repo, const std::string& revision) {
+    const auto config = transport.get_json(
+        "https://huggingface.co/" + repo + "/resolve/" + encode(revision) +
+            "/readout_config.json", token);
+    if (!config) return "readout_config.json could not be read: " + config.error().message;
+    if (!jev_readout_supported(*config)) {
+        const bool object = config->is_object();
+        const int limit = object ? config->value("total_context_limit", 0) : 0;
+        return "unsupported decision layout \"" +
+               (object ? config->value("template", std::string{}) : std::string{}) + "\"" +
+               (limit > 0 ? " with a " + std::to_string(limit) + " token limit" : std::string{}) +
+               "; InferDeck supports the Jev-Style 0.8B v3 and 2B v4 layouts";
+    }
+    return {};
+}
+
+/// Bundle installs record artifacts only; runtimes that load from gguf_path get it here.
+void apply_bundle_paths(model::ModelInfo& info) {
+    const auto gguf = info.artifacts.find("model");
+    if (info.runtime == "jev_style" && info.gguf_path.empty() && gguf != info.artifacts.end()) {
+        info.gguf_path = gguf->second;
+    }
 }
 
 std::optional<std::string> preferred_ace_artifact(

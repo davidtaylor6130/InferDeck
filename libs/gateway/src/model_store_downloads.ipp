@@ -7,12 +7,15 @@ Result<std::uint64_t> ModelStore::install(const std::string& repo,
         return Err<std::uint64_t>(ErrorCode::InvalidArgument, "invalid model name");
     }
     std::vector<StoreFile> artifacts;
-    if (runtime == "sherpa_onnx" || runtime == "ace_step_cpp" || runtime == "ltx_video_cpp") {
+    if (runtime == "sherpa_onnx" || runtime == "ace_step_cpp" || runtime == "ltx_video_cpp" ||
+        runtime == "jev_style") {
         const bool valid_bundle = runtime == "sherpa_onnx"
             ? filename == sherpa_bundle_name
             : runtime == "ltx_video_cpp"
                 ? filename == "__inferdeck_ltx_bundle__"
-                : ace_step_bundle_dit(filename).has_value();
+                : runtime == "jev_style"
+                    ? jev_bundle_gguf(filename).has_value()
+                    : ace_step_bundle_dit(filename).has_value();
         if (!valid_bundle) {
             return Err<std::uint64_t>(ErrorCode::InvalidArgument,
                                       "multi-artifact runtime models must be installed as a complete bundle");
@@ -434,6 +437,7 @@ void ModelStore::run_bundle(
             finish_job(id, "failed", error.message());
             return;
         }
+        const bool unhashed = trusted_unhashed_sidecar(artifact);
         auto valid_existing = false;
         if (local_file_size(target) == artifact.size) {
             const auto checksum = sha256_file(target, cancelled);
@@ -441,7 +445,7 @@ void ModelStore::run_bundle(
                 finish_job(id, "cancelled", checksum.error().message);
                 return;
             }
-            valid_existing = checksum && lower(*checksum) == lower(artifact.sha256);
+            valid_existing = checksum && (unhashed || lower(*checksum) == lower(artifact.sha256));
         }
         if (!valid_existing) {
             std::filesystem::remove(target, error);
@@ -472,9 +476,11 @@ void ModelStore::run_bundle(
                 return;
             }
             if (local_file_size(partial) != artifact.size || !checksum ||
-                lower(*checksum) != lower(artifact.sha256)) {
+                (!unhashed && lower(*checksum) != lower(artifact.sha256))) {
                 std::filesystem::remove_all(staging, error);
-                finish_job(id, "failed", "bundle artifact failed size or checksum validation");
+                finish_job(id, "failed", "bundle artifact failed size or checksum validation: " +
+                                             artifact.name + " (" + std::to_string(local_file_size(partial)) +
+                                             " of " + std::to_string(artifact.size) + " bytes)");
                 return;
             }
             const auto finalized = replace_file(partial, target);
@@ -507,7 +513,8 @@ void ModelStore::run_bundle(
     info.capabilities = job.file.capabilities;
     info.vram_required_mb = job.bundle && job.bundle->vram_required_mb > 0
         ? job.bundle->vram_required_mb
-        : (job.bundle || job.file.runtime == "ace_step_cpp" || job.file.runtime == "ltx_video_cpp")
+        : (job.bundle || job.file.runtime == "ace_step_cpp" || job.file.runtime == "ltx_video_cpp" ||
+           job.file.runtime == "jev_style")
         ? static_cast<int>((job.file.size + 1024 * 1024 - 1) /
                            (1024 * 1024))
         : 0;
@@ -533,6 +540,7 @@ void ModelStore::run_bundle(
         info.artifacts[key] = path.string();
         artifact_manifest[key] = path.string();
     }
+    apply_bundle_paths(info);
     nlohmann::json settings = nlohmann::json::object();
     if (job.bundle) {
         for (const auto& [key, value] : job.bundle->settings) {

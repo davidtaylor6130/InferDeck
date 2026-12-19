@@ -5,10 +5,10 @@ Result<nlohmann::json> ModelStore::search(const std::string& query,
                                           bool include_gated) {
     const std::unordered_set<std::string> runtimes = {
         "", "llama_cpp", "stable_diffusion_cpp", "ace_step_cpp",
-        "whisper_cpp", "sherpa_onnx", "ltx_video_cpp"};
+        "whisper_cpp", "sherpa_onnx", "ltx_video_cpp", "jev_style"};
     const std::unordered_set<std::string> modalities = {
         "", "text", "embedding", "image", "audio_generation",
-        "audio_transcription", "audio_speech", "video"};
+        "audio_transcription", "audio_speech", "video", "decision"};
     const std::unordered_map<std::string, std::string> sort_fields = {
         {"trending", "trendingScore"}, {"downloads", "downloads"},
         {"likes", "likes"}, {"recent", "lastModified"}};
@@ -32,6 +32,8 @@ Result<nlohmann::json> ModelStore::search(const std::string& query,
         effective_query = "ACE-Step";
     } else if (effective_query.empty() && runtime == "whisper_cpp") {
         effective_query = "whisper ggml";
+    } else if (effective_query.empty() && runtime == "jev_style") {
+        effective_query = "Jev-Style Decision GGUF";
     } else if (effective_query.empty() && runtime == "ltx_video_cpp") {
         effective_query = "LTX-2.3";
     } else if (effective_query.empty() && runtime == "sherpa_onnx") {
@@ -40,7 +42,7 @@ Result<nlohmann::json> ModelStore::search(const std::string& query,
             : "sherpa onnx speech recognition";
     }
     if (!effective_query.empty()) add_parameter("search", effective_query);
-    if (runtime == "llama_cpp" || runtime == "ace_step_cpp") {
+    if (runtime == "llama_cpp" || runtime == "ace_step_cpp" || runtime == "jev_style") {
         add_parameter("filter", "gguf");
     } else if (runtime == "stable_diffusion_cpp" || modality == "image") {
         add_parameter("pipeline_tag", "text-to-image");
@@ -86,6 +88,14 @@ Result<nlohmann::json> ModelStore::search(const std::string& query,
         const auto compatibility = catalogue_compatibility(
             siblings, inferred_runtime, inferred_modality);
         if (!compatibility) continue;
+        // ponytail: one readout_config.json fetch per Jev-Style result, so search hides
+        // layouts the runtime cannot load. Ceiling: adds a request per decision repo;
+        // cache by repo and sha if decision searches get slow.
+        if (inferred_runtime == "jev_style") {
+            std::string sha = catalogue_string(item, "sha");
+            if (sha.empty()) sha = "main";
+            if (!jev_readout_problem(*transport_, token_, id, sha).empty()) continue;
+        }
         const auto downloads = catalogue_integer(item, "downloads");
         const auto likes = catalogue_integer(item, "likes");
         const auto trending_score = catalogue_number(item, "trendingScore");
@@ -176,7 +186,8 @@ Result<nlohmann::json> ModelStore::inspect(const std::string& repo) {
             ? "sherpa_onnx"
             : infer_runtime(filename, pipeline, repository_searchable);
         if (filename.empty() || !compatible_extension(filename, runtime)) continue;
-        if ((runtime == "llama_cpp" && !is_primary_llama_artifact(filename)) ||
+        if (((runtime == "llama_cpp" || runtime == "jev_style") &&
+             lower(filename).ends_with(".gguf") && !is_primary_llama_artifact(filename)) ||
             (runtime == "stable_diffusion_cpp" &&
              !is_primary_image_artifact(filename)) ||
             (runtime == "whisper_cpp" &&
@@ -321,6 +332,42 @@ Result<nlohmann::json> ModelStore::inspect(const std::string& repo) {
                 (ace_variant_size + 1024 * 1024 - 1) / (1024 * 1024))}
         });
     }
+    const auto readout_config = std::find_if(files.begin(), files.end(), [](const auto& file) {
+        return file.value("runtime", "") == "jev_style" &&
+               lower_filename(file.value("name", "")) == "readout_config.json";
+    });
+    const std::uint64_t readout_config_size = readout_config != files.end()
+        ? readout_config->value("size", std::uint64_t{0}) : 0;
+    const bool readout_config_trusted = readout_config != files.end() &&
+        (readout_config->value("compatible", false) ||
+         trusted_unhashed_sidecar(revision, readout_config_size));
+    std::vector<nlohmann::json> jev_models;
+    for (const auto& file : files) {
+        const std::string name = file.value("name", "");
+        if (file.value("runtime", "") == "jev_style" && lower(name).ends_with(".gguf")) {
+            jev_models.push_back(file);
+        }
+    }
+    const std::string jev_problem = !jev_models.empty() && readout_config_trusted
+        ? jev_readout_problem(*transport_, token_, repo, revision) : std::string{};
+    for (const auto& gguf : jev_models) {
+        const std::string gguf_name = gguf.value("name", "");
+        const std::uint64_t gguf_size = gguf.value("size", std::uint64_t{0});
+        const std::uint64_t bundle_size = gguf_size + readout_config_size;
+        files.push_back({
+            {"repo", repo}, {"revision", revision},
+            {"name", jev_bundle_name(gguf_name)}, {"variant", gguf_name},
+            {"size", bundle_size}, {"sha256", ""},
+            {"runtime", "jev_style"}, {"modality", "decision"},
+            {"capabilities", capabilities_for("jev_style", "decision")},
+            {"format", "bundle"}, {"quantization", infer_quantization(gguf_name)},
+            {"compatible", readout_config_trusted && jev_problem.empty() && gguf.value("compatible", false)},
+            {"incompatibleReason", jev_problem},
+            {"artifactCount", 2},
+            {"estimatedRamMb", static_cast<std::uint64_t>((bundle_size + 1024 * 1024 - 1) / (1024 * 1024))},
+            {"estimatedVramMb", static_cast<std::uint64_t>((gguf_size + 1024 * 1024 - 1) / (1024 * 1024))}
+        });
+    }
     return Ok(nlohmann::json{{"id", repo}, {"revision", revision},
                               {"pipeline", pipeline}, {"files", std::move(files)}});
 }
@@ -353,15 +400,73 @@ Result<StoreFile> ModelStore::resolve_file(const std::string& repo,
     return Err<StoreFile>(ErrorCode::NotFound, "compatible artifact not found");
 }
 
+namespace {
+
+/// Resolves a Jev-Style bundle: the selected GGUF as artifact "model" plus the
+/// repository's readout_config.json as artifact "readout_config", in one folder.
+Result<std::vector<StoreFile>> resolve_jev_bundle(
+    const nlohmann::json& details, const std::string& repo,
+    const std::string& modality, const std::string& bundle_name) {
+    const auto gguf_name = jev_bundle_gguf(bundle_name);
+    const auto& files = details.at("files");
+    const auto bundle = std::find_if(files.begin(), files.end(), [&bundle_name](const auto& file) {
+        return file.value("name", "") == bundle_name;
+    });
+    const std::string problem = bundle != files.end() ? bundle->value("incompatibleReason", "") : "";
+    if (!problem.empty()) return Err<std::vector<StoreFile>>(ErrorCode::InvalidArgument, problem);
+    const bool exposed = bundle != files.end() && bundle->value("compatible", false);
+    if (!gguf_name || modality != "decision" || !exposed) {
+        return Err<std::vector<StoreFile>>(
+            ErrorCode::InvalidArgument,
+            "repository does not expose the selected complete verified decision bundle");
+    }
+    std::vector<StoreFile> artifacts;
+    for (const auto& file : files) {
+        const std::string name = file.value("name", "");
+        const bool is_model = name == *gguf_name;
+        if (file.value("runtime", "") != "jev_style" ||
+            (!is_model && lower_filename(name) != "readout_config.json")) {
+            continue;
+        }
+        StoreFile artifact;
+        artifact.repo = repo;
+        artifact.revision = file.value("revision", details.value("revision", "main"));
+        artifact.name = name;
+        artifact.sha256 = file.value("sha256", "");
+        artifact.size = file.value("size", std::uint64_t{0});
+        artifact.runtime = "jev_style";
+        artifact.modality = modality;
+        artifact.capabilities = capabilities_for("jev_style", modality);
+        artifact.artifact_key = is_model ? "model" : "readout_config";
+        if (artifact.size == 0 ||
+            (artifact.sha256.size() != 64 && !trusted_unhashed_sidecar(artifact))) {
+            return Err<std::vector<StoreFile>>(
+                ErrorCode::InvalidArgument,
+                "decision bundle artifact has no verifiable size and checksum: " + name);
+        }
+        artifacts.push_back(std::move(artifact));
+    }
+    if (artifacts.size() != 2) {
+        return Err<std::vector<StoreFile>>(
+            ErrorCode::InvalidArgument,
+            "decision bundle needs one GGUF and readout_config.json");
+    }
+    return Ok(std::move(artifacts));
+}
+
+}
+
 Result<std::vector<StoreFile>> ModelStore::resolve_bundle(
     const std::string& repo, const std::string& runtime,
     const std::string& modality, const std::string& bundle_name) {
-    if (runtime != "sherpa_onnx" && runtime != "ace_step_cpp" && runtime != "ltx_video_cpp") {
+    if (runtime != "sherpa_onnx" && runtime != "ace_step_cpp" && runtime != "ltx_video_cpp" &&
+        runtime != "jev_style") {
         return Err<std::vector<StoreFile>>(ErrorCode::InvalidArgument,
                                            "runtime does not use bundle installation");
     }
     auto details = inspect(repo);
     if (!details) return Err<std::vector<StoreFile>>(details.error().code, details.error().message);
+    if (runtime == "jev_style") return resolve_jev_bundle(*details, repo, modality, bundle_name);
     if (runtime == "ltx_video_cpp" && bundle_name != "__inferdeck_ltx_bundle__") return Err<std::vector<StoreFile>>(ErrorCode::InvalidArgument, "invalid LTX bundle selection");
     const auto selected_ace_dit = runtime == "ace_step_cpp"
         ? ace_step_bundle_dit(bundle_name)
