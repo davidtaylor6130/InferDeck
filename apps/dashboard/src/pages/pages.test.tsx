@@ -379,6 +379,7 @@ describe('pages', () => {
     const music = renderWith(<UsagePage section="music" />);
 
     expect(settings).toContain('aria-label="Runtime model cards"');
+    expect(renderWith(<OperatePage section="dictation" />)).toMatch(/Loaded[\s\S]*Ready to load[\s\S]*Stable API aliases/);
     expect(settings).toContain('aria-label="Unload qwen3.6-35b-a3b"');
     expect(settings).toContain('aria-label="Model settings for qwen3.6-35b-a3b"');
     expect(llm).toContain('aria-label="Sort mobile LLM usage"');

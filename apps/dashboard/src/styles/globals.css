@@ -241,6 +241,12 @@ html[data-nav="back"]::view-transition-new(page) {
   animation: vt-pop-in 300ms var(--ease-out) both;
 }
 
+/* List-to-detail morphs (inline view-transition-name) only apply when drilling in or out;
+   on any other navigation the names travel with the page instead of morphing on their own. */
+html:not([data-nav="forward"]):not([data-nav="back"]) [style*="view-transition-name"] {
+  view-transition-name: none !important;
+}
+
 /* Sibling AI-type sections slide in the direction the switch indicator travels, on its spring. */
 html[data-nav="section-next"]::view-transition-old(page) {
   animation: vt-slide-out-left 240ms var(--ease-out) both;

@@ -139,10 +139,14 @@ export const OperatePage: React.FC<{ section: DashboardSection }> = ({ section }
         />
       ) : (
         <div className="space-y-6" aria-label="Runtime model cards">
-          {[{ title: 'Loaded', rows: loaded }, { title: 'Ready to load', rows: available }].filter(group => group.rows.length).map(group => (
+          {[
+            { title: 'Loaded', rows: loaded, empty: 'Nothing loaded' },
+            { title: 'Ready to load', rows: available, empty: 'Every model is loaded' },
+          ].map(group => (
             <section key={group.title}>
               <GroupHeader title={group.title} aside={`${group.rows.length}`} />
               <div className="divide-y divide-border-slate rounded-lg border border-border-slate bg-panel-slate shadow-card">
+                {group.rows.length === 0 && <p className="px-3 py-3 text-sm text-text-muted">{group.empty}</p>}
                 {group.rows.map((model, index) => (
                   <ModelRow
                     key={model.id}
