@@ -127,3 +127,18 @@ test('retrieves video as a bounded embedded MCP resource and cancels by operator
   assert.match(cancelled.content[0].text, /"job_id": 3/);
   assert.equal(calls[1], '/api/inferdeck/v1/media/jobs/3/cancel');
 });
+
+test('decide posts typed questions to /v1/decisions and returns the answers', async () => {
+  const server = fakeServer();
+  const calls = [];
+  const answers = [{ type: 'predicate', name: null, probability: 0.97 }];
+  registerMediaTools(server, { mediaOperatorOptIn: true, request: async (...args) => {
+    calls.push(args);
+    return { body: { model: 'jev-style-0.8b', answers, usage: { input_tokens: 40, total_tokens: 40 } } };
+  } });
+  const input = { model: 'jev-style-0.8b', input: 'Refund me.', questions: [{ type: 'predicate', instructions: 'Asks for a refund.' }] };
+  const result = await server.tools.get('decide')(input);
+  assert.deepEqual(calls[0], ['/v1/decisions', { method: 'POST', body: input, signal: undefined }]);
+  assert.deepEqual(result.structuredContent.answers, answers);
+  await assert.rejects(server.tools.get('decide')({ ...input, questions: [{ type: 'choice', instructions: 'x', choices: [{ value: 'a' }] }] }));
+});

@@ -34,6 +34,19 @@ const speechInput = z.object({
   speed: z.number().finite().min(0.25).max(4).optional(),
 }).strict();
 
+const decisionOption = z.string().min(1).max(4096);
+const decisionInput = z.object({
+  model: z.string().min(1).max(256),
+  input: z.string().min(1).max(200000),
+  questions: z.array(z.discriminatedUnion('type', [
+    z.object({ type: z.literal('predicate'), name: z.string().max(256).optional(), instructions: z.string().min(1).max(32000) }).strict(),
+    z.object({ type: z.literal('choice'), name: z.string().max(256).optional(), instructions: z.string().min(1).max(32000),
+      choices: z.array(z.object({ value: decisionOption, description: z.string().max(4096).optional() }).strict()).min(2).max(255) }).strict(),
+    z.object({ type: z.literal('score'), name: z.string().max(256).optional(), instructions: z.string().min(1).max(32000),
+      levels: z.array(z.object({ label: decisionOption, description: z.string().max(4096).optional() }).strict()).min(2).max(10) }).strict(),
+  ])).min(1).max(400),
+}).strict();
+
 const jobsInput = z.object({
 }).strict();
 
@@ -176,6 +189,19 @@ export function registerMediaTools(server, client) {
     return toolText({ content_type: media.contentType, bytes: media.bytes,
       note: 'TTS is synchronous and bounded by the orchestrator request timeout.' },
     [{ type: 'audio', data: media.data, mimeType: media.contentType }]);
+  });
+
+  server.registerTool('decide', {
+    description: 'Answer typed questions about a text with calibrated probabilities through InferDeck /v1/decisions (predicate, choice, or score).',
+    inputSchema: decisionInput,
+  }, async (raw, ctx) => {
+    const input = decisionInput.parse(raw);
+    const response = await client.request('/v1/decisions', { method: 'POST', body: input, signal: ctx?.signal });
+    const payload = responseBody(response);
+    if (!Array.isArray(payload?.answers) || payload.answers.length !== input.questions.length) {
+      throw new Error('InferDeck returned an invalid decision response');
+    }
+    return toolText(payload);
   });
 
   {
