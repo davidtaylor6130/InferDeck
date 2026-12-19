@@ -224,17 +224,28 @@
             if (info->vram_required_mb > 0) entry["vram_required_mb"] = info->vram_required_mb;
             if (body.contains("settings")) {
                 const auto& settings = body["settings"];
-                if (!settings.is_object() || settings.contains("name")) {
+                // Identity and file keys come from the store install; settings only tune it.
+                static const std::array<std::string_view, 8> kLockedKeys = {
+                    "name", "runtime", "modality", "family", "capabilities", "gguf_path", "mmproj_path", "artifacts"};
+                const bool locked = settings.is_object() && std::any_of(kLockedKeys.begin(), kLockedKeys.end(),
+                    [&](std::string_view key) { return settings.contains(std::string(key)); });
+                if (!settings.is_object() || locked) {
                     write_error(resp, 400, "invalid_model_configure",
-                                "settings must be an object and cannot rename the model");
+                                "settings must be an object and cannot change the model's name, runtime or files");
                     return;
                 }
                 // Merged into the entry so the first save of a store model costs one reload.
                 std::function<YAML::Node(const nlohmann::json&)> to_yaml = [&](const nlohmann::json& value)
                 {
                     YAML::Node node;
-                    if (value.is_object()) for (const auto& [key, child] : value.items()) node[key] = to_yaml(child);
-                    else if (value.is_array()) for (const auto& child : value) node.push_back(to_yaml(child));
+                    if (value.is_object()) {
+                        node = YAML::Node(YAML::NodeType::Map);
+                        for (const auto& [key, child] : value.items()) node[key] = to_yaml(child);
+                    }
+                    else if (value.is_array()) {
+                        node = YAML::Node(YAML::NodeType::Sequence);
+                        for (const auto& child : value) node.push_back(to_yaml(child));
+                    }
                     else if (value.is_boolean()) node = value.get<bool>();
                     else if (value.is_number_integer()) node = value.get<std::int64_t>();
                     else if (value.is_number()) node = value.get<double>();
