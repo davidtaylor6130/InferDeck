@@ -183,9 +183,25 @@ summary [aria-hidden="true"], summary svg {
 }
 
 /* Page navigation behaves like a stack: deeper pages slide in from the right,
-   going back slides them away, and switching areas crossfades. The chrome stays put. */
-.page-surface {
+   going back slides them away, and switching areas crossfades. The chrome stays put.
+   The scroll viewport is captured, not the page itself: a page taller than the screen
+   would be snapshotted clipped and drawn squashed for the length of the animation. */
+.page-viewport {
   view-transition-name: page;
+}
+
+/* Between sibling sections the AI type switch stays put so its indicator can glide. */
+html[data-nav^="section"] .section-switch {
+  view-transition-name: section-switch;
+}
+
+::view-transition-group(section-switch),
+::view-transition-new(section-switch) {
+  animation: none;
+}
+
+::view-transition-old(section-switch) {
+  display: none;
 }
 
 .chrome-sidebar { view-transition-name: chrome-sidebar; }

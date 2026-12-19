@@ -78,16 +78,17 @@ const Shell: React.FC = () => {
       const step = sectionStep(previous, next);
       document.documentElement.dataset.nav = step > 0 ? 'section-next' : step < 0 ? 'section-prev'
         : depthChange > 0 ? 'forward' : depthChange < 0 ? 'back' : sameArea ? 'lateral' : 'switch';
-      if (doc.startViewTransition) doc.startViewTransition(() => flushSync(() => setRoute(next)));
-      else setRoute(next);
+      // Reset scroll inside the update so the new snapshot starts at the top of the page.
+      const update = () => {
+        flushSync(() => setRoute(next));
+        document.getElementById('main-scroll')?.scrollTo({ top: 0 });
+      };
+      if (doc.startViewTransition) doc.startViewTransition(update);
+      else update();
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
-
-  useEffect(() => {
-    document.getElementById('main-scroll')?.scrollTo({ top: 0 });
-  }, [routeKey]);
 
   const active = navIdForRoute(route);
   const sidebar = useSlidingIndicator<HTMLElement>(active);
@@ -115,10 +116,10 @@ const Shell: React.FC = () => {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar route={route} />
         <ConnectionBanner />
-        <main id="main-scroll" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
+        <main id="main-scroll" className="page-viewport min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
           <HealthNotices />
           <RouteSectionSwitch route={route} />
-          <div key={routeKey} className={`page-surface mx-auto max-w-[1200px] px-4 pb-28 sm:px-6 md:pb-16 lg:px-8 ${hasSectionSwitch(route) ? '' : 'pt-6'} ${supportsViewTransitions ? '' : 'animate-page-in'}`}>
+          <div key={routeKey} className={`mx-auto max-w-[1200px] px-4 pb-28 sm:px-6 md:pb-16 lg:px-8 ${hasSectionSwitch(route) ? '' : 'pt-6'} ${supportsViewTransitions ? '' : 'animate-page-in'}`}>
             <RouteView route={route} />
           </div>
         </main>
@@ -139,7 +140,7 @@ const RouteSectionSwitch: React.FC<{ route: Route }> = ({ route }) => {
   const { models } = useGateway();
   if (!hasSectionSwitch(route)) return null;
   return (
-    <div className="mx-auto max-w-[1200px] px-4 pt-6 sm:px-6 lg:px-8">
+    <div className="section-switch mx-auto max-w-[1200px] px-4 pt-6 sm:px-6 lg:px-8">
       {route.page === 'generate'
         ? <SectionSwitch area="generate" value={route.kind} models={models} />
         : 'section' in route && <SectionSwitch area={route.page} value={route.section} models={models} />}
