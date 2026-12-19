@@ -450,7 +450,7 @@ export const ModelSettingsPanel: React.FC<{
   const save = async () => {
     if (!config) return;
     const profileYaml = config.activeYaml || config.yaml;
-    const configuring = index < 0 && Object.keys(staged).length > 0;
+    const configuring = Object.keys(staged).length > 0;
     if (configuring && yaml !== profileYaml) {
       setMessage('Save the model settings and the profile edits separately.');
       return;
@@ -460,11 +460,19 @@ export const ModelSettingsPanel: React.FC<{
     try {
       if (configuring) {
         const configured = await configureStoreModel(model.id, config.activeRevision || config.revision, staged);
-        const applied = await waitForActiveConfig(configured.activeRevision);
-        setConfig(applied);
-        setYaml(applied.activeYaml || applied.yaml);
+        // The entry exists server-side from here on; never resend it, even if the reload wait fails.
         setStagedState({});
         setDirty(false);
+        const applied = await waitForActiveConfig(configured.activeRevision).catch(async (error: unknown) => {
+          const current = await getConfig().catch(() => null);
+          if (current) {
+            setConfig(current);
+            setYaml(current.activeYaml || current.yaml);
+          }
+          throw error;
+        });
+        setConfig(applied);
+        setYaml(applied.activeYaml || applied.yaml);
         toast('Settings saved', { detail: `${model.id} is now in the active profile.` });
         return;
       }
