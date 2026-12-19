@@ -352,7 +352,7 @@ pwsh -File tests/parity/run.ps1 `
 | `POST /v1/audio/speech` | Request-scoped WAV or PCM output via native Supertonic 3 |
 | `POST /v1/images/generations` | OpenAI-compatible base64 PNG generation through native stable-diffusion.cpp; requires a registered image model |
 | `POST /api/inferdeck/v1/audio/generations` | InferDeck text-to-music API through native acestep.cpp; returns one 48 kHz stereo PCM16 WAVE file |
-| `POST /api/inferdeck/v1/media/images/generations` · `POST /api/inferdeck/v1/media/audio/generations` | Dashboard-session generation routes used by the Image and Music workspaces |
+| `POST /api/inferdeck/v1/media/images/generations` · `POST /api/inferdeck/v1/media/audio/generations` · `POST /api/inferdeck/v1/media/decisions` | Dashboard-session routes used by the Image, Music and Decision workspaces |
 | `GET /api/inferdeck/v1/media/jobs` · `GET /api/inferdeck/v1/media/jobs/:id/outputs/:index` | Bounded generation attempt history and authenticated PNG/WAV output retrieval |
 | `GET /v1/models` · `GET /api/inferdeck/v1/health` · `GET /api/inferdeck/v1/metrics` · `GET /api/inferdeck/v1/stats/history` | model discovery, health, live metrics, and usage history |
 | `POST /api/inferdeck/v1/swap/to/:name` | async swap, `202` + SSE progress; `POST /api/inferdeck/v1/swap/cancel`; `GET /api/inferdeck/v1/swap/status` |
