@@ -7,7 +7,7 @@ const DICTATION_MODALITIES = new Set(['audio_transcription', 'audio_speech']);
 const DICTATION_MODEL_NAME = /(?:^|[-_.])(sapi|whisper|parakeet|supertonic|speech|tts|stt|asr)(?:$|[-_.])/i;
 const IMAGE_MODEL_NAME = /(?:^|[-_.])(stable[-_.]?diffusion|sdxl|flux|z[-_.]?image|imagegen)(?:$|[-_.])/i;
 const VIDEO_MODEL_NAME = /(?:^|[-_.])(ltx(?:[-_.]?video|[-_.]?[-0-9.]+)|video[-_.]?generation)(?:$|[-_.])/i;
-const DECISION_MODEL_NAME = /(?:^|[-_.])(jev[-_.]?style|decision)(?:$|[-_.])/i;
+const DECISION_MODEL_NAME = /(?:^|[-_.])(jev[-_.]?style)(?:$|[-_.])/i;
 const MUSIC_MODEL_NAME = /(?:^|[-_.])(ace[-_.]?step|musicgen|audiocraft|audio[-_.]?generation)(?:$|[-_.])/i;
 
 export function isDictationModel(model: Pick<ModelInfo, 'modality'> | undefined): boolean {

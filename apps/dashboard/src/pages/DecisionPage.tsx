@@ -50,6 +50,7 @@ export function toDecisionQuestions(drafts: DraftQuestion[]): DecisionQuestion[]
       questions.push({ type: 'choice', instructions, choices: lines.map(value => ({ value })) });
     } else {
       if (lines.length < 2 || lines.length > 10) return `Question ${index + 1} needs 2 to 10 levels, lowest first.`;
+      if (new Set(lines).size !== lines.length) return `Question ${index + 1} has duplicate levels.`;
       questions.push({ type: 'score', instructions, levels: lines.map(label => ({ label })) });
     }
   }
@@ -87,7 +88,7 @@ const AnswerView: React.FC<{ question: DraftQuestion; answer: DecisionAnswer }> 
         <span className="tabular text-sm font-semibold text-text-primary">{headline}</span>
       </div>
       <div className="space-y-1.5">
-        {rows.map(row => <ProbabilityRow key={row.label} label={row.label} value={row.value} top={row.value === best} />)}
+        {rows.map((row, rowIndex) => <ProbabilityRow key={rowIndex} label={row.label} value={row.value} top={row.value === best} />)}
       </div>
     </article>
   );

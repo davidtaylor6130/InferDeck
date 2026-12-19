@@ -24,6 +24,7 @@ describe('toDecisionQuestions', () => {
     expect(toDecisionQuestions([draft('choice', 'Team?', 'a\na')])).toBe('Question 1 has duplicate choices.');
     expect(toDecisionQuestions([draft('score', 'Level?', Array.from({ length: 11 }, (_, i) => `l${i}`).join('\n'))]))
       .toBe('Question 1 needs 2 to 10 levels, lowest first.');
+    expect(toDecisionQuestions([draft('score', 'Level?', 'low\nlow')])).toBe('Question 1 has duplicate levels.');
   });
 
   it('routes #generate/decision to the decision page', () => {
