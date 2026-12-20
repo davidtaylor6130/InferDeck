@@ -6,6 +6,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
 #include "foundation/sha256.hpp"
 #include "radiance_wrapper/radiance_model.hpp"
 #include "radiance_wrapper/radiance_request.hpp"
@@ -225,6 +229,25 @@ TEST_CASE("a model that cannot load says why")
     const auto loaded = model.load();
     REQUIRE_FALSE(loaded);
     CHECK(loaded.error().message.find("no such container") != std::string::npos);
+}
+
+TEST_CASE("an engine is named relative to the engines folder beside the provider")
+{
+    std::wstring self(32768, L'\0');
+    self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
+    const std::filesystem::path engines = std::filesystem::path(self).parent_path() / "engines";
+    auto named = info();
+    named.artifacts["engine"] = std::filesystem::relative(RADIANCE_STUB_DIR, engines).string();
+    radiance_wrapper::RadianceModel model(named);
+    REQUIRE(model.load());
+    REQUIRE(model.unload());
+
+    auto unnamed = info();
+    unnamed.artifacts.erase("engine");
+    radiance_wrapper::RadianceModel missing(unnamed);
+    const auto refused = missing.load();
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().message.find("needs artifacts.engine") != std::string::npos);
 }
 
 TEST_CASE("an engine folder whose files do not match its engine.json is refused")

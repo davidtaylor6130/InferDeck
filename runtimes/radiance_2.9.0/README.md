@@ -37,16 +37,17 @@ has and writes `engine.json`:
 
 ```powershell
 scripts\New-RadianceEngine.ps1 -Out <stage>\radiance-2.9.0-25c624c2 -BuildRoot <checkout>\build-win\hip `
-    -Template C:\InferDeck\providers\radiance-2.5.0-9fb19d4c -Version 2.9.0 -BasedOn "Brilliance 0.4.5" -Commit 25c624c2
+    -Template C:\InferDeck\providers\radiance\engines\radiance-2.5.0-9fb19d4c -Version 2.9.0 -BasedOn "Brilliance 0.4.5" -Commit 25c624c2
 ```
 
 All four kernel libraries (`libr4d`, `libgeneric`, `libavx`, `libref`) are required.
 
 ## Engine folders and rollback
 
-Each engine build is its own folder under `providers\`, named `radiance-<version>-<commit>`,
-and is never changed after it is made. A model picks one with `artifacts.engine`. To roll
-back, point that line at the previous folder and restart the gateway. Keep the previous folder
+Each engine build is its own folder under `providers\radiance\engines\`, named
+`radiance-<version>-<commit>`, and is never changed after it is made. A model picks one by
+folder name with `artifacts.engine`. To roll back, point that line at the previous folder and
+restart the gateway. Keep the previous folder
 and the `.rad` file it used. The gateway loads one Radiance engine per process.
 
 `engine.json` lists the SHA-256 of every file in the folder and the embed ABI it was built

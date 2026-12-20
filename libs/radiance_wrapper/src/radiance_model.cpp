@@ -52,6 +52,23 @@ std::filesystem::path provider_directory()
     return module_directory(self);
 }
 
+/// <summary>
+/// Resolves artifacts.engine. A folder name such as radiance-2.9.0-25c624c2 is looked up in the
+/// engines folder beside radiance.provider.dll (providers/radiance/engines); an absolute path is used as is.
+/// </summary>
+foundation::Result<std::filesystem::path> engine_root(const model::ModelInfo& info)
+{
+    const std::filesystem::path engines = provider_directory() / "engines";
+    const auto folder = info.artifacts.find("engine");
+    if (folder == info.artifacts.end() || folder->second.empty())
+    {
+        return Err<std::filesystem::path>(ErrorCode::InvalidArgument,
+            "radiance needs artifacts.engine: the name of an engine folder in " + engines.string());
+    }
+    const std::filesystem::path chosen(folder->second);
+    return std::filesystem::weakly_canonical(chosen.is_absolute() ? chosen : engines / chosen);
+}
+
 foundation::Result<std::string> verify_engine(const std::filesystem::path& root)
 {
     const std::filesystem::path path = root / "engine.json";
@@ -117,7 +134,7 @@ foundation::Result<const Engine*> load_engine(const std::filesystem::path& root)
     {
         return Err<const Engine*>(ErrorCode::Unavailable,
             "another runtime already loaded the HIP runtime from " + module_directory(hip).string() +
-                "; radiance and vllm_radiance cannot run in one gateway process");
+                "; radiance needs its own engine's copy, so restart the gateway");
     }
     const std::filesystem::path dll = bin / "radiance_embed.dll";
     const HMODULE module = LoadLibraryExW(dll.c_str(), nullptr,
@@ -189,9 +206,9 @@ foundation::Result<void> RadianceModel::open_engine()
     auto options = engine_options(sized);
     if (!options) return std::unexpected(options.error());
 
-    const auto folder = state_->info.artifacts.find("engine");
-    const std::filesystem::path root = std::filesystem::weakly_canonical(
-        folder == state_->info.artifacts.end() ? provider_directory() / "radiance" : std::filesystem::path(folder->second));
+    auto located = engine_root(state_->info);
+    if (!located) return std::unexpected(located.error());
+    const std::filesystem::path root = *located;
     auto engine = load_engine(root);
     if (!engine) return std::unexpected(engine.error());
 
