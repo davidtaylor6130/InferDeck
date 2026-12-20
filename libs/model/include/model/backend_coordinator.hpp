@@ -227,17 +227,8 @@ private:
         int sequence_reservation{0};
         std::string reservation_key;
         int priority{0};
-        bool continuation{false};
         bool background{false};
     };
-
-    struct ContinuationHold {
-        std::string key;
-        int priority{0};
-        time_point deadline{};
-        std::uint64_t generation{0};
-    };
-    bool continuation_hold_valid_locked(const std::string& name, time_point now) const;
 
     bool priority_media_active_locked() const;
     bool model_is_primary_locked(const std::string& name) const;
@@ -290,7 +281,6 @@ private:
     std::unordered_map<std::string, int> background_requests_by_model_;
     std::unordered_map<std::string, int> validation_pins_;
     std::unordered_map<int, ActiveLease> active_leases_;
-    std::unordered_map<std::string, ContinuationHold> continuation_holds_;
     std::unordered_map<std::string, int> active_context_reservation_by_model_;
     std::unordered_map<std::string, int> active_sequence_reservation_by_model_;
     std::int64_t next_lease_id_{1};

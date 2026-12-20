@@ -57,7 +57,7 @@ run_profile_benchmark_trial(', 'void write_dashboard_file(')
         Path = 'apps/inferdeck-gateway/CMakeLists.txt'
         MaximumLines = 200
         Required = @('provider')
-        Forbidden = @('llama_cpp_wrapper', 'native_runtimes', 'decision_runtime', 'vllm_radiance_wrapper)')
+        Forbidden = @('llama_cpp_wrapper', 'native_runtimes', 'decision_runtime', 'radiance_wrapper)')
     },
     @{
         Path = 'libs/gateway/src/model_store_quantization.ipp'

@@ -329,12 +329,6 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
                     return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
                                                  "invalid slot bounds for model: " + name);
                 }
-                if (entry["continuation_grace_ms"] &&
-                    (entry["continuation_grace_ms"].as<int>() < 0 ||
-                     entry["continuation_grace_ms"].as<int>() > 2000)) {
-                    return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
-                        "continuation_grace_ms must be between 0 and 2000: " + name);
-                }
                 if (entry["request_queue_timeout_seconds"] &&
                     (entry["request_queue_timeout_seconds"].as<int>() < 1 ||
                      entry["request_queue_timeout_seconds"].as<int>() > 1800)) {
@@ -499,22 +493,6 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
                      entry["artifacts"].size() == 0)) {
                     return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
                                                  "native model requires artifacts: " + name);
-                }
-                std::map<std::string, std::string> runtime_artifacts;
-                if (entry["artifacts"] && entry["artifacts"].IsMap())
-                {
-                    for (const YAML::detail::iterator_value& artifact : entry["artifacts"])
-                    {
-                        runtime_artifacts.emplace(artifact.first.as<std::string>(),
-                                                  artifact.second.as<std::string>());
-                    }
-                }
-                const std::optional<std::string> profile_error =
-                    model::validate_runtime_artifacts(runtime, runtime_artifacts);
-                if (profile_error)
-                {
-                    return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
-                                                 *profile_error + ": " + name);
                 }
                 if (entry["has_vision"] && entry["has_vision"].as<bool>() &&
                     (!runtime_contract->vision ||
