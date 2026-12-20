@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getJobs, getPricing } from '../api';
 import { USAGE_RANGE_PHRASE, UsageHeader, UsageLineChart } from '../components/UsageCharts';
-import { Badge, DetailItem, EmptyState, Panel, SectionTitle } from '../components/ui';
+import { Badge, EmptyState, Panel, SectionTitle } from '../components/ui';
+import { UsageTable, lastUsedColumn, successColumn, type UsageColumn } from '../components/UsageTable';
 import {
   ALL_MODELS,
   DEFAULT_COST_CONFIG,
@@ -24,8 +25,18 @@ import {
   usageForSection,
 } from '../dashboardSections';
 import { useGateway } from '../gateway';
-import type { JobRecord } from '../types';
-import { compactModel, formatCurrency, formatDate, formatDuration, timeAgo } from '../utils';
+import type { JobRecord, UsageRow } from '../types';
+import { compactModel, formatCurrency, formatDate, formatDuration } from '../utils';
+
+type DictationUsageRow = UsageRow & { equivalent: string; avoided: number; billable: string; billableAmount: number };
+const DICTATION_COLUMNS: UsageColumn<DictationUsageRow>[] = [
+  { key: 'requests', label: 'Requests', value: row => row.requests, render: row => row.requests.toLocaleString() },
+  successColumn<DictationUsageRow>(row => row.successfulRequests),
+  { key: 'billable', label: 'Billable work', value: row => row.billableAmount, render: row => row.billable },
+  { key: 'equivalent', label: 'Equivalent', value: row => row.equivalent },
+  lastUsedColumn<DictationUsageRow>(row => row.lastTimestampUnixMs),
+  { key: 'cost', label: 'Est. API cost', strong: true, value: row => row.avoided, render: row => formatCurrency(row.avoided) },
+];
 
 export const DictationUsagePage: React.FC = () => {
   const { status, models } = useGateway();
@@ -110,11 +121,13 @@ export const DictationUsagePage: React.FC = () => {
     : DEFAULT_COST_CONFIG;
   const usageDetails = useMemo(() => usage.map(row => {
     const cost = getCostConfigForModel(row.model, saved, defaults.defaults, defaults.fallback);
+    const characters = cost.billingUnit === 'million_characters';
     return {
-      row,
-      cost,
+      ...row,
+      equivalent: cost.equivalentModel,
       avoided: estimateUsageCost(row, cost),
-      billable: cost.billingUnit === 'million_characters'
+      billableAmount: Number((characters ? row.inputCharacters : row.inputAudioSeconds) ?? 0),
+      billable: characters
         ? formatCharacters(Number(row.inputCharacters ?? 0))
         : formatAudio(Number(row.inputAudioSeconds ?? 0)),
     };
@@ -173,58 +186,14 @@ export const DictationUsagePage: React.FC = () => {
         </details>
       </Panel>
 
-      <Panel>
-        <SectionTitle title="Per-model usage" aside="lifetime" />
-        {usageDetails.length === 0 ? (
-          <div className="mt-3"><EmptyState title="No persisted dictation usage" /></div>
-        ) : (
-          <>
-          <div className="mt-3 divide-y divide-border-slate md:hidden" aria-label="Per-model dictation usage cards">
-            {usageDetails.map(({ row, cost, avoided, billable }) => (
-              <article key={row.model} className="py-4 first:pt-0 last:pb-0">
-                <h3 className="break-words text-sm font-semibold text-text-primary">{compactModel(row.model)}</h3>
-                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
-                  <DetailItem label="Requests">{row.requests.toLocaleString()}</DetailItem>
-                  <DetailItem label="Success">{row.requests ? `${(row.successfulRequests / row.requests * 100).toFixed(1)}%` : '—'}</DetailItem>
-                  <DetailItem label="Billable work">{billable}</DetailItem>
-                  <DetailItem label="Estimated API cost"><span className="text-success-green">{formatCurrency(avoided)}</span></DetailItem>
-                  <DetailItem label="Equivalent">{cost.equivalentModel}</DetailItem>
-                  <DetailItem label="Last used">{row.lastTimestampUnixMs ? timeAgo(row.lastTimestampUnixMs) : 'Never'}</DetailItem>
-                </dl>
-              </article>
-            ))}
-          </div>
-          <div className="mt-3 hidden overflow-x-auto md:block" role="region" aria-label="Per-model dictation usage" tabIndex={0}>
-            <table className="w-full min-w-[860px] text-left text-sm">
-              <thead>
-                <tr className="border-b border-border-slate text-xs text-text-muted">
-                  <th className="py-2 pr-4 font-medium">Model</th>
-                  <th className="py-2 pr-4 font-medium">Requests</th>
-                  <th className="py-2 pr-4 font-medium">Success</th>
-                  <th className="py-2 pr-4 font-medium">Billable work</th>
-                  <th className="py-2 pr-4 font-medium">Equivalent</th>
-                  <th className="py-2 pr-4 font-medium">Est. API cost</th>
-                  <th className="py-2 font-medium">Last used</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-slate">
-                {usageDetails.map(({ row, cost, avoided, billable }) => (
-                    <tr key={row.model}>
-                      <td className="py-2.5 pr-4 font-mono text-text-primary">{compactModel(row.model)}</td>
-                      <td className="py-2.5 pr-4 text-text-secondary">{row.requests.toLocaleString()}</td>
-                      <td className="py-2.5 pr-4 text-text-secondary">{row.requests ? `${(row.successfulRequests / row.requests * 100).toFixed(1)}%` : '—'}</td>
-                      <td className="py-2.5 pr-4 text-text-secondary">{billable}</td>
-                      <td className="py-2.5 pr-4 text-text-secondary">{cost.equivalentModel}</td>
-                      <td className="py-2.5 pr-4 text-success-green">{formatCurrency(avoided)}</td>
-                      <td className="py-2.5 text-text-secondary">{row.lastTimestampUnixMs ? timeAgo(row.lastTimestampUnixMs) : 'Never'}</td>
-                    </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          </>
-        )}
-      </Panel>
+      <UsageTable
+        label="dictation"
+        aside="lifetime"
+        rows={usageDetails}
+        columns={DICTATION_COLUMNS}
+        share={row => row.requests}
+        emptyTitle="No persisted dictation usage"
+      />
 
       <Panel>
         <SectionTitle title="Recent dictation requests" aside={`latest ${speechJobs.length}`} />

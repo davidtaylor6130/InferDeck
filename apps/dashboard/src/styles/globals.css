@@ -183,9 +183,25 @@ summary [aria-hidden="true"], summary svg {
 }
 
 /* Page navigation behaves like a stack: deeper pages slide in from the right,
-   going back slides them away, and switching areas crossfades. The chrome stays put. */
-.page-surface {
+   going back slides them away, and switching areas crossfades. The chrome stays put.
+   The scroll viewport is captured, not the page itself: a page taller than the screen
+   would be snapshotted clipped and drawn squashed for the length of the animation. */
+.page-viewport {
   view-transition-name: page;
+}
+
+/* Between sibling sections the AI type switch stays put so its indicator can glide. */
+html[data-nav^="section"] .section-switch {
+  view-transition-name: section-switch;
+}
+
+::view-transition-group(section-switch),
+::view-transition-new(section-switch) {
+  animation: none;
+}
+
+::view-transition-old(section-switch) {
+  display: none;
 }
 
 .chrome-sidebar { view-transition-name: chrome-sidebar; }
@@ -240,6 +256,34 @@ html[data-nav="back"]::view-transition-old(page) {
 html[data-nav="back"]::view-transition-new(page) {
   animation: vt-pop-in 300ms var(--ease-out) both;
 }
+
+/* List-to-detail morphs (inline view-transition-name) only apply when drilling in or out;
+   on any other navigation the names travel with the page instead of morphing on their own. */
+html:not([data-nav="forward"]):not([data-nav="back"]) [style*="view-transition-name"] {
+  view-transition-name: none !important;
+}
+
+/* Sibling AI-type sections slide in the direction the switch indicator travels, on its spring. */
+html[data-nav="section-next"]::view-transition-old(page) {
+  animation: vt-slide-out-left 240ms var(--ease-out) both;
+}
+
+html[data-nav="section-next"]::view-transition-new(page) {
+  animation: vt-slide-in-right 320ms cubic-bezier(0.3, 1.15, 0.4, 1) both;
+}
+
+html[data-nav="section-prev"]::view-transition-old(page) {
+  animation: vt-slide-out-right 240ms var(--ease-out) both;
+}
+
+html[data-nav="section-prev"]::view-transition-new(page) {
+  animation: vt-slide-in-left 320ms cubic-bezier(0.3, 1.15, 0.4, 1) both;
+}
+
+@keyframes vt-slide-out-left { to { opacity: 0; transform: translateX(calc(var(--motion-distance) * -24%)); } }
+@keyframes vt-slide-in-right { from { opacity: 0; transform: translateX(calc(var(--motion-distance) * 24%)); } }
+@keyframes vt-slide-out-right { to { opacity: 0; transform: translateX(calc(var(--motion-distance) * 24%)); } }
+@keyframes vt-slide-in-left { from { opacity: 0; transform: translateX(calc(var(--motion-distance) * -24%)); } }
 
 @keyframes vt-fade-out { to { opacity: 0; } }
 @keyframes vt-rise-in { from { opacity: 0; transform: translateY(calc(var(--motion-distance) * 10px)); } }

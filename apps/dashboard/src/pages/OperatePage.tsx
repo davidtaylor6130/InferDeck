@@ -3,7 +3,7 @@ import { useFeedback } from '../components/Feedback';
 import { ChevronRightIcon } from '@heroicons/react/20/solid';
 import { parseDocument } from 'yaml';
 import {
-  cancelProfileBenchmark, getConfig, getOptimizationSchedule, getProfileBenchmark, saveActiveConfig,
+  cancelProfileBenchmark, configureStoreModel, getConfig, getOptimizationSchedule, getProfileBenchmark, saveActiveConfig,
   startProfileBenchmark, waitForActiveConfig,
   type ConfigDocument, type ProfileBenchmarkSnapshot, type ProfileOptimizationCandidate,
   type ScheduledOptimizationRecord,
@@ -30,6 +30,18 @@ import { ModelAliasPanel } from './ModelAliasPanel';
 const fieldClass = 'tabular h-8 w-full px-2.5 text-right text-sm sm:w-56';
 type ConfigValue = string | number | boolean | null;
 type DialogTab = ModelTab;
+type Staged = Record<string, unknown>;
+
+/** Returns a copy of `target` with `value` written at `path`, creating objects on the way. */
+export function setStaged(target: Staged, path: Array<string | number>, value: ConfigValue): Staged {
+  const [head, ...rest] = path;
+  const key = String(head);
+  const child = target[key];
+  return {
+    ...target,
+    [key]: rest.length ? setStaged(child && typeof child === 'object' ? child as Staged : {}, rest, value) : value,
+  };
+}
 
 const SETTINGS_DESCRIPTION: Record<DashboardSection, string> = {
   llm: 'Load, unload, and tune the models the gateway actually runs. Saving applies the active profile automatically.',
@@ -127,10 +139,14 @@ export const OperatePage: React.FC<{ section: DashboardSection }> = ({ section }
         />
       ) : (
         <div className="space-y-6" aria-label="Runtime model cards">
-          {[{ title: 'Loaded', rows: loaded }, { title: 'Ready to load', rows: available }].filter(group => group.rows.length).map(group => (
+          {[
+            { title: 'Loaded', rows: loaded, empty: 'Nothing loaded' },
+            { title: 'Ready to load', rows: available, empty: 'Every model is loaded' },
+          ].map(group => (
             <section key={group.title}>
               <GroupHeader title={group.title} aside={`${group.rows.length}`} />
               <div className="divide-y divide-border-slate rounded-lg border border-border-slate bg-panel-slate shadow-card">
+                {group.rows.length === 0 && <p className="px-3 py-3 text-sm text-text-muted">{group.empty}</p>}
                 {group.rows.map((model, index) => (
                   <ModelRow
                     key={model.id}
@@ -214,10 +230,19 @@ export const ModelSettingsPanel: React.FC<{
         { id: 'pricing', label: 'Pricing' },
         { id: 'yaml', label: 'Advanced' },
       ]
-    : [
-        { id: 'resources', label: 'Capacity' },
-        { id: 'yaml', label: 'Advanced' },
-      ];
+    : section === 'decision'
+      ? [
+          { id: 'resources', label: 'Capacity' },
+          { id: 'pricing', label: 'Pricing' },
+          { id: 'yaml', label: 'Advanced' },
+        ]
+      : [
+          { id: 'resources', label: 'Capacity' },
+          { id: 'yaml', label: 'Advanced' },
+        ];
+
+  // Edits to a Model Store install that has no profile entry yet; the first save sends them to model-store/configure.
+  const [staged, setStagedState] = useState<Staged>({});
 
   useEffect(() => {
     let active = true;
@@ -268,7 +293,10 @@ export const ModelSettingsPanel: React.FC<{
   const index = modelIndex(yaml);
 
   const read = (path: Array<string | number>): ConfigValue | undefined => {
-    if (index < 0) return undefined;
+    if (index < 0) {
+      const value = path.reduce<unknown>((node, key) => node && typeof node === 'object' ? (node as Staged)[String(key)] : undefined, staged);
+      return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : undefined;
+    }
     try {
       const value = parseDocument(yaml).getIn(['model_registry', index, ...path]);
       return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null
@@ -289,7 +317,12 @@ export const ModelSettingsPanel: React.FC<{
   };
 
   const update = (path: Array<string | number>, value: ConfigValue) => {
-    if (index < 0) return;
+    if (index < 0) {
+      setStagedState(current => setStaged(current, path, value));
+      setDirty(true);
+      setMessage('');
+      return;
+    }
     try {
       const document = parseDocument(yaml);
       document.setIn(['model_registry', index, ...path], value);
@@ -416,9 +449,33 @@ export const ModelSettingsPanel: React.FC<{
 
   const save = async () => {
     if (!config) return;
+    const profileYaml = config.activeYaml || config.yaml;
+    const configuring = Object.keys(staged).length > 0;
+    if (configuring && yaml !== profileYaml) {
+      setMessage('Save the model settings and the profile edits separately.');
+      return;
+    }
     setBusy(true);
     setMessage('');
     try {
+      if (configuring) {
+        const configured = await configureStoreModel(model.id, config.activeRevision || config.revision, staged);
+        // The entry exists server-side from here on; never resend it, even if the reload wait fails.
+        setStagedState({});
+        setDirty(false);
+        const applied = await waitForActiveConfig(configured.activeRevision).catch(async (error: unknown) => {
+          const current = await getConfig().catch(() => null);
+          if (current) {
+            setConfig(current);
+            setYaml(current.activeYaml || current.yaml);
+          }
+          throw error;
+        });
+        setConfig(applied);
+        setYaml(applied.activeYaml || applied.yaml);
+        toast('Settings saved', { detail: `${model.id} is now in the active profile.` });
+        return;
+      }
       const result = await saveActiveConfig(yaml, config.activeRevision || config.revision);
       setDirty(false);
       setMessage('Profile saved. InferDeck is applying it now; the dashboard will reconnect automatically.');
@@ -500,7 +557,12 @@ export const ModelSettingsPanel: React.FC<{
     { slots: 4, label: 'Many clients', detail: 'Four requests at once with shorter context' },
   ];
   const applyShape = (slots: number) => {
-    if (index < 0 || !pool) return;
+    if (!pool) return;
+    if (index < 0) {
+      update(['n_slots'], slots);
+      update(['context_size'], Math.floor(pool / slots / 1024) * 1024);
+      return;
+    }
     try {
       const document = parseDocument(yaml);
       document.setIn(['model_registry', index, 'n_slots'], slots);
@@ -522,7 +584,7 @@ export const ModelSettingsPanel: React.FC<{
         </div>
         <div className="flex items-center gap-2">
           {dirty && <span className="text-xs text-warning-amber">Unsaved changes</span>}
-          <Button tone="blue" disabled={busy || benchmarkRunning || !dirty || index < 0} onClick={() => { void save(); }}>
+          <Button tone="blue" disabled={busy || benchmarkRunning || !dirty} onClick={() => { void save(); }}>
             {busy && config ? 'Saving...' : 'Save changes'}
           </Button>
         </div>
@@ -533,8 +595,6 @@ export const ModelSettingsPanel: React.FC<{
           <span className="sr-only">Loading configuration...</span>
           {[0, 1, 2, 3].map(key => <div key={key} className="h-11 rounded bg-panel-slate" />)}
         </div>
-      ) : index < 0 ? (
-        <EmptyState title="Model not found in the active configuration" detail="Reload the gateway configuration and try again." />
       ) : (
         <>
           <Segmented aria-label="Model settings sections" value={tab} onChange={id => setTab(id as DialogTab)} items={tabs} className="mb-1" />
@@ -570,11 +630,12 @@ export const ModelSettingsPanel: React.FC<{
                   <span className="inline-block transition-transform group-open:rotate-90" aria-hidden="true">›</span> Exact values
                 </summary>
                 <GroupList>
-                  {numberField('Slots', ['n_slots'], model.n_slots, { min: 1 }, 'Concurrent requests this model serves')}
+                  {numberField('Slots', ['n_slots'], model.n_slots, section === 'decision' ? { min: 1, max: 8 } : { min: 1 },
+                    section === 'decision' ? 'Requests scored at once, each on its own context' : 'Concurrent requests this model serves')}
                   {numberField('Minimum slots', ['min_slots'], 1, { min: 1 })}
                   {numberField('VRAM budget (MB)', ['vram_required_mb'], model.vram_required_mb, { min: 0 })}
                   {section === 'llm' && numberField('Context tokens', ['context_size'], model.context_size, { min: 1 }, 'Per slot')}
-                  {section === 'llm' && numberField('GPU layers', ['n_gpu_layers'], -1, { min: -1 }, '-1 offloads every layer')}
+                  {(section === 'llm' || section === 'decision') && numberField('GPU layers', ['n_gpu_layers'], -1, { min: -1 }, '-1 offloads every layer')}
                 </GroupList>
               </details>
             </>
@@ -589,6 +650,16 @@ export const ModelSettingsPanel: React.FC<{
                 {numberField('Repeat penalty', ['sampling', 'repeat_penalty'], 1, { min: 0.01, step: 0.01 })}
               </GroupList>
               <p className="mt-1.5 text-xs text-text-muted">Clients can still override these per request.</p>
+            </>
+          )}
+
+          {tab === 'pricing' && section === 'decision' && (
+            <>
+              <GroupHeader title="API-equivalent price per 1M input tokens (USD)" />
+              <GroupList>
+                {numberField('Input', ['prompt_price_per_million'], 0, { min: 0, step: 0.001 })}
+              </GroupList>
+              <p className="mt-1.5 text-xs text-text-muted">Decisions have no output tokens. Used for Usage cost estimates.</p>
             </>
           )}
 

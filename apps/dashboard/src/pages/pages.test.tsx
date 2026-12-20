@@ -8,7 +8,7 @@ import { ModelsPage } from './ModelsPage';
 import { defaultStoreModelName, recommendFile } from './ModelStoreHubPanel';
 import { ModelDetailPage } from './ModelDetailPage';
 import type { StoreFile } from '../api';
-import { OperatePage, stageProfileOptimization } from './OperatePage';
+import { OperatePage, setStaged, stageProfileOptimization } from './OperatePage';
 import type { ProfileOptimizationCandidate } from '../api';
 import { UsagePage } from './UsagePage';
 import { parseDashboardLogLine, SystemPage } from './SystemPage';
@@ -240,6 +240,16 @@ describe('pages', () => {
     });
   });
 
+  it('stages store-model edits as a nested settings object without mutating the previous one', () => {
+    const first = setStaged({}, ['prompt_price_per_million'], 0.05);
+    const second = setStaged(first, ['speculative', 'max_active_requests'], 2);
+    expect(first).toEqual({ prompt_price_per_million: 0.05 });
+    expect(setStaged(second, ['speculative', 'enabled'], true)).toEqual({
+      prompt_price_per_million: 0.05,
+      speculative: { max_active_requests: 2, enabled: true },
+    });
+  });
+
   it('Model Store pages are section-specific catalogues rather than runtime controls', () => {
     const llm = renderWith(<ModelsPage section="llm" />);
     const dictation = renderWith(<ModelsPage section="dictation" />);
@@ -343,18 +353,18 @@ describe('pages', () => {
     expect(dictation).toContain('Dictation usage');
     expect(dictation).toContain('persisted SQL ledger');
     expect(dictation).toContain('of audio transcribed');
-    expect(dictation).toContain('Estimated API cost');
+    expect(dictation).toContain('Est. API cost');
     expect(dictation).toContain('OpenAI whisper-1');
     expect(dictation).not.toContain('ROI remaining');
     expect(dictation).not.toContain('Portfolio break-even USD');
     expect(image).toContain('Image usage');
-    expect(image).toContain('Images generated');
+    expect(image).toContain('>Images</button>');
     expect(image).toContain('persisted SQL ledger');
     expect(image).toContain('stable-diffusion-v1-5-fp16');
     expect(image).not.toContain('ace-step-v1.5-turbo-q4');
     expect(image).toContain('Image history');
     expect(music).toContain('Music usage');
-    expect(music).toContain('Audio generated');
+    expect(music).toContain('>Audio</button>');
     expect(music).toContain('persisted SQL ledger');
     expect(music).toContain('ace-step-v1.5-turbo-q4');
     expect(music).not.toContain('stable-diffusion-v1-5-fp16');
@@ -369,6 +379,7 @@ describe('pages', () => {
     const music = renderWith(<UsagePage section="music" />);
 
     expect(settings).toContain('aria-label="Runtime model cards"');
+    expect(renderWith(<OperatePage section="dictation" />)).toMatch(/Loaded[\s\S]*Ready to load[\s\S]*Stable API aliases/);
     expect(settings).toContain('aria-label="Unload qwen3.6-35b-a3b"');
     expect(settings).toContain('aria-label="Model settings for qwen3.6-35b-a3b"');
     expect(llm).toContain('aria-label="Sort mobile LLM usage"');

@@ -130,10 +130,51 @@
         }
         try {
             const auto body = nlohmann::json::parse(req.body);
+            const std::string name = body.value("model", "");
+            if (!deps.model_store->installed().contains(name)) {
+                write_error(resp, 404, "model_retire_failed", "model is not installed: " + name);
+                return;
+            }
+            // A store model brought under the configuration must leave it too,
+            // or the next start would register an entry whose files are gone.
+            // The entry is restored when the store refuses the removal.
+            std::function<void()> restore_config = [] {};
+            if (deps.config_repository) {
+                const auto snapshot = deps.config_repository->snapshot();
+                if (!snapshot) {
+                    write_error(resp, 500, "config_read_failed", snapshot.error().message);
+                    return;
+                }
+                const auto& current = snapshot->has_active ? snapshot->active : snapshot->base;
+                const auto stripped = remove_model_registry_entry(current, name);
+                if (!stripped && stripped.error().code != foundation::ErrorCode::NotFound) {
+                    write_error(resp, 500, "model_retire_failed", stripped.error().message);
+                    return;
+                }
+                if (stripped) {
+                    const auto written = deps.config_repository->transact_active(
+                        snapshot->active_revision,
+                        [&](const ConfigSnapshot&) -> foundation::Result<std::string> { return stripped; },
+                        [] {});
+                    if (!written) {
+                        write_error(resp, written.error().code == foundation::ErrorCode::AlreadyExists ? 409 : 500,
+                                    "model_retire_failed", written.error().message);
+                        return;
+                    }
+                    restore_config = [&deps, revision = written->revision, original = current] {
+                        const auto restored = deps.config_repository->write_active(revision, original);
+                        if (!restored) {
+                            foundation::LOG_ERROR("model_retire_config_restore_failed", "error={}",
+                                                  restored.error().message);
+                        }
+                    };
+                }
+            }
             auto result = req.matches[1].str() == "archive"
-                ? deps.model_store->archive(body.value("model", ""))
-                : deps.model_store->remove(body.value("model", ""));
+                ? deps.model_store->archive(name)
+                : deps.model_store->remove(name);
             if (!result) {
+                restore_config();
                 const int status = result.error().code == foundation::ErrorCode::NotFound ? 404 : 409;
                 write_error(resp, status, "model_retire_failed", result.error().message);
                 return;
@@ -141,6 +182,93 @@
             write_json(resp, 200, {{"ok", true}});
         } catch (const std::exception& error) {
             write_error(resp, 400, "invalid_model_retire", error.what());
+        }
+    }));
+
+    // Copies a Model Store install into model_registry of the active profile so the
+    // Settings dialog can edit it. The configured entry then wins over the store
+    // manifest (ModelStore::load_manifest skips names the registry already has).
+    server.Post(R"(^/api/inferdeck/v1/model-store/configure$)", wrap([deps](const httplib::Request& req,
+                                                               httplib::Response& resp) {
+        if (!deps.config_repository || !deps.model_store) {
+            write_error(resp, 503, "config_unavailable", "configuration repository is unavailable");
+            return;
+        }
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            const std::string name = body.value("model", "");
+            if (name.empty() || !body.contains("revision") || !body["revision"].is_string()) {
+                write_error(resp, 400, "invalid_model_configure", "model and revision are required");
+                return;
+            }
+            if (!deps.model_store->installed().contains(name)) {
+                write_error(resp, 404, "model_not_found", "not a Model Store install: " + name);
+                return;
+            }
+            const auto info = deps.gw.coordinator.registry().get_info_result(name);
+            if (!info) {
+                write_error(resp, 404, "model_not_found", info.error().message);
+                return;
+            }
+            YAML::Node entry;
+            entry["name"] = info->name;
+            entry["family"] = info->family;
+            entry["runtime"] = info->runtime;
+            entry["modality"] = info->modality;
+            for (const auto& capability : info->capabilities) entry["capabilities"].push_back(capability);
+            if (!info->gguf_path.empty()) entry["gguf_path"] = info->gguf_path;
+            for (const auto& [key, path] : info->artifacts) entry["artifacts"][key] = path;
+            if (!info->mmproj_path.empty()) entry["mmproj_path"] = info->mmproj_path;
+            if (info->has_vision) entry["has_vision"] = true;
+            entry["n_slots"] = info->n_slots;
+            if (info->vram_required_mb > 0) entry["vram_required_mb"] = info->vram_required_mb;
+            if (body.contains("settings")) {
+                const auto& settings = body["settings"];
+                // Identity and file keys come from the store install; settings only tune it.
+                static const std::array<std::string_view, 8> kLockedKeys = {
+                    "name", "runtime", "modality", "family", "capabilities", "gguf_path", "mmproj_path", "artifacts"};
+                const bool locked = settings.is_object() && std::any_of(kLockedKeys.begin(), kLockedKeys.end(),
+                    [&](std::string_view key) { return settings.contains(std::string(key)); });
+                if (!settings.is_object() || locked) {
+                    write_error(resp, 400, "invalid_model_configure",
+                                "settings must be an object and cannot change the model's name, runtime or files");
+                    return;
+                }
+                // Merged into the entry so the first save of a store model costs one reload.
+                std::function<YAML::Node(const nlohmann::json&)> to_yaml = [&](const nlohmann::json& value)
+                {
+                    YAML::Node node;
+                    if (value.is_object()) {
+                        node = YAML::Node(YAML::NodeType::Map);
+                        for (const auto& [key, child] : value.items()) node[key] = to_yaml(child);
+                    }
+                    else if (value.is_array()) {
+                        node = YAML::Node(YAML::NodeType::Sequence);
+                        for (const auto& child : value) node.push_back(to_yaml(child));
+                    }
+                    else if (value.is_boolean()) node = value.get<bool>();
+                    else if (value.is_number_integer()) node = value.get<std::int64_t>();
+                    else if (value.is_number()) node = value.get<double>();
+                    else if (value.is_string()) node = value.get<std::string>();
+                    return node;
+                };
+                for (const auto& [key, value] : settings.items()) entry[key] = to_yaml(value);
+            }
+            const auto written = deps.config_repository->transact_active(
+                body["revision"].get<std::string>(),
+                [&](const ConfigSnapshot& snapshot) -> foundation::Result<std::string> {
+                    return append_model_registry_entry(
+                        snapshot.has_active ? snapshot.active : snapshot.base, entry);
+                },
+                [] {});
+            if (!written) {
+                const int status = written.error().code == foundation::ErrorCode::AlreadyExists ? 409 : 500;
+                write_error(resp, status, "model_configure_failed", written.error().message);
+                return;
+            }
+            write_json(resp, 200, {{"ok", true}, {"activeRevision", written->revision}, {"applyScheduled", true}});
+        } catch (const std::exception& error) {
+            write_error(resp, 400, "invalid_model_configure", error.what());
         }
     }));
 

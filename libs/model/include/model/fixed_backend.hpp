@@ -49,6 +49,20 @@ protected:
         loaded_ = loaded;
         if (!loaded) std::fill(slots_.begin(), slots_.end(), false);
     }
+    /// <summary>
+    /// Sets the slot count for a backend that resizes its capacity. Fails, and
+    /// changes nothing, when a slot that would be removed is leased.
+    /// </summary>
+    bool resize_slot_table(int count) {
+        std::lock_guard lock(mutex_);
+        const std::size_t target = static_cast<std::size_t>(std::max(0, count));
+        if (std::any_of(slots_.begin() + static_cast<std::ptrdiff_t>(std::min(target, slots_.size())),
+                        slots_.end(), [](bool busy) { return busy; })) {
+            return false;
+        }
+        slots_.resize(target, false);
+        return true;
+    }
     ModelInfo info_;
 
 private:

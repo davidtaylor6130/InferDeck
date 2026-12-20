@@ -1,5 +1,43 @@
 # InferDeck - Changelog
 
+## [1.4.0] - 2026-12-19
+
+### Added
+- The Model Store installs Jev-Style decision models as a GGUF plus its readout
+  config.
+- A Decision section in the dashboard across Models, Model Store, Generate,
+  Usage and Health, and an MCP `decide` tool.
+- Decision models serve several requests at once. Each slot gets its own llama
+  context, up to 8, and VRAM is measured per slot after the first load. If a
+  slot can't be created, the model loads with fewer and logs
+  `jev_style_slots_reduced`.
+- Radiance engines are versioned: each build is a read-only folder
+  `providers\radiance-<version>-<commit>` checked against its `engine.json`
+  hashes and embed ABI. A model picks its engine with `artifacts.engine`, so
+  rolling back is a one-line change. See `runtimes/radiance_2.9.0`.
+- `scripts/New-RadianceEngine.ps1`, `scripts/check_radiance_engines.py` and
+  `scripts/radiance_prefix_hit_check.py` package and check Radiance engines.
+
+### Changed
+- Qwen4 runs on Radiance 2.9.0.
+- Model Store installs can be edited from Settings straight away. The first
+  save adds the model to the active profile with those settings in a single
+  reload (`POST /api/inferdeck/v1/model-store/configure` now accepts a
+  `settings` object). Removing or archiving the install removes that entry.
+- Every usage section uses the same sortable per-model table.
+- Switching between AI types slides the page in the direction of the tab.
+  Loaded and Ready to load always show, even when empty.
+- Decision usage shows an API-equivalent cost priced on input tokens.
+
+### Fixed
+- Qwen4 prefix-cache hits could answer differently from a cold run on
+  Radiance 2.5.0 (#226).
+- Pages taller than the screen were drawn squashed during page transitions.
+- Radiance engine manifests with wrong types or missing entries are rejected
+  instead of throwing, and engine folder names compare as UTF-8.
+- Decision readout configs are read type-safely, and unhashed sidecar files
+  are fetched again instead of being trusted.
+
 ## [1.3.0] - 2026-12-09
 
 ### Added

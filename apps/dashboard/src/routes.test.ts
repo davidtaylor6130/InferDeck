@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { modelHref, navIdForRoute, parseRoute, routeHref, storeHref } from './routes';
+import { modelHref, navIdForRoute, parseRoute, routeHref, sectionStep, storeHref } from './routes';
 
 describe('routes', () => {
   it('parses task areas with an AI type switch', () => {
@@ -27,5 +27,14 @@ describe('routes', () => {
     expect(parseRoute(storeHref('llm', 'unsloth/Qwen3-GGUF'))).toEqual({ page: 'store', section: 'llm', repo: 'unsloth/Qwen3-GGUF' });
     expect(navIdForRoute(parseRoute('#store/llm'))).toBe('models');
     expect(navIdForRoute(parseRoute(modelHref('fast')))).toBe('models');
+  });
+
+  it('slides only between sibling sections, in the direction of the tab', () => {
+    expect(sectionStep(parseRoute('#usage/llm'), parseRoute('#usage/decision'))).toBe(1);
+    expect(sectionStep(parseRoute('#usage/video'), parseRoute('#usage/dictation'))).toBe(-1);
+    expect(sectionStep(parseRoute('#generate/video'), parseRoute('#generate/image'))).toBe(-1);
+    expect(sectionStep(parseRoute('#usage/llm'), parseRoute('#models/image'))).toBe(0);
+    expect(sectionStep(parseRoute('#store/llm'), parseRoute(storeHref('image', 'a/b')))).toBe(0);
+    expect(sectionStep(parseRoute('#usage/llm'), parseRoute('#usage/llm'))).toBe(0);
   });
 });

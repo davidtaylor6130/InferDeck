@@ -159,6 +159,7 @@ inline GatewayConfig load_config(const std::filesystem::path& path) {
             else if (info.modality == "audio_generation") info.capabilities = {"audio_generation"};
             else if (info.modality == "video") info.capabilities = {"video_generation"};
             else if (info.modality == "embedding") info.capabilities = {"embeddings"};
+            else if (info.modality == "decision") info.capabilities = {"decisions"};
             if (m["capabilities"] && m["capabilities"].IsSequence()) {
                 info.capabilities.clear();
                 for (const auto& capability : m["capabilities"]) {

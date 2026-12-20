@@ -1216,6 +1216,38 @@ TEST_CASE("Configured external models can be unregistered without rewriting unre
     CHECK(active.find("# keep this setting") != std::string::npos);
 }
 
+TEST_CASE("Unregister finds models in a registry list written at column 0",
+          "[gateway][dashboard][models]") {
+    TempConfig config;
+    TempConfig::write(config.base,
+        "default_model: keep-model\n"
+        "model_registry:\n"
+        "- name: keep-model\n"
+        "  runtime: llama_cpp\n"
+        "  gguf_path: C:/models/keep.gguf\n"
+        "- name: external-model\n"
+        "  runtime: llama_cpp\n"
+        "  gguf_path: C:/models/external.gguf\n"
+        "observability:\n"
+        "  telemetry_poll_ms: 1000\n");
+    ConfigRouteServer routes(config);
+    inferdeck::model::ModelInfo external;
+    external.name = "external-model";
+    routes.registry.register_model(external);
+
+    auto client = routes.client();
+    const auto current = nlohmann::json::parse(client.Get("/api/inferdeck/v1/config")->body);
+    const nlohmann::json request{{"model", "external-model"}, {"revision", current["activeRevision"]}};
+    const auto removed = client.Post("/api/inferdeck/v1/model-store/unregister", request.dump(),
+                                     "application/json");
+    REQUIRE(removed);
+    CHECK(removed->status == 200);
+    const auto active = YAML::Load(TempConfig::read(config.active));
+    REQUIRE(active["model_registry"].size() == 1);
+    CHECK(active["model_registry"][0]["name"].as<std::string>() == "keep-model");
+    CHECK(active["observability"]["telemetry_poll_ms"].as<int>() == 1000);
+}
+
 TEST_CASE("Scheduled optimization starts once while the gateway is idle",
           "[gateway][dashboard][optimization][schedule]") {
     TempConfig config;

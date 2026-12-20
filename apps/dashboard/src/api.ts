@@ -748,6 +748,11 @@ export async function unregisterConfiguredModel(model: string): Promise<{
   });
 }
 
+/** Copies a Model Store install into the active configuration; `settings` are merged into its entry. */
+export function configureStoreModel(model: string, revision: string, settings?: Record<string, unknown>): Promise<{ ok: boolean; activeRevision: string }> {
+  return postJson(`${CONTROL_API_BASE}/model-store/configure`, { model, revision, settings });
+}
+
 export async function getMediaJobs(signal?: AbortSignal): Promise<MediaJob[]> {
   const body = await getJson<{ jobs: MediaJob[] }>(`${CONTROL_API_BASE}/media/jobs`, 15_000, signal);
   return Array.isArray(body.jobs) ? body.jobs : [];

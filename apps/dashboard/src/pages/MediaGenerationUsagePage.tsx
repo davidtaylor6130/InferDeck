@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { USAGE_RANGE_PHRASE, UsageHeader, UsageLineChart } from '../components/UsageCharts';
-import { DetailItem, EmptyState, Panel, SectionTitle } from '../components/ui';
+import { Panel, SectionTitle } from '../components/ui';
+import { UsageTable, lastUsedColumn, successColumn, type UsageColumn } from '../components/UsageTable';
 import { TOKEN_RANGE_LABELS, type TokenRange } from '../cost';
 import {
   bucketUsageForSection,
@@ -10,7 +11,7 @@ import {
 } from '../dashboardSections';
 import { useGateway } from '../gateway';
 import type { MonthlyUsageRow, UsageRow } from '../types';
-import { compactModel, formatDuration, timeAgo } from '../utils';
+import { formatDuration } from '../utils';
 import { MediaJobsPanel } from './MediaJobsPanel';
 
 type MediaSection = Extract<DashboardSection, 'image' | 'music' | 'video'>;
@@ -84,6 +85,23 @@ function formatAudio(seconds: number): string {
   return `${(seconds / 60).toLocaleString(undefined, { maximumFractionDigits: 1 })} min`;
 }
 
+type MediaTableRow = MediaAggregate & { lastUsed?: number };
+
+function mediaColumns(section: MediaSection): UsageColumn<MediaTableRow>[] {
+  const output: UsageColumn<MediaTableRow> = section === 'image'
+    ? { key: 'output', label: 'Images', strong: true, value: row => row.outputImageCount, render: row => row.outputImageCount.toLocaleString() }
+    : section === 'music'
+      ? { key: 'output', label: 'Audio', strong: true, value: row => row.outputAudioSeconds, render: row => formatAudio(row.outputAudioSeconds) }
+      : { key: 'output', label: 'Videos', strong: true, value: row => row.successful, render: row => row.successful.toLocaleString() };
+  return [
+    { key: 'requests', label: 'Requests', value: row => row.requests, render: row => row.requests.toLocaleString() },
+    successColumn<MediaTableRow>(row => row.successful),
+    { key: 'duration', label: 'Processing time', value: row => row.durationMs, render: row => formatDuration(row.durationMs) },
+    lastUsedColumn<MediaTableRow>(row => row.lastUsed),
+    output,
+  ];
+}
+
 export const MediaGenerationUsagePage: React.FC<{ section: MediaSection }> = ({
   section,
 }) => {
@@ -113,6 +131,10 @@ export const MediaGenerationUsagePage: React.FC<{ section: MediaSection }> = ({
   const summaryRows: MediaUsageRow[] = range === 'all' ? lifetime : buckets;
   const totals = useMemo(() => aggregate(summaryRows), [summaryRows]);
   const perModel = useMemo(() => groupByModel(summaryRows), [summaryRows]);
+  const tableRows = useMemo(
+    () => perModel.map(row => ({ ...row, lastUsed: lifetime.find(item => item.model === row.model)?.lastTimestampUnixMs })),
+    [perModel, lifetime],
+  );
   const failed = Math.max(0, totals.requests - totals.successful);
   const averageMs = totals.successful ? totals.durationMs / totals.successful : 0;
   const chart = useMemo(() => {
@@ -153,65 +175,14 @@ export const MediaGenerationUsagePage: React.FC<{ section: MediaSection }> = ({
         />
       </Panel>
 
-      <Panel>
-        <SectionTitle title="Per-model usage" aside={TOKEN_RANGE_LABELS[range]} />
-        {perModel.length === 0 ? (
-          <div className="mt-3"><EmptyState title={`No persisted ${label.toLowerCase()} usage`} /></div>
-        ) : (
-          <>
-            <div className="mt-3 divide-y divide-border-slate md:hidden" aria-label={`Per-model ${label.toLowerCase()} usage cards`}>
-              {perModel.map(row => (
-                <article key={row.model} className="py-4 first:pt-0 last:pb-0">
-                  <h3 className="break-words text-sm font-semibold text-text-primary">{compactModel(row.model)}</h3>
-                  <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
-                    <DetailItem label="Requests">{row.requests.toLocaleString()}</DetailItem>
-                    <DetailItem label="Success">{row.requests ? `${(row.successful / row.requests * 100).toFixed(1)}%` : 'N/A'}</DetailItem>
-                    <DetailItem label={section === 'image' ? 'Images generated' : section === 'music' ? 'Audio generated' : 'Videos generated'}>
-                      {section === 'image' ? row.outputImageCount.toLocaleString() : section === 'music' ? formatAudio(row.outputAudioSeconds) : row.successful.toLocaleString()}
-                    </DetailItem>
-                    <DetailItem label="Processing time">{formatDuration(row.durationMs)}</DetailItem>
-                  </dl>
-                </article>
-              ))}
-            </div>
-            <div className="mt-3 hidden overflow-x-auto md:block" role="region" aria-label={`Per-model ${label.toLowerCase()} usage`} tabIndex={0}>
-              <table className="w-full min-w-[720px] text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border-slate text-xs text-text-muted">
-                    <th className="py-2 pr-4 font-medium">Model</th>
-                    <th className="py-2 pr-4 font-medium">Requests</th>
-                    <th className="py-2 pr-4 font-medium">Success</th>
-                    <th className="py-2 pr-4 font-medium">{section === 'image' ? 'Images' : section === 'music' ? 'Audio' : 'Videos'}</th>
-                    <th className="py-2 pr-4 font-medium">Processing time</th>
-                    <th className="py-2 font-medium">Last used</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-slate">
-                  {perModel.map(row => {
-                    const lifetimeRow = lifetime.find(item => item.model === row.model);
-                    return (
-                      <tr key={row.model}>
-                        <td className="py-2.5 pr-4 font-mono text-text-primary">{compactModel(row.model)}</td>
-                        <td className="py-2.5 pr-4 text-text-secondary">{row.requests.toLocaleString()}</td>
-                        <td className="py-2.5 pr-4 text-text-secondary">
-                          {row.requests ? `${(row.successful / row.requests * 100).toFixed(1)}%` : 'N/A'}
-                        </td>
-                        <td className="py-2.5 pr-4 text-text-secondary">
-                          {section === 'image' ? row.outputImageCount.toLocaleString() : section === 'music' ? formatAudio(row.outputAudioSeconds) : row.successful.toLocaleString()}
-                        </td>
-                        <td className="py-2.5 pr-4 text-text-secondary">{formatDuration(row.durationMs)}</td>
-                        <td className="py-2.5 text-text-secondary">
-                          {lifetimeRow?.lastTimestampUnixMs ? timeAgo(lifetimeRow.lastTimestampUnixMs) : 'Never'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </Panel>
+      <UsageTable
+        label={label.toLowerCase()}
+        aside={TOKEN_RANGE_LABELS[range]}
+        rows={tableRows}
+        columns={mediaColumns(section)}
+        share={row => row.requests}
+        emptyTitle={`No persisted ${label.toLowerCase()} usage`}
+      />
 
       <MediaJobsPanel
         modalities={modalities}
