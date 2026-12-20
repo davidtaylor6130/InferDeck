@@ -133,8 +133,8 @@ foundation::Result<const Engine*> load_engine(const std::filesystem::path& root)
     if (const HMODULE hip = GetModuleHandleW(L"amdhip64_7.dll"); hip && module_directory(hip) != bin)
     {
         return Err<const Engine*>(ErrorCode::Unavailable,
-            "another runtime already loaded the HIP runtime from " + module_directory(hip).string() +
-                "; radiance needs its own engine's copy, so restart the gateway");
+            "amdhip64_7.dll is already loaded from " + module_directory(hip).string() + ", not from " +
+                bin.string() + "; another module loaded HIP first. Restart the gateway and check which provider loads HIP");
     }
     const std::filesystem::path dll = bin / "radiance_embed.dll";
     const HMODULE module = LoadLibraryExW(dll.c_str(), nullptr,

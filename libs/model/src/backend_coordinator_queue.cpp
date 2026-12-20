@@ -386,8 +386,8 @@ foundation::Result<void> BackendCoordinator::release_slot(
         auto active = active_requests_by_model_.find(name);
         if (active != active_requests_by_model_.end() && active->second > 0) --active->second;
         if (background) {
-            auto background = background_requests_by_model_.find(name);
-            if (background != background_requests_by_model_.end() && background->second > 0) --background->second;
+            auto count = background_requests_by_model_.find(name);
+            if (count != background_requests_by_model_.end() && count->second > 0) --count->second;
         }
         if (it->second->estimate_vram_mb(it->second->n_slots()) > 0) {
             ++resource_generation_;

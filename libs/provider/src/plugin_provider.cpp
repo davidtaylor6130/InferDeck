@@ -1334,7 +1334,8 @@ PluginLoadReport load_plugin_providers(const std::filesystem::path& directory)
             }
             else
             {
-                report.rejected.push_back(path.string() + ": folder has no " + library.filename().string());
+                report.rejected.push_back(path.string() + ": folder has no " + library.filename().string() +
+                                          "; only runtime folders belong in providers (Radiance engines go in radiance/engines)");
             }
         }
     }
@@ -1351,7 +1352,7 @@ PluginLoadReport load_plugin_providers(const std::filesystem::path& directory)
         if (loaded->contract.name != folder)
         {
             report.rejected.push_back(library.string() + ": provides runtime " + loaded->contract.name +
-                                      ", so its folder must be named " + loaded->contract.name + ", not " + folder);
+                                      ", so its folder must be named " + loaded->contract.name + " (case-sensitive), not " + folder);
             continue;
         }
         model::runtime_contracts().register_runtime(loaded->contract);
