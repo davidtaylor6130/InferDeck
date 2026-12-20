@@ -9,6 +9,9 @@
   a folder without its DLL, and a folder named after a different runtime.
 - Radiance engines moved to `providers\radiance\engines\`. `artifacts.engine`
   is now required. It takes an engine folder name or an absolute path.
+- The release package ships only the DLLs the gateway imports beside the exe
+  (`yaml-cpp`, `sqlite3`, `brotli`). Runtime libraries live in their runtime's
+  folder.
 
 ### Removed
 - The `vllm_radiance` runtime, its Python payload, `continuation_grace_ms` and
