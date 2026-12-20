@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 
@@ -307,14 +308,31 @@ TEST_CASE("Provider errors and bad libraries are reported, not thrown", "[provid
     std::filesystem::remove_all(directory);
     std::filesystem::create_directories(directory);
     const std::filesystem::path echo = INFERDECK_ECHO_PROVIDER;
+    const std::string extension = echo.extension().string();
+    for (const char* folder : {"echo", "broken", "misnamed", "empty"})
+    {
+        std::filesystem::create_directories(directory / folder);
+    }
+    std::filesystem::copy_file(echo, directory / "echo" / echo.filename());
+    std::filesystem::copy_file(INFERDECK_ECHO_V1_PROVIDER, directory / "echo" / "not-a-provider.dll");
+    std::filesystem::copy_file(echo, directory / "misnamed" / ("misnamed.provider" + extension));
     std::filesystem::copy_file(echo, directory / echo.filename());
-    std::filesystem::copy_file(INFERDECK_ECHO_V1_PROVIDER, directory / "not-a-provider.dll");
-    std::ofstream(directory / ("broken.provider" + echo.extension().string())) << "not a library";
+    std::ofstream(directory / "broken" / ("broken.provider" + extension)) << "not a library";
     const auto report = provider::load_plugin_providers(directory);
     REQUIRE(report.providers.size() == 1);
     CHECK(report.providers[0].contract.name == "echo");
-    REQUIRE(report.rejected.size() == 1);
-    CHECK(report.rejected[0].find("broken.provider") != std::string::npos);
+    const auto rejected_for = [&](const std::string& part, const std::string& reason)
+    {
+        return std::any_of(report.rejected.begin(), report.rejected.end(), [&](const std::string& line)
+        {
+            return line.find(part) != std::string::npos && line.find(reason) != std::string::npos;
+        });
+    };
+    CHECK(report.rejected.size() == 4);
+    CHECK(rejected_for("broken.provider", "LoadLibrary failed"));
+    CHECK(rejected_for("misnamed.provider", "folder must be named echo"));
+    CHECK(rejected_for("empty", "folder has no empty.provider"));
+    CHECK(rejected_for((directory / echo.filename()).string(), "must be in its own folder"));
     CHECK(model::runtime_contracts().find("echo") != nullptr);
     CHECK(provider::load_plugin_providers(directory / "missing").providers.empty());
 }

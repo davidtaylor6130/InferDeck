@@ -1,8 +1,9 @@
 # Every InferDeck runtime is a v2 provider DLL (docs/providers.md); the gateway
 # links none of them. Each DLL carries a private static llama.cpp/ggml (the
-# root CMakeLists forces BUILD_SHARED_LIBS=OFF) and lands in
-# bin/<config>/providers next to inferdeck-gateway.exe, together with the
-# non-ggml libraries it imports (CPython, sherpa-onnx, ONNX Runtime, LAME).
+# root CMakeLists forces BUILD_SHARED_LIBS=OFF) and lands in its own folder,
+# bin/<config>/providers/<runtime>, together with the non-ggml libraries it
+# imports (Vulkan loader, sherpa-onnx, ONNX Runtime, LAME). Updating one
+# runtime's ggml means replacing one folder.
 #
 # With INFERDECK_BUILD_TESTS, every ggml runtime is also built against a stub
 # of its native C API into ${CMAKE_BINARY_DIR}/provider-stubs, and ctest runs
@@ -80,7 +81,7 @@ if("${_defines}" MATCHES "INFERDECK_HAS_SHERPA_ONNX")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_sherpa_runtime}
                 "$<TARGET_FILE_DIR:inferdeck-provider-sherpa_onnx>"
         COMMENT "Copying sherpa-onnx runtime libraries next to the provider")
-    install(FILES ${_sherpa_runtime} DESTINATION providers)
+    install(FILES ${_sherpa_runtime} DESTINATION providers/sherpa_onnx)
     list(APPEND _runtime_targets inferdeck-provider-sherpa_onnx)
 endif()
 
@@ -91,19 +92,6 @@ if(WIN32)
     target_compile_definitions(inferdeck-provider-windows_sapi PRIVATE INFERDECK_HAS_WINDOWS_SAPI=1)
     inferdeck_provider_check_test(provider_dll_windows_sapi inferdeck-provider-windows_sapi)
     list(APPEND _runtime_targets inferdeck-provider-windows_sapi)
-endif()
-
-if(TARGET vllm_radiance_wrapper)
-    inferdeck_add_provider(inferdeck-provider-vllm_radiance RUNTIME vllm_radiance
-        SOURCES vllm_radiance_provider.cpp LIBRARIES vllm_radiance_wrapper)
-    target_compile_definitions(inferdeck-provider-vllm_radiance PRIVATE INFERDECK_PROVIDER_VERSION="${PROJECT_VERSION}")
-    add_custom_command(TARGET inferdeck-provider-vllm_radiance POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${INFERDECK_PYTHON312_ROOT}/python312.dll"
-                "$<TARGET_FILE_DIR:inferdeck-provider-vllm_radiance>"
-        COMMENT "Copying CPython next to the Radiance provider")
-    inferdeck_provider_check_test(provider_dll_vllm_radiance inferdeck-provider-vllm_radiance --no-load
-        --artifact python_root=${INFERDECK_PYTHON312_ROOT})
-    list(APPEND _runtime_targets inferdeck-provider-vllm_radiance)
 endif()
 
 if(TARGET radiance_wrapper)

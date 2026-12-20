@@ -145,14 +145,17 @@ jobs:
           Copy-Item config\templates\* dist\config\templates\
           Copy-Item data\pricing.json dist\data\
 
-          # vcpkg DLLs the exe imports; every runtime is a provider DLL in providers\
+          # vcpkg DLLs the exe imports; every runtime is a provider DLL in its
+          # own folder, providers\<runtime>\, with the libraries it imports
           Get-ChildItem build\bin\Release\*.dll |
             Where-Object Name -NotIn @('fmtd.dll', 'spdlogd.dll') |
             Copy-Item -Destination dist\
           Copy-Item -Recurse build\bin\Release\providers dist\
-          Get-ChildItem dist\providers\*.dll |
+          Get-ChildItem dist\providers -Recurse -File |
             Where-Object Name -In @('fmtd.dll', 'spdlogd.dll') |
             Remove-Item
+          $loose = @(Get-ChildItem dist\providers -File)
+          if ($loose) { throw "Files outside a runtime folder in providers\: $($loose.Name -join ', ')" }
 
           # vcpkg runtime DLLs (x64-windows is a dynamic triplet) - already
           # included above since vcpkg copies them to bin\Release\ on Windows,
@@ -162,12 +165,15 @@ jobs:
             Copy-Item "$vcpkgBin\*.dll" dist\ -ErrorAction SilentlyContinue
           }
 
-          foreach ($runtimeDll in @('llama_cpp.provider.dll', 'jev_style.provider.dll', 'stable_diffusion_cpp.provider.dll',
-                                    'ltx_video_cpp.provider.dll', 'ace_step_cpp.provider.dll', 'whisper_cpp.provider.dll',
-                                    'sherpa_onnx.provider.dll', 'windows_sapi.provider.dll',
-                                    'sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll')) {
-            if (!(Test-Path "dist\providers\$runtimeDll" -PathType Leaf)) {
-              throw "Required native speech runtime is missing from the package: $runtimeDll"
+          foreach ($runtime in @('llama_cpp', 'jev_style', 'stable_diffusion_cpp', 'ltx_video_cpp', 'ace_step_cpp',
+                                 'whisper_cpp', 'sherpa_onnx', 'windows_sapi', 'radiance')) {
+            if (!(Test-Path "dist\providers\$runtime\$runtime.provider.dll" -PathType Leaf)) {
+              throw "Required runtime is missing from the package: providers\$runtime\$runtime.provider.dll"
+            }
+          }
+          foreach ($library in @('sherpa-onnx-c-api.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll', 'libmp3lame.DLL')) {
+            if (!(Test-Path "dist\providers\sherpa_onnx\$library" -PathType Leaf)) {
+              throw "Required sherpa-onnx library is missing from the package: providers\sherpa_onnx\$library"
             }
           }
 

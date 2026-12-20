@@ -37,6 +37,13 @@ struct PluginLoadReport
     std::vector<std::string> rejected;
 };
 
+/// <summary>
+/// Loads every provider under <paramref name="directory"/>. Each runtime owns one folder,
+/// providers/&lt;runtime&gt;/&lt;runtime&gt;.provider.dll, holding the DLL and the libraries it imports,
+/// so one runtime and its ggml build can be replaced without touching the others. A provider DLL
+/// directly in the directory, a folder without its DLL, or a folder named after a different
+/// runtime is reported in PluginLoadReport::rejected and not loaded.
+/// </summary>
 PluginLoadReport load_plugin_providers(const std::filesystem::path& directory);
 
 }
