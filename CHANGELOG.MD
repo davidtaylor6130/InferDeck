@@ -1,12 +1,32 @@
 # InferDeck - Changelog
 
-## [Unreleased]
+## [1.5.0] - 2026-12-22
+
+### Upgrading
+1. Stop InferDeck and keep your own `config\` folder. Do not overwrite it with
+   the one in the zip.
+2. Radiance: move every engine folder out of `providers\` first. That includes
+   `providers\radiance\` if it holds an `engine.json`. The zip has no engines.
+3. Replace `inferdeck-gateway.exe`, the DLLs beside it and `static\` with the
+   ones from the zip. Delete `providers\` and copy in the new one. Provider
+   DLLs left over from the flat layout are logged and skipped.
+4. Radiance: move the engine folders into `providers\radiance\engines\` and set
+   each model's `artifacts.engine` to its folder name.
+5. Remove every `runtime: vllm_radiance` model and every `continuation_grace_ms`
+   line. `radiance` replaces the runtime.
+
+Make the config edits in both `config\gateway.yml` and
+`config\gateway.active.yml`, if you have it. A removed setting in `gateway.yml`
+stops startup. In `gateway.active.yml` it makes the gateway ignore that whole
+file and use `gateway.yml`.
 
 ### Changed
 - Each runtime now has its own folder, `providers\<runtime>\<runtime>.provider.dll`,
   holding its own ggml and the DLLs it imports. To update one runtime, you
   replace its folder. The loader rejects a provider DLL loose in `providers\`,
   a folder without its DLL, and a folder named after a different runtime.
+  Custom provider DLLs need their own folder too, and a second DLL can no longer
+  override a runtime by file name.
 - Radiance engines moved to `providers\radiance\engines\`. `artifacts.engine`
   is now required. It takes an engine folder name or an absolute path.
 - The release package ships only the DLLs the gateway imports beside the exe
