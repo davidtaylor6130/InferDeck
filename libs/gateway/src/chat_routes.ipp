@@ -159,9 +159,9 @@ std::optional<AcquiredChatSlot> acquire_chat_slot(
 
     const auto acquisition_started = std::chrono::steady_clock::now();
     const auto voice_key = request_client_key(req, deps);
-    acquired.reservation_key = reservation_key.empty()
-        ? voice_key : std::move(reservation_key);
-    if (!voice_key.empty() && acquired.reservation_key == voice_key) {
+    acquired.reservation_key = voice_key.empty()
+        ? std::move(reservation_key) : voice_key;
+    if (!voice_key.empty()) {
         acquired.voice_session_token = deps.coordinator.hold_priority_session(
             voice_key, model_name);
     }
@@ -182,15 +182,18 @@ std::optional<AcquiredChatSlot> acquire_chat_slot(
     opts.reservation_key = acquired.reservation_key;
     if (acquired.voice_session_token) opts.priority = 100;
     opts.cancelled = cancelled;
-    opts.demand = [&deps, model_name, inference_request] {
-        return deps.coordinator.estimate_request_demand(model_name, inference_request);
+    opts.demand = [&deps, model_name, inference_request, deadline, cancelled] {
+        return deps.coordinator.estimate_request_demand(
+            model_name, inference_request,
+            model::LifecycleControl{deadline, cancelled});
     };
     opts.prepare_capacity = [&deps, model_name](const model::RequestDemand& demand, const model::LifecycleControl& control) {
         return deps.coordinator.prepare_request_capacity(model_name, demand, control);
     };
     acquired.live->priority = opts.priority;
     if (deps.metrics) deps.metrics->track_request(acquired.live);
-    opts.prepare = [&deps, &model_name, requested_model, deadline, cancelled, &acquired] {
+    std::optional<EnsureLoadedResult> load_failure;
+    opts.prepare = [&deps, &model_name, requested_model, deadline, cancelled, &acquired, &load_failure] {
         const auto started = std::chrono::steady_clock::now();
         acquired.live->progress->phase.store(1);
         auto loaded = ensure_model_loaded(deps, model_name, deadline, cancelled, SwapAttribution{requested_model, acquired.live->request_id, acquired.live->api_key_id, acquired.live->api_key_name});
@@ -198,6 +201,7 @@ std::optional<AcquiredChatSlot> acquire_chat_slot(
         acquired.swap_load_duration_ms += std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - started).count();
         if (loaded.ok) return foundation::Ok();
+        load_failure = loaded;
         return foundation::Err<void>(loaded.error_code, loaded.message);
     };
     auto slot = deps.coordinator.acquire_slot(model_name, opts);
@@ -218,11 +222,18 @@ std::optional<AcquiredChatSlot> acquire_chat_slot(
     }
     int status = 503;
     std::string code = "no_slots";
-    if (slot.error().code == foundation::ErrorCode::Timeout) {
+    if (slot.error().code == foundation::ErrorCode::Cancelled &&
+        req.is_connection_closed()) {
+        status = 499;
+        code = "cancelled";
+    } else if (load_failure && load_failure->error_code == slot.error().code &&
+               load_failure->message == slot.error().message) {
+        status = load_failure->status;
+        code = load_failure->code;
+    } else if (slot.error().code == foundation::ErrorCode::Timeout) {
         code = "slot_timeout";
     } else if (slot.error().code == foundation::ErrorCode::Cancelled) {
         code = "cancelled";
-        if (req.is_connection_closed()) status = 499;
     } else if (slot.error().code == foundation::ErrorCode::NotFound) {
         status = 404;
         code = "model_not_loaded";
@@ -232,11 +243,17 @@ std::optional<AcquiredChatSlot> acquire_chat_slot(
                slot.error().code == foundation::ErrorCode::ParseError) {
         status = 400;
         code = "invalid_request";
+    } else if (slot.error().code != foundation::ErrorCode::Unavailable &&
+               slot.error().code != foundation::ErrorCode::ResourceBusy) {
+        const auto mapped = map_openai_error(slot.error().code);
+        status = mapped.status;
+        code = mapped.code;
     }
     resp.set_header("Retry-After",
         slot.error().code == foundation::ErrorCode::NotLoaded
             ? deps.default_swap_timeout_s : "1");
     model::InferenceResult failed;
+    failed.finish_reason.clear();
     failed.duration_ms = static_cast<float>(std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - acquisition_started).count());
     const nlohmann::json body = nlohmann::json::parse(req.body, nullptr, false);
@@ -261,7 +278,7 @@ void handle_non_stream_chat(
     const std::string& requested_model, const std::string& model_name,
     const std::string& id, GenerationSession& session,
     const model::InferenceRequest& inference_request,
-    const std::string& service_tier) {
+    const std::string& service_tier, bool legacy_functions) {
     auto predicted = session.run(inference_request, [&req] { return req.is_connection_closed(); });
     if (!predicted) {
         const auto error = map_openai_error(predicted.error().code);
@@ -281,18 +298,19 @@ void handle_non_stream_chat(
     if (!result.reasoning_text.empty()) {
         message["reasoning_content"] = result.reasoning_text;
     }
-    if (!result.tool_calls.empty()) {
+    if (legacy_functions && !result.tool_calls.empty()) {
+        message["function_call"] =
+            tool_call_json(result.tool_calls.front())["function"];
+    } else if (!result.tool_calls.empty()) {
         message["tool_calls"] = nlohmann::json::array();
         for (const auto& call : result.tool_calls) {
             message["tool_calls"].push_back(tool_call_json(call));
         }
     }
-    const std::string finish_reason = !result.tool_calls.empty()
-        ? "tool_calls" : result.finish_reason;
     nlohmann::json choice = {
         {"index", 0},
         {"message", message},
-        {"finish_reason", finish_reason},
+        {"finish_reason", chat_finish_reason(result, legacy_functions)},
     };
     if (inference_request.logprobs) {
         choice["logprobs"] = token_logprobs_json(result.logprobs);
@@ -572,6 +590,11 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
                     "model does not support image input: " + model_name);
         return;
     }
+    if (body.contains("think") && body["think"].is_string() &&
+        (!body.contains("reasoning_effort") ||
+         body["reasoning_effort"].is_null())) {
+        body["reasoning_effort"] = body["think"];
+    }
     auto reasoning_effort = normalize_reasoning_request(body, *model_info);
     if (!reasoning_effort) {
         write_error(resp, 400, "invalid_request_error",
@@ -579,6 +602,8 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
         return;
     }
     inference_request->reasoning_effort = *reasoning_effort;
+    const bool legacy_functions = body.contains("functions");
+    if (legacy_functions) inference_request->parallel_tool_calls = false;
 
     const int priority = derivative && body.contains("priority") &&
             body["priority"].is_number_integer()
@@ -619,7 +644,7 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
     if (!stream) {
         handle_non_stream_chat(req, resp, requested_model, model_name,
                                id, *state, *inference_request,
-                               response_service_tier);
+                               response_service_tier, legacy_functions);
         return;
     }
 
@@ -630,9 +655,19 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
     resp.set_chunked_content_provider(
         "text/event-stream",
         [id, stream_model, stream_created, state, include_stream_usage,
-         include_stream_obfuscation, response_service_tier](
+         include_stream_obfuscation, response_service_tier, legacy_functions](
             std::size_t, httplib::DataSink& sink) mutable {
             try {
+            const auto send_role = [&] {
+                if (state->role_sent) return true;
+                state->role_sent = true;
+                const std::string frame = serialize_chat_stream_delta(
+                    id, stream_model, stream_created,
+                    nlohmann::json{{"role", "assistant"}},
+                    include_stream_usage,
+                    response_service_tier, include_stream_obfuscation);
+                return sink.write(frame.data(), frame.size());
+            };
             std::unique_lock<std::mutex> lk(state->mtx);
 
             while (!state->cv.wait_for(lk, std::chrono::seconds{2}, [&] {
@@ -658,11 +693,8 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
 
             if (!state->delta_queue.empty()) {
                 std::deque<model::InferenceDelta> deltas;
-                while (!state->delta_queue.empty()) {
-                    state->pending_bytes -= delta_size(state->delta_queue.front());
-                    deltas.push_back(std::move(state->delta_queue.front()));
-                    state->delta_queue.pop_front();
-                }
+                deltas.swap(state->delta_queue);
+                state->pending_bytes = 0;
                 lk.unlock();
                 state->cv.notify_all();
 
@@ -674,13 +706,14 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
                 }
 
                 for (const auto& delta : deltas) {
-                    auto json_delta = delta_json(state->utf8.on_delta(delta));
+                    auto json_delta = delta_json(
+                        state->utf8.on_delta(delta), legacy_functions);
                     if (json_delta.empty()) continue;
                     std::string out = serialize_chat_stream_delta(
                         id, stream_model, stream_created, json_delta,
                         include_stream_usage,
                         response_service_tier, include_stream_obfuscation);
-                    if (!sink.write(out.data(), out.size())) {
+                    if (!send_role() || !sink.write(out.data(), out.size())) {
                         LOG_WARN("stream_abort", "model={} slot_id={} reason=chunk_write_failed",
                                  state->model_name, state->slot_id);
                         state->finish_once(true, 499, "chunk_write_failed");
@@ -696,13 +729,14 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
             const auto final_result = state->final_result;
             lk.unlock();
 
-            auto trailing_delta = delta_json(state->utf8.finish());
+            auto trailing_delta = delta_json(
+                state->utf8.finish(), legacy_functions);
             if (!trailing_delta.empty()) {
                 std::string out = serialize_chat_stream_delta(
                     id, stream_model, stream_created, trailing_delta,
                     include_stream_usage,
                     response_service_tier, include_stream_obfuscation);
-                if (!sink.write(out.data(), out.size())) {
+                if (!send_role() || !sink.write(out.data(), out.size())) {
                     LOG_WARN("stream_abort", "model={} slot_id={} reason=trailing_chunk_write_failed",
                              state->model_name, state->slot_id);
                     state->finish_once(true, 499, "trailing_chunk_write_failed");
@@ -727,15 +761,14 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
                 }
                 state->finish_once(false, ec.status, "inference_error");
             } else {
-                const bool has_tool_calls = final_result && !final_result->tool_calls.empty();
-                const std::string finish_reason = has_tool_calls ? "tool_calls" :
-                    (final_result ? final_result->finish_reason : "stop");
+                const std::string finish_reason = final_result
+                    ? chat_finish_reason(*final_result, legacy_functions) : "stop";
                 std::string done = serialize_chat_stream_terminal(
                     id, stream_model, stream_created, finish_reason,
                     final_result ? final_result.get() : nullptr,
                     include_stream_usage, response_service_tier,
                     include_stream_obfuscation);
-                if (!sink.write(done.data(), done.size())) {
+                if (!send_role() || !sink.write(done.data(), done.size())) {
                     LOG_WARN("stream_abort", "model={} slot_id={} reason=done_write_failed",
                              state->model_name, state->slot_id);
                     state->finish_once(true, 499, "done_write_failed");

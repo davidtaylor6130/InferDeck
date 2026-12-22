@@ -70,7 +70,7 @@ void handle_responses(const httplib::Request& req, httplib::Response& resp,
         if (!acquired) return;
         auto observation = observe_request(req, resp, deps, "text", false);
         observation.live = acquired->live;
-    observation.queue_duration_ms = acquired->queue_duration_ms;
+        observation.queue_duration_ms = acquired->queue_duration_ms;
         observation.swap_load_duration_ms = acquired->swap_load_duration_ms;
         GenerationSession session(
             deps.coordinator, deps.metrics, deps.stats_db, deps.events,
@@ -194,15 +194,7 @@ void handle_responses(const httplib::Request& req, httplib::Response& resp,
                     state->session->finish_once(
                         false, error.status, "inference_error");
                 } else {
-                    if (result) {
-                        state->usage = {
-                            {"prompt_tokens", result->prompt_tokens},
-                            {"prompt_tokens_details", {
-                                {"cached_tokens", result->cached_prompt_tokens},
-                            }},
-                            {"completion_tokens", result->completion_tokens},
-                        };
-                    }
+                    state->result = result;
                     if (!finish_response_stream(*state, sink)) {
                         state->session->finish_once(
                             true, 499, "done_write_failed");

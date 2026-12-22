@@ -1,6 +1,7 @@
 #include "gateway/generation_session.hpp"
 
 #include "foundation/logging.hpp"
+#include "gateway/openai_error.hpp"
 #include "gateway/routes.hpp"
 
 #include <chrono>
@@ -20,7 +21,30 @@ std::size_t delta_size(const model::InferenceDelta& delta) {
         size += call.id.size() + call.type.size() + call.function_name.size() +
                 call.function_arguments.size();
     }
+    for (const auto& token : delta.logprobs) {
+        size += token.token.size() + token.bytes.size();
+        for (const auto& candidate : token.top_logprobs) {
+            size += candidate.token.size() + candidate.bytes.size();
+        }
+    }
     return size;
+}
+
+model::InferenceResult partial_result(const observability::LiveRequest& live) {
+    model::InferenceResult result;
+    result.finish_reason.clear();
+    result.duration_ms = std::chrono::duration<float, std::milli>(
+        std::chrono::steady_clock::now() - live.started).count();
+    if (live.progress) {
+        result.prompt_tokens = live.progress->processed_tokens.load();
+        result.cached_prompt_tokens = live.progress->cached_tokens.load();
+        result.completion_tokens = live.progress->output_tokens.load();
+        result.prompt_duration_ms =
+            static_cast<float>(live.progress->prompt_ms.load());
+        result.generation_duration_ms =
+            static_cast<float>(live.progress->generation_ms.load());
+    }
+    return result;
 }
 
 }
@@ -150,8 +174,11 @@ void GenerationSession::finish_once(bool aborted_stream, int fallback_status,
                                     const std::string& reason) {
     bool expected = false;
     if (!cleanup_done.compare_exchange_strong(expected, true)) return;
-    aborted_stream = aborted_stream || aborted.load();
-    if (aborted_stream) aborted.store(true);
+    {
+        std::lock_guard lock(mtx);
+        aborted_stream = aborted_stream || aborted.load();
+        if (aborted_stream) aborted.store(true);
+    }
     cv.notify_all();
     if (inference_thread.joinable()) {
         if (inference_thread.get_id() == std::this_thread::get_id()) {
@@ -163,10 +190,12 @@ void GenerationSession::finish_once(bool aborted_stream, int fallback_status,
 
     std::shared_ptr<model::InferenceResult> result;
     bool error = false;
+    foundation::ErrorCode failure = foundation::ErrorCode::Internal;
     {
         std::lock_guard lock(mtx);
         result = final_result;
         error = inference_error;
+        failure = error_code;
     }
     int status = fallback_status;
     if (result && !aborted_stream && !error) {
@@ -176,9 +205,20 @@ void GenerationSession::finish_once(bool aborted_stream, int fallback_status,
     } else {
         status = aborted_stream ? 499
             : (error && fallback_status < 400 ? 500 : fallback_status);
+        if (observation.error_code.empty()) {
+            if (aborted_stream) {
+                observation.error_code =
+                    fallback_status >= 500 ? reason : "cancelled";
+            } else {
+                observation.error_code =
+                    error ? map_openai_error(failure).code : reason;
+            }
+        }
         record_request(metrics, stats_db, events, requested_model,
-                       result ? *result : model::InferenceResult{}, status, slot_id,
-                       0.0, 0, model_name, observation);
+                       result ? *result
+                           : observation.live ? partial_result(*observation.live)
+                                              : model::InferenceResult{},
+                       status, slot_id, 0.0, 0, model_name, observation);
     }
     if (observation.live) observation.live->finished.store(true);
     LOG_INFO("stream_recorded", "model={} slot_id={} status={} reason={}",

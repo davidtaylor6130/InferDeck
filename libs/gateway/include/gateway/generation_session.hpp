@@ -49,6 +49,7 @@ public:
     std::condition_variable cv;
     std::deque<model::InferenceDelta> delta_queue;
     std::size_t pending_bytes{0};
+    bool role_sent{false};
     bool inference_done{false};
     bool inference_error{false};
     foundation::ErrorCode error_code{foundation::ErrorCode::Internal};

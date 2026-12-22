@@ -4,7 +4,7 @@
 
 #include <string>
 
-using inferdeck::gateway::StreamingSanitizer;
+using inferdeck::gateway::InferenceDeltaUtf8Buffer;
 using inferdeck::gateway::Utf8StreamBuffer;
 
 TEST_CASE("Utf8StreamBuffer: complete text passes through", "[sanitizer][utf8]") {
@@ -36,72 +36,22 @@ TEST_CASE("Utf8StreamBuffer: malformed and incomplete bytes are not dropped", "[
     REQUIRE(buffer.empty());
 }
 
-TEST_CASE("StreamingSanitizer: plain text passes through", "[sanitizer]") {
-    StreamingSanitizer s;
-    REQUIRE(s.on_token("Hello world") == "Hello world");
-    REQUIRE(s.total_raw() == 11);
-    REQUIRE(s.total_clean() == 11);
-}
+TEST_CASE("InferenceDeltaUtf8Buffer: logprobs survive a split character", "[sanitizer][utf8][logprobs]") {
+    InferenceDeltaUtf8Buffer buffer;
+    inferdeck::model::InferenceDelta first;
+    first.content = std::string("\xe2\x82", 2);
+    first.logprobs.push_back({"a", -0.5f, {0xe2, 0x82}, {}});
+    inferdeck::model::InferenceDelta second;
+    second.content = std::string("\xac", 1);
+    second.logprobs.push_back({"b", -0.25f, {0xac}, {}});
 
-TEST_CASE("StreamingSanitizer: empty token emits nothing", "[sanitizer]") {
-    StreamingSanitizer s;
-    REQUIRE(s.on_token("").empty());
-    REQUIRE(s.total_raw() == 0);
-}
+    CHECK(buffer.on_delta(first).logprobs.empty());
+    const auto joined = buffer.on_delta(second);
+    CHECK(joined.content == std::string("\xe2\x82\xac", 3));
+    REQUIRE(joined.logprobs.size() == 2);
+    CHECK(joined.logprobs[0].token == "a");
+    CHECK(joined.logprobs[1].token == "b");
 
-TEST_CASE("StreamingSanitizer: <think>...</think> block is suppressed", "[sanitizer]") {
-    StreamingSanitizer s;
-    std::string out = s.on_token("Hello <think>secret</think> world");
-    out += s.finish();
-    REQUIRE(out == "Hello  world");
-    REQUIRE(s.think_depth() == 0);
-}
-
-TEST_CASE("StreamingSanitizer: thinking suppressed across tokens", "[sanitizer][streaming]") {
-    StreamingSanitizer s;
-    REQUIRE(s.on_token("Hello ") == "Hello ");
-    REQUIRE(s.on_token("<think>se").empty());
-    REQUIRE(s.think_depth() == 1);
-    REQUIRE(s.on_token("cret</think>").empty());
-    REQUIRE(s.think_depth() == 0);
-    REQUIRE(s.on_token("world") == "world");
-}
-
-TEST_CASE("StreamingSanitizer: tag split across tokens is buffered", "[sanitizer][streaming]") {
-    StreamingSanitizer s;
-    REQUIRE(s.on_token("Hello <th") == "Hello ");
-    REQUIRE(s.on_token("ink>sec").empty());
-    REQUIRE(s.think_depth() == 1);
-    std::string out = s.on_token("ret</think> world");
-    REQUIRE(out == " world");
-}
-
-TEST_CASE("StreamingSanitizer: unterminated <think> is dropped at finish", "[sanitizer][streaming]") {
-    StreamingSanitizer s;
-    REQUIRE(s.on_token("abc<think>xyz") == "abc");
-    REQUIRE(s.on_token("123").empty());
-    REQUIRE(s.finish().empty());
-    REQUIRE(s.think_depth() == 0);
-}
-
-TEST_CASE("StreamingSanitizer: channel analysis block is suppressed", "[sanitizer]") {
-    StreamingSanitizer s;
-    std::string out = s.on_token("A<|channel|>analysis<|message|>hidden<|end|>B");
-    out += s.finish();
-    REQUIRE(out == "AB");
-    REQUIRE(s.channel_depth() == 0);
-}
-
-TEST_CASE("StreamingSanitizer: control tags are stripped", "[sanitizer]") {
-    StreamingSanitizer s;
-    std::string out = s.on_token("<|im_start|>assistant text here<|end|>");
-    out += s.finish();
-    REQUIRE(out == " text here");
-}
-
-TEST_CASE("StreamingSanitizer: bare angle bracket passes through", "[sanitizer]") {
-    StreamingSanitizer s;
-    std::string out = s.on_token("a < b and 2 > 1");
-    out += s.finish();
-    REQUIRE(out == "a < b and 2 > 1");
+    CHECK(buffer.on_delta(first).logprobs.empty());
+    CHECK(buffer.finish().logprobs.size() == 1);
 }

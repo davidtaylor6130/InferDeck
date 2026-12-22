@@ -133,7 +133,8 @@ foundation::Result<std::optional<std::string>> normalize_reasoning_request(
     std::optional<std::string> requested;
     bool supplied = false;
     bool explicit_kwarg = false;
-    if (body.contains("reasoning_effort")) {
+    if (body.contains("reasoning_effort") &&
+        !body["reasoning_effort"].is_null()) {
         supplied = true;
         if (!body["reasoning_effort"].is_string()) {
             return foundation::Err<std::optional<std::string>>(
@@ -202,13 +203,33 @@ foundation::Result<std::optional<std::string>> normalize_reasoning_request(
     return foundation::Ok(std::optional<std::string>{std::move(resolved)});
 }
 
-nlohmann::json delta_json(const model::InferenceDelta& delta) {
+std::string chat_finish_reason(const model::InferenceResult& result,
+                               bool legacy_functions) {
+    if (result.finish_reason == "length" || result.tool_calls.empty()) {
+        return result.finish_reason;
+    }
+    return legacy_functions ? "function_call" : "tool_calls";
+}
+
+nlohmann::json delta_json(const model::InferenceDelta& delta,
+                          bool legacy_functions) {
     nlohmann::json out = nlohmann::json::object();
     if (!delta.reasoning_text.empty()) {
         out["reasoning_content"] = delta.reasoning_text;
     }
     if (!delta.content.empty()) out["content"] = delta.content;
-    if (!delta.tool_calls.empty()) {
+    if (legacy_functions) {
+        model::ToolCallDelta merged;
+        for (const auto& tc : delta.tool_calls) {
+            if (tc.index != 0) continue;
+            merged.function_name += tc.function_name;
+            merged.function_arguments += tc.function_arguments;
+        }
+        auto call = tool_call_delta_json(merged);
+        if (call.contains("function")) {
+            out["function_call"] = std::move(call["function"]);
+        }
+    } else if (!delta.tool_calls.empty()) {
         out["tool_calls"] = nlohmann::json::array();
         for (const auto& tc : delta.tool_calls) {
             out["tool_calls"].push_back(tool_call_delta_json(tc));
@@ -218,21 +239,6 @@ nlohmann::json delta_json(const model::InferenceDelta& delta) {
         out["logprobs"] = token_logprobs_json(delta.logprobs);
     }
     return out;
-}
-
-std::size_t delta_size(const model::InferenceDelta& delta) {
-    std::size_t size = delta.content.size() + delta.reasoning_text.size();
-    for (const auto& call : delta.tool_calls) {
-        size += call.id.size() + call.type.size() + call.function_name.size() +
-                call.function_arguments.size();
-    }
-    for (const auto& token : delta.logprobs) {
-        size += token.token.size() + token.bytes.size();
-        for (const auto& candidate : token.top_logprobs) {
-            size += candidate.token.size() + candidate.bytes.size();
-        }
-    }
-    return size;
 }
 
 bool content_uses_vision(const nlohmann::json& content) {

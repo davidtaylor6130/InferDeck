@@ -101,18 +101,27 @@ bool response_input_uses_vision(const nlohmann::json& input) {
            response_input_uses_vision(input["content"]);
 }
 
-nlohmann::json response_usage(const nlohmann::json& chat_usage) {
-    const int input = chat_usage.value("prompt_tokens", 0);
-    const int output = chat_usage.value("completion_tokens", 0);
-    const int cached = chat_usage.value("prompt_tokens_details", nlohmann::json::object())
-        .value("cached_tokens", 0);
+nlohmann::json response_usage(const model::InferenceResult& result) {
     return {
-        {"input_tokens", input},
-        {"input_tokens_details", {{"cached_tokens", cached}}},
-        {"output_tokens", output},
-        {"output_tokens_details", {{"reasoning_tokens", 0}}},
-        {"total_tokens", input + output},
+        {"input_tokens", result.prompt_tokens},
+        {"input_tokens_details", {{"cached_tokens", result.cached_prompt_tokens}}},
+        {"output_tokens", result.completion_tokens},
+        {"output_tokens_details", {{"reasoning_tokens", std::clamp(
+            result.reasoning_tokens, 0, std::max(0, result.completion_tokens))}}},
+        {"total_tokens", result.prompt_tokens + result.completion_tokens},
     };
+}
+
+nlohmann::json request_field(const nlohmann::json& request, const char* field,
+                             nlohmann::json fallback) {
+    if (request.contains(field) && !request[field].is_null()) {
+        return request[field];
+    }
+    return fallback;
+}
+
+nlohmann::json incomplete_details() {
+    return {{"reason", "max_output_tokens"}};
 }
 
 bool responses_request_wants_logprobs(const nlohmann::json& request) {
@@ -186,35 +195,37 @@ nlohmann::json result_to_response(const model::InferenceResult& result,
             {"arguments", tool.function_arguments},
         });
     }
+    const bool incomplete = result.finish_reason == "length";
+    if (incomplete && !output.empty()) output.back()["status"] = "incomplete";
     auto response = nlohmann::json{
         {"id", response_id}, {"object", "response"},
-        {"created_at", created_at}, {"status", "completed"},
-        {"completed_at", static_cast<std::int64_t>(std::time(nullptr))},
+        {"created_at", created_at},
+        {"status", incomplete ? "incomplete" : "completed"},
         {"output_text", result.text},
         {"background", false}, {"conversation", nullptr},
         {"error", nullptr}, {"incomplete_details", nullptr},
-        {"instructions", request.value("instructions", nlohmann::json(nullptr))},
-        {"max_output_tokens", request.value("max_output_tokens", nlohmann::json(nullptr))},
+        {"instructions", request_field(request, "instructions", nullptr)},
+        {"max_output_tokens", request_field(request, "max_output_tokens", nullptr)},
         {"model", model_name}, {"output", output},
-        {"parallel_tool_calls", request.value("parallel_tool_calls", true)},
+        {"parallel_tool_calls", request_field(request, "parallel_tool_calls", true)},
         {"previous_response_id", nullptr},
-        {"reasoning", request.value("reasoning", nlohmann::json::object())},
+        {"reasoning", request_field(request, "reasoning", nlohmann::json::object())},
         {"service_tier", "default"}, {"store", false},
-        {"text", request.value("text", nlohmann::json{{"format", {{"type", "text"}}}})},
-        {"metadata", request.value("metadata", nlohmann::json::object())},
-        {"temperature", request.value("temperature", 1.0)},
-        {"top_p", request.value("top_p", 1.0)},
-        {"tools", request.value("tools", nlohmann::json::array())},
-        {"tool_choice", request.value("tool_choice", nlohmann::json("auto"))},
+        {"text", request_field(request, "text", nlohmann::json{{"format", {{"type", "text"}}}})},
+        {"metadata", request_field(request, "metadata", nlohmann::json::object())},
+        {"temperature", request_field(request, "temperature", 1.0)},
+        {"top_p", request_field(request, "top_p", 1.0)},
+        {"tools", request_field(request, "tools", nlohmann::json::array())},
+        {"tool_choice", request_field(request, "tool_choice", "auto")},
         {"truncation", "disabled"},
-        {"usage", {
-            {"input_tokens", result.prompt_tokens},
-            {"input_tokens_details", {{"cached_tokens", result.cached_prompt_tokens}}},
-            {"output_tokens", result.completion_tokens},
-            {"output_tokens_details", {{"reasoning_tokens", 0}}},
-            {"total_tokens", result.prompt_tokens + result.completion_tokens},
-        }},
+        {"usage", response_usage(result)},
     };
+    if (incomplete) {
+        response["incomplete_details"] = incomplete_details();
+    } else {
+        response["completed_at"] =
+            static_cast<std::int64_t>(std::time(nullptr));
+    }
     return response;
 }
 
@@ -246,7 +257,7 @@ struct ResponsesStreamState {
     std::string reasoning;
     std::vector<inference::TokenLogprob> logprobs;
     std::map<std::size_t, ToolStreamState> tools;
-    nlohmann::json usage = nlohmann::json::object();
+    std::shared_ptr<model::InferenceResult> result;
 };
 
 nlohmann::json stream_response_object(const ResponsesStreamState& state,
@@ -259,22 +270,26 @@ nlohmann::json stream_response_object(const ResponsesStreamState& state,
         {"output_text", state.text},
         {"background", false}, {"conversation", nullptr},
         {"error", error}, {"incomplete_details", nullptr},
-        {"instructions", state.request.value("instructions", nlohmann::json(nullptr))},
-        {"max_output_tokens", state.request.value("max_output_tokens", nlohmann::json(nullptr))},
+        {"instructions", request_field(state.request, "instructions", nullptr)},
+        {"max_output_tokens", request_field(state.request, "max_output_tokens", nullptr)},
         {"model", state.model}, {"output", std::move(output)},
-        {"parallel_tool_calls", state.request.value("parallel_tool_calls", true)},
+        {"parallel_tool_calls", request_field(state.request, "parallel_tool_calls", true)},
         {"previous_response_id", nullptr},
-        {"reasoning", state.request.value("reasoning", nlohmann::json::object())},
+        {"reasoning", request_field(state.request, "reasoning", nlohmann::json::object())},
         {"service_tier", "default"}, {"store", false},
-        {"text", state.request.value("text", nlohmann::json{{"format", {{"type", "text"}}}})},
-        {"metadata", state.request.value("metadata", nlohmann::json::object())},
-        {"temperature", state.request.value("temperature", 1.0)},
-        {"top_p", state.request.value("top_p", 1.0)},
-        {"tools", state.request.value("tools", nlohmann::json::array())},
-        {"tool_choice", state.request.value("tool_choice", nlohmann::json("auto"))},
+        {"text", request_field(state.request, "text", nlohmann::json{{"format", {{"type", "text"}}}})},
+        {"metadata", request_field(state.request, "metadata", nlohmann::json::object())},
+        {"temperature", request_field(state.request, "temperature", 1.0)},
+        {"top_p", request_field(state.request, "top_p", 1.0)},
+        {"tools", request_field(state.request, "tools", nlohmann::json::array())},
+        {"tool_choice", request_field(state.request, "tool_choice", "auto")},
         {"truncation", "disabled"},
-        {"usage", response_usage(state.usage)},
+        {"usage", response_usage(
+            state.result ? *state.result : model::InferenceResult{})},
     };
+    if (status == "incomplete") {
+        response["incomplete_details"] = incomplete_details();
+    }
     if (status == "completed") {
         response["completed_at"] =
             static_cast<std::int64_t>(std::time(nullptr));
@@ -407,6 +422,10 @@ bool apply_generation_delta(ResponsesStreamState& state,
         state, sink, state.session->utf8.on_delta(source));
 }
 
+bool response_incomplete(const ResponsesStreamState& state) {
+    return state.result && state.result->finish_reason == "length";
+}
+
 nlohmann::json completed_stream_output(const ResponsesStreamState& state) {
     std::vector<std::pair<int, nlohmann::json>> indexed;
     if (state.reasoning_index) {
@@ -440,6 +459,9 @@ nlohmann::json completed_stream_output(const ResponsesStreamState& state) {
     std::sort(indexed.begin(), indexed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     nlohmann::json output = nlohmann::json::array();
     for (auto& [_, item] : indexed) output.push_back(std::move(item));
+    if (response_incomplete(state) && !output.empty()) {
+        output.back()["status"] = "incomplete";
+    }
     return output;
 }
 
@@ -492,9 +514,11 @@ bool finish_response_stream(ResponsesStreamState& state, httplib::DataSink& sink
         })) return false;
     }
     state.completed = true;
+    const std::string status =
+        response_incomplete(state) ? "incomplete" : "completed";
     return emit_response_event(state, sink, {
-        {"type", "response.completed"},
-        {"response", stream_response_object(state, "completed", output)},
+        {"type", "response." + status},
+        {"response", stream_response_object(state, status, output)},
     });
 }
 

@@ -35,11 +35,25 @@ and return `unsupported_capability` without queueing or admission.
 Internal cancellation accounting is never substituted directly for an HTTP
 status.
 
+Null means absent only where the pinned schema marks a field nullable. For
+example, `max_tokens`, `reasoning_effort`, and `logprobs` accept null, while
+Chat `tools`, message `tool_calls`, and Embeddings `encoding_format` reject it.
+A field of the wrong JSON type is a 400 error, and so is a JSON body nested
+deeper than 128 levels.
+
+Failed and cancelled requests are recorded with an `error_code` and the tokens
+the runtime had reported by then. When an automatic model load fails, the
+response carries the load's own code, such as `swap_failed`, `swap_timeout`, or
+`maintenance_mode`. `slot_timeout` means the queue wait expired.
+
 Chat streaming emits OpenAI chat completion chunks and terminates with exactly
-`data: [DONE]`. Chat and Responses streams include randomized `obfuscation` by
+`data: [DONE]`. The first chunk carries only `{"role":"assistant"}`, once per
+choice, even when the output is empty. A stream that fails before any output
+contains only the error frame and `data: [DONE]`. Chat and Responses streams
+include randomized `obfuscation` by
 default and honor `stream_options.include_obfuscation: false`. Responses
 streaming emits typed Responses events from the
-canonical output stream and one terminal completion event. A disconnect
+canonical output stream and one terminal event. A disconnect
 requests native cancellation, completes request accounting once, releases its
 slot once, and does not retain response state.
 
@@ -90,7 +104,12 @@ penalty sampler inputs.
 `logit_bias`, token `logprobs`, and `top_logprobs` map to native llama.cpp
 sampling data and are returned in OpenAI Chat output shapes. Deprecated
 function fields and function-role history translate to canonical function tools.
-`prompt_cache_key` provides stable native cache affinity.
+A request that uses `functions` receives a single `function_call` and the
+`function_call` finish reason instead of `tool_calls`.
+`finish_reason` is `length` whenever the token limit ended the output, even if
+tool calls were already produced.
+`prompt_cache_key` provides stable native cache affinity. A valid
+`X-InferDeck-Voice-Session` header takes precedence over it.
 
 The response `model` is the requested public identity, including an alias, in
 both streamed and non-streamed output; the resolved backend identity remains
@@ -106,7 +125,8 @@ complete Open WebUI advanced request set without adding routes or response
 fields to the pinned OpenAI contract. `num_ctx` is a native per-request context
 ceiling and cannot exceed the selected model's configured context.
 `num_predict`, `top_k`, `min_p`, repetition controls, Mirostat controls,
-`think`, and `format` map to canonical native generation settings. Load-time
+`think`, and `format` map to canonical native generation settings. A string
+`think` value is used as `reasoning_effort` when that field is absent. Load-time
 hints such as `num_batch`, `num_thread`, `num_gpu`, `use_mmap`, and
 `use_mlock` are type-validated compatibility hints; model loading remains
 owned by InferDeck's configured single-process runtime. Unknown request fields
@@ -120,7 +140,9 @@ runtime limits. Input is capped at 4096 Unicode characters, speed must be from
 and `stream_format: audio` is supported. Empty instructions are a harmless
 default. Non-empty instructions, SSE speech events, and response formats that a
 selected native model cannot produce return `unsupported_capability` after
-model resolution and before slot admission.
+model resolution and before slot admission. Synthesis failures before the first
+audio byte return an OpenAI error. A later failure closes the connection without
+the final chunk, so truncated audio is never reported as complete.
 
 POST /v1/audio/transcriptions accepts one file and one model plus language,
 prompt, temperature, response format, `stream: false`, and segment timestamp
@@ -161,7 +183,13 @@ POST /v1/responses decodes directly into the canonical inference domain. It
 does not construct a Chat Completions request or call the Chat adapter.
 String and item-array inputs preserve developer/system roles, function calls,
 function-call outputs, text/image content, tools, sampling, reasoning effort,
-and structured-output configuration.
+and structured-output configuration. `reasoning` input items become the
+reasoning of the assistant message or function call that follows them. Items
+with `encrypted_content` return a capability error.
+
+A response stopped by the token limit has status `incomplete` and
+`incomplete_details.reason` set to `max_output_tokens`; its stream ends with
+`response.incomplete`. `reasoning_tokens` reports the runtime's count.
 
 InferDeck is stateless: store and background are accepted natively as false.
 Conversation state, previous-response continuation, hosted prompts, background
