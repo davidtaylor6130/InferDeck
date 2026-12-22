@@ -22,7 +22,7 @@ import { SlidingIndicator, useSlidingIndicator } from './components/motion';
 import { COST_STORAGE_KEY, hasLegacyPriceOverrides, type ModelCostConfig } from './cost';
 import { isDictationModel, modelNameLooksLikeDictation, sectionLabel } from './dashboardSections';
 import { GatewayProvider, useGateway, useGatewayStats } from './gateway';
-import { guardNavigation } from './navigationGuard';
+import { guardNavigation, markEntryShown } from './navigationGuard';
 import { ApiSettingsPage } from './pages/ApiSettingsPage';
 import { FutureWorkspacePage } from './pages/FutureWorkspacePage';
 import { ImagePage } from './pages/ImagePage';
@@ -70,7 +70,9 @@ const Shell: React.FC = () => {
   routeRef.current = route;
 
   useEffect(() => {
+    markEntryShown();
     const show = (next: Route) => {
+      markEntryShown();
       const previous = routeRef.current;
       const doc = document as Document & { startViewTransition?: (update: () => void) => unknown };
       const depthChange = routeDepth(next) - routeDepth(previous);

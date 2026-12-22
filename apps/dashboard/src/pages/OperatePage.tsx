@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useFeedback, type ConfirmOptions } from '../components/Feedback';
 import { ChevronRightIcon } from '@heroicons/react/20/solid';
 import { parseDocument } from 'yaml';
@@ -253,6 +253,11 @@ export const ModelSettingsPanel: React.FC<{
   const benchmarkRunning =
     benchmark?.state === 'running' || benchmark?.state === 'cancelling';
   useLeaveGuard(dirty, DISCARD_EDITS);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -388,7 +393,7 @@ export const ModelSettingsPanel: React.FC<{
       title: `Benchmark ${model.id}?`,
       detail: 'GPU model requests pause while InferDeck measures up to three profiles. The previous model is restored afterwards.',
       confirmLabel: 'Start benchmark',
-    })) return;
+    }) || !mounted.current) return;
     setOptimizing(true);
     setBenchmark(null);
     setMessage('');
@@ -451,7 +456,10 @@ export const ModelSettingsPanel: React.FC<{
   }, [benchmarkRunning]);
 
   const save = async () => {
-    if (!config) return;
+    if (!config) {
+      setMessage('The current configuration could not be read. Reload the page before saving.');
+      return;
+    }
     const profileYaml = config.activeYaml || config.yaml;
     const configuring = Object.keys(staged).length > 0;
     if (configuring && yaml !== profileYaml) {
@@ -468,10 +476,9 @@ export const ModelSettingsPanel: React.FC<{
         setDirty(false);
         const applied = await waitForActiveConfig(configured.activeRevision).catch(async (error: unknown) => {
           const current = await getConfig().catch(() => null);
-          if (current) {
-            setConfig(current);
-            setYaml(current.activeYaml || current.yaml);
-          }
+          // Without the new document the next save would send an old revision, so ask for a reload instead.
+          setConfig(current);
+          if (current) setYaml(current.activeYaml || current.yaml);
           throw error;
         });
         setConfig(applied);
