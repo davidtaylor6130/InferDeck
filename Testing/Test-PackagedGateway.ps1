@@ -20,6 +20,12 @@ if ($Port -lt 1024 -or $Port -gt 65535) { throw "Invalid isolated port: $Port" }
 if (Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue) { throw "Port $Port is already occupied" }
 $gatewayPath = (Resolve-Path -LiteralPath $Gateway).Path
 $packageRoot = Split-Path -Parent $gatewayPath
+# Data files the gateway reads relative to its working directory.
+foreach ($name in @('pricing.json', 'model-bundles.json')) {
+    $dataPath = Join-Path $packageRoot "data\$name"
+    if (!(Test-Path -LiteralPath $dataPath -PathType Leaf)) { throw "Package data file is missing: $dataPath" }
+    Get-Content -LiteralPath $dataPath -Raw | ConvertFrom-Json | Out-Null
+}
 $staticRoot = Join-Path $packageRoot 'static'
 $indexPath = Join-Path $staticRoot 'index.html'
 if (!(Test-Path -LiteralPath $staticRoot -PathType Container)) { throw "Package static directory is missing: $staticRoot" }

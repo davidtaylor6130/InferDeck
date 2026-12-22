@@ -221,5 +221,4 @@ install(TARGETS inferdeck-gateway
 install(FILES config/gateway.yml DESTINATION config)
 install(DIRECTORY config/templates/ DESTINATION config/templates)
 install(DIRECTORY apps/inferdeck-gateway/static/ DESTINATION static)
-install(FILES data/pricing.json DESTINATION data)
-install(DIRECTORY ops/ DESTINATION ops FILES_MATCHING PATTERN "*.ps1")
+install(FILES data/pricing.json data/model-bundles.json DESTINATION data)

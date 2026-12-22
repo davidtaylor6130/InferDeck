@@ -27,7 +27,6 @@ async function ask(messages, label) {
         model: MODEL,
         stream: false,
         max_tokens: 32,
-        chat_template_kwargs: { enable_thinking: false },
         messages,
       }),
       signal: deadline.signal,
