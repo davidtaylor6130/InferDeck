@@ -337,7 +337,7 @@ inline foundation::Result<void> validate_config_text(const std::string& text) {
         (void)decode_config(root);
         return foundation::Ok();
     } catch (const std::exception& error) {
-        return foundation::Err<void>(foundation::ErrorCode::ParseError, error.what());
+        return foundation::Err<void>(foundation::ErrorCode::InvalidArgument, error.what());
     }
 }
 

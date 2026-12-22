@@ -150,7 +150,7 @@ private:
     foundation::Result<std::uint64_t> enqueue(
         std::vector<StoreFile> artifacts, const std::string& filename,
         const std::string& model_name, std::optional<StoreBundle> bundle);
-    foundation::Result<void> start(std::uint64_t id);
+    foundation::Result<void> start(std::uint64_t id, bool resuming = false);
     void worker_entry(std::uint64_t id,
                       const std::shared_ptr<std::atomic<bool>>& done) noexcept;
     foundation::Result<void> start_quantization(std::uint64_t id);
@@ -172,6 +172,9 @@ private:
     void prune_completed_jobs_locked();
     void prune_completed_quantizations_locked();
     void load_manifest();
+    foundation::Result<void> load_manifest_entry(
+        const std::filesystem::path& root, const std::string& name,
+        const nlohmann::json& entry);
     foundation::Result<void> save_manifest();
     foundation::Result<void> retire(const std::string& model_name, bool archive_artifact);
 
@@ -196,9 +199,18 @@ private:
     std::unordered_map<std::string, std::uint64_t> reserved_names_;
     std::unordered_set<std::uint64_t> committing_installs_;
     nlohmann::json installed_{nlohmann::json::object()};
+    /// Manifest entries that could not be loaded; saved back unchanged.
+    nlohmann::json unloaded_entries_{nlohmann::json::object()};
     std::mutex manifest_mutex_;
     std::uint64_t next_id_{1};
 };
+
+/// Moves a model file or folder to another drive: copies it beside destination,
+/// checks size and SHA-256 of every file, then removes the source. The source is
+/// untouched when anything fails before the copy is complete and verified.
+foundation::Result<void> move_artifact_by_copy(
+    const std::filesystem::path& source,
+    const std::filesystem::path& destination);
 
 nlohmann::json to_json(const StoreDownload& download);
 nlohmann::json to_json(const StoreQuantization& quantization);

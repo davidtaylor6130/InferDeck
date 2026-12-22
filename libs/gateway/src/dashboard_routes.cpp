@@ -49,7 +49,8 @@ namespace model = inferdeck::model;
 namespace observability = inferdeck::observability;
 namespace optimize = inferdeck::optimize;
 
-constexpr std::size_t max_dashboard_streams = 64;
+// Each stream holds a server worker, and the pool can be as small as 32.
+constexpr std::size_t max_dashboard_streams = 8;
 std::atomic<std::size_t> dashboard_streams{0};
 
 #include "dashboard_config_yaml.ipp"

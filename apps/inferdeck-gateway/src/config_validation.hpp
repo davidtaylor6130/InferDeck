@@ -751,7 +751,7 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
         }
         return foundation::Ok();
     } catch (const std::exception& error) {
-        return foundation::Err<void>(foundation::ErrorCode::ParseError, error.what());
+        return foundation::Err<void>(foundation::ErrorCode::InvalidArgument, error.what());
     }
 }
 

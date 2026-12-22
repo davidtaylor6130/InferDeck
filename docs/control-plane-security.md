@@ -214,9 +214,9 @@ Request policy is enforced before handlers:
 | `GET`, `HEAD`, `OPTIONS` | none | none |
 | control-plane mutation | 2 MiB | `application/json` when a body is present |
 | managed-client lease mutation | 2 MiB | `application/json` when a body is present |
-| OpenAI transcription | 26 MiB total, with a 25 MiB file | `multipart/form-data` |
+| OpenAI transcription | 200 MiB by default (`gateway.transcription_max_body_mb`) | `multipart/form-data` |
 | other OpenAI data-plane mutation | 16 MiB | `application/json` |
-| server hard ceiling | 26 MiB | endpoint rule still applies |
+| server hard ceiling | the larger of 16 MiB and the transcription limit | endpoint rule still applies |
 
 Empty control bodies remain valid only with the JSON media type. Authentication,
 `Content-Length`, endpoint limits, and media types are checked in the pre-routing
@@ -274,7 +274,7 @@ proves both modes over the real listener:
 - proxy-indicated loopback request: 401/403, never ambient authority;
 - unauthenticated declared 500 MB body: 401 before upload;
 - authenticated 17 MiB JSON body: 413 before upload;
-- authenticated 27 MiB multipart body: 413 before upload;
+- authenticated multipart body over the transcription limit: 413 before upload;
 - chunked JSON body: 411;
 - exact, mixed-case, unsupported, and duplicate `Expect` headers: 417;
 - eager 64 KiB unauthorized body: complete structured 401 without TCP reset;

@@ -86,7 +86,7 @@ bool secret_nodes_are_masked(const std::string& text) {
             for (const auto& field : section.second) {
                 if (!field.first.IsScalar()) continue;
                 const auto key = field.first.as<std::string>();
-                if (!secret_field(section_name, key)) continue;
+                if (!secret_field(section_name, key) || field.second.IsNull()) continue;
                 if (!field.second.IsScalar() ||
                     field.second.as<std::string>() != "__INFERDECK_SECRET__") {
                     return false;
@@ -108,7 +108,8 @@ std::string serialize_masked_config(const std::string& text) {
             const auto section_name = section.first.as<std::string>();
             for (auto field : section.second) {
                 if (!field.first.IsScalar()) continue;
-                if (secret_field(section_name, field.first.as<std::string>())) {
+                if (secret_field(section_name, field.first.as<std::string>()) &&
+                    !field.second.IsNull()) {
                     field.second = "__INFERDECK_SECRET__";
                 }
             }
@@ -125,7 +126,7 @@ std::string mask_config_secrets(std::string text) {
     for (const auto& [section, key] : std::array{
              std::pair{"auth", "token"}, std::pair{"control", "token"},
              std::pair{"model_store", "hf_token"}}) {
-        if (auto span = yaml_scalar_span(text, section, key)) {
+        if (auto span = yaml_scalar_span(text, section, key); span && span->begin != span->end) {
             text.replace(span->begin, span->end - span->begin,
                          "\"__INFERDECK_SECRET__\"");
         }
@@ -142,7 +143,7 @@ std::string restore_config_secrets(
              std::pair{"model_store", "hf_token"}}) {
         const auto submitted_span = yaml_scalar_span(submitted, section, key);
         const auto current_span = yaml_scalar_span(current, section, key);
-        if (!submitted_span || !current_span) continue;
+        if (!submitted_span || !current_span || current_span->begin == current_span->end) continue;
         const auto value = submitted.substr(
             submitted_span->begin, submitted_span->end - submitted_span->begin);
         if (value == "__INFERDECK_SECRET__" ||
@@ -175,12 +176,34 @@ std::string restore_config_secrets(
                     continue;
                 }
                 const auto replacement = current_root[section_name][key];
-                if (replacement) field.second = replacement.as<std::string>();
+                if (replacement) field.second = YAML::Clone(replacement);
             }
         }
         return YAML::Dump(submitted_root);
     } catch (...) {
         return submitted;
+    }
+}
+
+bool has_unresolved_config_secret(const std::string& text) {
+    if (text.find("__INFERDECK_SECRET__") == std::string::npos) return false;
+    try {
+        const auto root = YAML::Load(text);
+        if (!root || !root.IsMap()) return false;
+        for (const auto& section : root) {
+            if (!section.first.IsScalar() || !section.second.IsMap()) continue;
+            const auto section_name = section.first.as<std::string>();
+            for (const auto& field : section.second) {
+                if (field.first.IsScalar() && field.second.IsScalar() &&
+                    secret_field(section_name, field.first.as<std::string>()) &&
+                    field.second.as<std::string>() == "__INFERDECK_SECRET__") {
+                    return true;
+                }
+            }
+        }
+        return false;
+    } catch (...) {
+        return false;
     }
 }
 

@@ -671,6 +671,30 @@ public:
     }
 };
 
+class ShortThenCompleteTransport final : public SherpaBundleTransport {
+public:
+    foundation::Result<void> download(
+        const std::string&, const std::string&,
+        const std::filesystem::path& destination, std::uint64_t offset,
+        const std::function<bool(std::uint64_t)>& progress) override {
+        const int call = calls.fetch_add(1);
+        if (offset >= 4) {
+            return foundation::Err<void>(foundation::ErrorCode::Unavailable,
+                                         "model download responded 416");
+        }
+        const std::string content = "test";
+        const std::string bytes = call == 1 ? content.substr(0, 2) : content.substr(offset);
+        std::ofstream output(destination, std::ios::binary |
+                            (offset ? std::ios::app : std::ios::trunc));
+        output << bytes;
+        output.close();
+        (void)progress(offset + bytes.size());
+        return foundation::Ok();
+    }
+
+    std::atomic<int> calls{0};
+};
+
 class ResumableSherpaTransport final : public SherpaBundleTransport {
 public:
     foundation::Result<void> download(
@@ -1059,6 +1083,43 @@ TEST_CASE("Model store resumes a cancelled sherpa bundle as one job",
         CHECK(installed->state == "installed");
         CHECK(registry.has("resumed-model"));
         CHECK(std::filesystem::is_directory(installed->installed_path));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Model store keeps downloaded bundle files after a short download",
+          "[model-store][sherpa]") {
+    model::ModelRegistry registry;
+    model::BackendCoordinator coordinator(registry);
+    const auto root = test_root();
+    auto transport = std::make_unique<ShortThenCompleteTransport>();
+    auto* control = transport.get();
+    {
+        gateway::ModelStore store(root, "", coordinator, std::move(transport));
+        const auto install = store.install(
+            "owner/short", "__inferdeck_sherpa_bundle__", "sherpa_onnx",
+            "audio_transcription", "short-model");
+        REQUIRE(install);
+        const auto failed = wait_for_terminal(store, *install);
+        REQUIRE(failed);
+        CHECK(failed->state == "failed");
+        CHECK(failed->error.find("incomplete") != std::string::npos);
+        CHECK(control->calls.load() == 2);
+
+        const auto staging = root / "sherpa_onnx" / "owner_short" / "short-model.bundle.partial";
+        std::filesystem::path partial;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(staging)) {
+            if (entry.path().extension() == ".partial") partial = entry.path();
+        }
+        REQUIRE_FALSE(partial.empty());
+        std::ofstream(partial, std::ios::binary | std::ios::trunc) << "test";
+
+        REQUIRE(store.resume(*install));
+        const auto installed = wait_for_terminal(store, *install);
+        REQUIRE(installed);
+        INFO(installed->error);
+        CHECK(installed->state == "installed");
+        CHECK(control->calls.load() == 4);
     }
     std::filesystem::remove_all(root);
 }
@@ -1653,6 +1714,74 @@ TEST_CASE("Model store cannot resume into another job's name reservation",
     std::filesystem::remove_all(root);
 }
 
+TEST_CASE("Model store starts one worker for simultaneous resumes",
+          "[model-store]") {
+    model::ModelRegistry registry;
+    model::BackendCoordinator coordinator(registry);
+    const auto root = test_root();
+    auto transport = std::make_unique<RetryCollisionTransport>();
+    auto* control = transport.get();
+    {
+        gateway::ModelStore store(root, "", coordinator, std::move(transport));
+        const auto install = store.install(
+            "owner/text-GGUF", "model.gguf", "llama_cpp", "text", "resumed-twice");
+        REQUIRE(install);
+        REQUIRE(wait_for_terminal(store, *install));
+
+        std::atomic<bool> go{false};
+        std::atomic<int> accepted{0};
+        std::vector<std::thread> callers;
+        for (int index = 0; index < 4; ++index) {
+            callers.emplace_back([&] {
+                while (!go.load()) std::this_thread::yield();
+                if (store.resume(*install)) accepted.fetch_add(1);
+            });
+        }
+        go.store(true);
+        for (auto& caller : callers) caller.join();
+        control->release();
+        CHECK(accepted.load() == 1);
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Model store keeps valid models when one manifest entry is bad",
+          "[model-store]") {
+    const auto root = test_root();
+    std::filesystem::create_directories(root);
+    std::ofstream(root / "good.gguf", std::ios::binary) << "test";
+    const nlohmann::json bad = {{"path", 7}, {"note", "keep me"}};
+    std::ofstream(root / "installed.json") << nlohmann::json{
+        {"a-bad", bad},
+        {"good", {{"path", (root / "good.gguf").string()}, {"runtime", "llama_cpp"}}},
+        {"other", {{"path", (root / "good.gguf").string()}, {"runtime", "llama_cpp"}}},
+    }.dump();
+    {
+        model::ModelRegistry registry;
+        model::BackendCoordinator coordinator(registry);
+        gateway::ModelStore store(root, "", coordinator,
+                                  std::make_unique<SuccessfulTransport>());
+        CHECK(store.installed().contains("good"));
+        CHECK(store.installed().contains("other"));
+        CHECK_FALSE(store.installed().contains("a-bad"));
+        CHECK(registry.has("good"));
+#ifdef _WIN32
+        const auto install = store.install("owner/text-GGUF", "model.gguf",
+                                           "llama_cpp", "text", "new-model");
+        REQUIRE(install);
+        const auto job = wait_for_terminal(store, *install);
+        REQUIRE(job);
+        REQUIRE(job->state == "installed");
+        std::ifstream input(root / "installed.json", std::ios::binary);
+        const auto saved = nlohmann::json::parse(input);
+        CHECK(saved.contains("good"));
+        CHECK(saved.contains("new-model"));
+        CHECK(saved["a-bad"] == bad);
+#endif
+    }
+    std::filesystem::remove_all(root);
+}
+
 TEST_CASE("Model store aborts downloads exceeding validated size",
           "[model-store]") {
     model::ModelRegistry registry;
@@ -1771,6 +1900,31 @@ TEST_CASE("Model store archives and permanently deletes managed artifacts",
     }
     std::filesystem::remove_all(root);
 }
+
+#ifdef _WIN32
+TEST_CASE("Archiving by copy removes the source only after a verified copy",
+          "[model-store][retire]") {
+    const auto root = test_root();
+    const auto source = root / "source";
+    const auto destination = root / "archive" / "model";
+    std::filesystem::create_directories(source / "vae");
+    std::filesystem::create_directories(destination.parent_path());
+    std::ofstream(source / "model.gguf", std::ios::binary) << "weights";
+    std::ofstream(source / "vae" / "vae.gguf", std::ios::binary) << "vae";
+
+    std::filesystem::create_directories(destination);
+    CHECK_FALSE(gateway::move_artifact_by_copy(source, destination));
+    CHECK(std::filesystem::exists(source / "model.gguf"));
+    std::filesystem::remove(destination);
+
+    REQUIRE(gateway::move_artifact_by_copy(source, destination));
+    CHECK_FALSE(std::filesystem::exists(source));
+    CHECK(std::filesystem::file_size(destination / "model.gguf") == 7);
+    CHECK(std::filesystem::file_size(destination / "vae" / "vae.gguf") == 3);
+    CHECK_FALSE(std::filesystem::exists(root / "archive" / "model.partial"));
+    std::filesystem::remove_all(root);
+}
+#endif
 
 TEST_CASE("Model store discovers complete LTX video bundles only",
           "[model-store][catalogue][ltx]") {

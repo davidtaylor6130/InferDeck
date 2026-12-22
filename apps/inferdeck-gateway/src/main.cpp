@@ -83,7 +83,10 @@ httplib::Server* g_server = nullptr;
 std::atomic<inferdeck::model::BackendCoordinator*> g_coordinator{nullptr};
 inferdeck::provider::PluginLoadReport g_plugins;
 constexpr int runtime_reload_result = 75;
+constexpr int active_config_rejected_result = 76;
+std::string g_active_config_rejection;
 
+#include "request_tracking.ipp"
 #include "process_runtime.ipp"
 #include "dashboard_static.ipp"
 #include "profile_benchmark_runtime.ipp"
@@ -99,13 +102,19 @@ int run_gateway(const fs::path& config_path) {
 
     g_reload.store(false);
     g_default_model_loading.store(false);
-    const auto config_selection = load_config_with_active(config_path);
+    const auto config_selection = load_config_with_active(config_path, g_active_config_rejection);
     auto cfg = config_selection.config;
     const auto running_config_revision = config_revision(read_text_file(config_selection.loaded_path.string()));
     foundation::LogConfig lc;
     lc.level = parse_log_level(cfg.log_level);
     if (!cfg.log_file.empty()) lc.log_file = cfg.log_file;
-    foundation::Logger::instance().initialize(lc);
+    try {
+        foundation::Logger::instance().initialize(lc);
+    } catch (const std::exception& error) {
+        if (!config_selection.using_active) throw;
+        g_active_config_rejection = std::string("log file cannot be opened: ") + error.what();
+        return active_config_rejected_result;
+    }
     prune_rotated_service_logs("logs", 10);
 
     LOG_INFO("startup", "inferdeck-gateway {} revision={} dirty={} starting",
@@ -147,7 +156,7 @@ int run_gateway(const fs::path& config_path) {
     observability::GpuTelemetry gpu;
     observability::StatsDb stats_db(cfg.stats_db_path);
     fs::path media_history_parent =
-        fs::path(cfg.stats_db_path).parent_path();
+        foundation::expand_user_path(fs::path(cfg.stats_db_path)).parent_path();
     if (media_history_parent.empty()) {
         media_history_parent = "data";
     }
@@ -261,7 +270,7 @@ int run_gateway(const fs::path& config_path) {
                     {"lifetimeTokensOut", metrics.lifetime_tokens_out()},
                     {"avgTokensPerSecond", metrics.avg_tokens_per_second()},
                     {"uptimeSeconds", uptime_seconds()},
-                }.dump());
+                }.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
             }
             for (int i = 0; i < 10 && !stats_stop.load(); ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds{100});
@@ -282,6 +291,7 @@ int run_gateway(const fs::path& config_path) {
     const std::string dashboard_session_path =
         std::string(inferdeck::gateway::kControlApiBase) + "/dashboard/session";
 
+    std::atomic<int> responses_in_flight{0};
     DeadlineServer server(server_request_read_deadline, std::chrono::milliseconds{cfg.transcription_upload_timeout_ms});
     server.set_read_timeout(server_read_timeout);
     server.set_write_timeout(server_write_timeout);
@@ -305,7 +315,7 @@ int run_gateway(const fs::path& config_path) {
     };
     const auto proxy_indicated = [](const httplib::Request& req) {
         for (const char* header : {"Forwarded", "X-Forwarded-For", "X-Real-IP",
-                                   "X-Forwarded-Host", "Via"}) {
+                                   "X-Forwarded-Host", "X-Forwarded-Proto", "Via"}) {
             if (req.has_header(header)) return true;
         }
         return false;
@@ -327,8 +337,7 @@ int run_gateway(const fs::path& config_path) {
                                        httplib::Response& resp) {
         const auto id = request_id(header_value(req, "X-Request-Id"));
         resp.set_header("X-Request-Id", id);
-        LOG_INFO("http_request_begin", "request_id={} method={} path={}",
-                 id, req.method, req.path);
+        log_request_begin(req, id);
         const auto principal = classify_route(req.method, req.path);
         apply_cors(principal, req, resp);
         if (req.has_header("Expect")) {
@@ -336,11 +345,16 @@ int run_gateway(const fs::path& config_path) {
                         "Expect request headers are not supported");
             return httplib::Server::HandlerResponse::Handled;
         }
-        if (g_stop.load() || g_reload.load()) {
+        const bool draining_for_reload = g_reload.load() && principal != RoutePrincipal::ControlRead;
+        if (g_stop.load() || draining_for_reload) {
             resp.set_header("Retry-After", "1");
             write_error(resp, 503, "server_stopping",
                         "gateway shutdown or reload is in progress");
             return httplib::Server::HandlerResponse::Handled;
+        }
+        if (req.path != control_api_path("/events/stream")) {
+            resp.user_data.emplace(std::string(response_tracker_key),
+                                   std::make_shared<ResponseTracker>(responses_in_flight));
         }
         const bool disabled_derivative =
             req.path.starts_with(kOpenAIDerivativeBase) &&
@@ -421,8 +435,7 @@ int run_gateway(const fs::path& config_path) {
         auto id = resp.get_header_value("X-Request-Id");
         if (id.empty()) id = request_id(header_value(req, "X-Request-Id"));
         const int status = resp.status > 0 ? resp.status : 200;
-        LOG_INFO("http_response_committed", "request_id={} method={} path={} status={}",
-                 id, req.method, req.path, status);
+        log_response_committed(req, id, status);
     });
 
     RouteWrapper wrap = [&](httplib::Server::Handler handler) -> httplib::Server::Handler {
@@ -439,15 +452,23 @@ int run_gateway(const fs::path& config_path) {
             }
             try {
                 handler(req, resp);
+            } catch (const nlohmann::json::type_error& e) {
+                const auto id = resp.get_header_value("X-Request-Id");
+                LOG_ERROR("handler_json_type_error", "request_id={} what={}", id, e.what());
+                if (req.body.empty()) {
+                    write_error(resp, 500, "internal_error", "request could not be completed");
+                } else {
+                    write_error(resp, 400, "invalid_request", "a request field has the wrong JSON type");
+                }
             } catch (const std::exception& e) {
                 const auto id = resp.get_header_value("X-Request-Id");
                 LOG_ERROR("handler_exception", "request_id={} what={}", id, e.what());
-                if (resp.status == 0) resp.status = 500;
+                if (resp.status < 400) resp.status = 500;
                 write_error(resp, resp.status, "internal_error", "request could not be completed");
             } catch (...) {
                 const auto id = resp.get_header_value("X-Request-Id");
                 LOG_ERROR("handler_unknown_exception", "request_id={}", id);
-                if (resp.status == 0) resp.status = 500;
+                if (resp.status < 400) resp.status = 500;
                 write_error(resp, resp.status, "internal_error", "unknown exception");
             }
         };
@@ -597,13 +618,15 @@ int run_gateway(const fs::path& config_path) {
                wrap([&](const httplib::Request&,
                         httplib::Response& resp) {
         resp.set_content(
-            MetricsBuilder::build_live(metrics, gpu, uptime_seconds()).dump(),
+            MetricsBuilder::build_live(metrics, gpu, uptime_seconds())
+                .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace),
             "application/json");
     }));
     server.Get(control_api_pattern("/stats/history"),
                wrap([&](const httplib::Request&,
                         httplib::Response& resp) {
-        resp.set_content(MetricsBuilder::build_history(stats_db, 100).dump(),
+        resp.set_content(MetricsBuilder::build_history(stats_db, 100)
+                             .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace),
                          "application/json");
     }));
     server.Get(control_api_pattern("/health"),
@@ -621,11 +644,9 @@ int run_gateway(const fs::path& config_path) {
         [](const std::string& text) { return validate_config_text(text); },
         request_config_reload);
     DashboardDeps dash_deps{
-        deps, gpu, cfg.log_file, "data/pricing.json", config_path.string(),
-        config_selection.active_path.string(), running_config_revision,
+        deps, gpu, cfg.log_file, "data/pricing.json", running_config_revision,
         config_selection.using_active,
         config_selection.fallback_reason,
-        [](const std::string& text) { return validate_config_text(text); },
         request_config_reload,
         &model_store,
         uptime_seconds,
@@ -653,6 +674,7 @@ int run_gateway(const fs::path& config_path) {
                 std::this_thread::sleep_for(std::chrono::milliseconds{350});
                 if (reload_monitor_stop.load()) return;
                 if (g_default_model_loading.load()) continue;
+                drain_responses(responses_in_flight, [&] { return g_stop.load() || reload_monitor_stop.load(); });
                 server.stop();
                 return;
             }
@@ -700,6 +722,13 @@ int run_gateway(const fs::path& config_path) {
 
     if (!listen_ok) {
         LOG_ERROR("server_failed", "could not bind {}:{}", cfg.host, cfg.port);
+        if (!bound && config_selection.using_active) {
+            const auto base = load_config(config_path);
+            if (base.host != cfg.host || base.port != cfg.port) {
+                g_active_config_rejection = "could not bind " + cfg.host + ":" + std::to_string(cfg.port);
+                return active_config_rejected_result;
+            }
+        }
         return 1;
     }
 
@@ -761,6 +790,9 @@ int main(int argc, char** argv) {
             if (FILE* f = open_crash_log()) { fprintf(f, "fatal: %s\n", error.what()); fclose(f); }
             return 1;
         }
-        if (result != runtime_reload_result || g_stop.load()) return result;
+        if (g_stop.load()) return result;
+        if (result == active_config_rejected_result) continue;
+        if (result != runtime_reload_result) return result;
+        g_active_config_rejection.clear();
     }
 }

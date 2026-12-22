@@ -128,6 +128,11 @@
             write_error(resp, 503, "model_store_unavailable", "model store is unavailable");
             return;
         }
+        if (maintenance_mode_active(deps.gw)) {
+            write_error(resp, 409, "maintenance_mode",
+                        "models cannot change during quantization or benchmarking; try again when it finishes");
+            return;
+        }
         try {
             const auto body = nlohmann::json::parse(req.body);
             const std::string name = body.value("model", "");
@@ -137,8 +142,9 @@
             }
             // A store model brought under the configuration must leave it too,
             // or the next start would register an entry whose files are gone.
-            // The entry is restored when the store refuses the removal.
-            std::function<void()> restore_config = [] {};
+            // The entry is restored when the store refuses the removal, and the
+            // reload waits until the store has accepted it.
+            std::function<void()> restore_config;
             if (deps.config_repository) {
                 const auto snapshot = deps.config_repository->snapshot();
                 if (!snapshot) {
@@ -155,14 +161,23 @@
                     const auto written = deps.config_repository->transact_active(
                         snapshot->active_revision,
                         [&](const ConfigSnapshot&) -> foundation::Result<std::string> { return stripped; },
-                        [] {});
+                        [] {}, ConfigRepository::ReloadPolicy::Skip);
                     if (!written) {
                         write_error(resp, written.error().code == foundation::ErrorCode::AlreadyExists ? 409 : 500,
                                     "model_retire_failed", written.error().message);
                         return;
                     }
-                    restore_config = [&deps, revision = written->revision, original = current] {
-                        const auto restored = deps.config_repository->write_active(revision, original);
+                    restore_config = [&deps, revision = written->revision, original = current,
+                                      had_active = snapshot->has_active] {
+                        const auto restored = had_active
+                            ? deps.config_repository->transact_active(
+                                  revision,
+                                  [&](const ConfigSnapshot&) -> foundation::Result<std::string> {
+                                      return foundation::Ok(original);
+                                  },
+                                  [] {}, ConfigRepository::ReloadPolicy::Skip)
+                            : deps.config_repository->reset_active(
+                                  revision, ConfigRepository::ReloadPolicy::Skip);
                         if (!restored) {
                             foundation::LOG_ERROR("model_retire_config_restore_failed", "error={}",
                                                   restored.error().message);
@@ -174,10 +189,16 @@
                 ? deps.model_store->archive(name)
                 : deps.model_store->remove(name);
             if (!result) {
-                restore_config();
+                if (restore_config) restore_config();
                 const int status = result.error().code == foundation::ErrorCode::NotFound ? 404 : 409;
                 write_error(resp, status, "model_retire_failed", result.error().message);
                 return;
+            }
+            if (restore_config && deps.request_config_reload) {
+                const auto reloaded = deps.request_config_reload();
+                if (!reloaded) {
+                    foundation::LOG_WARN("model_retire_reload_failed", "error={}", reloaded.error().message);
+                }
             }
             write_json(resp, 200, {{"ok", true}});
         } catch (const std::exception& error) {
@@ -192,6 +213,11 @@
                                                                httplib::Response& resp) {
         if (!deps.config_repository || !deps.model_store) {
             write_error(resp, 503, "config_unavailable", "configuration repository is unavailable");
+            return;
+        }
+        if (maintenance_mode_active(deps.gw)) {
+            write_error(resp, 409, "maintenance_mode",
+                        "models cannot change during quantization or benchmarking; try again when it finishes");
             return;
         }
         try {
@@ -276,6 +302,11 @@
                                                                 httplib::Response& resp) {
         if (!deps.config_repository) {
             write_error(resp, 503, "config_unavailable", "configuration repository is unavailable");
+            return;
+        }
+        if (maintenance_mode_active(deps.gw)) {
+            write_error(resp, 409, "maintenance_mode",
+                        "models cannot change during quantization or benchmarking; try again when it finishes");
             return;
         }
         try {
