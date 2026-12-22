@@ -212,6 +212,11 @@ foundation::Result<void> move_artifact_by_copy(
     const std::filesystem::path& source,
     const std::filesystem::path& destination);
 
+/// Renames a model file or folder, or copies it when destination is on another drive.
+foundation::Result<void> move_artifact(
+    const std::filesystem::path& source,
+    const std::filesystem::path& destination);
+
 nlohmann::json to_json(const StoreDownload& download);
 nlohmann::json to_json(const StoreQuantization& quantization);
 

@@ -1917,11 +1917,32 @@ TEST_CASE("Archiving by copy removes the source only after a verified copy",
     CHECK(std::filesystem::exists(source / "model.gguf"));
     std::filesystem::remove(destination);
 
+    std::filesystem::create_directories(root / "archive" / "model.partial");
+    std::ofstream(root / "archive" / "model.partial" / "interrupted.gguf") << "x";
     REQUIRE(gateway::move_artifact_by_copy(source, destination));
+    CHECK_FALSE(std::filesystem::exists(destination / "interrupted.gguf"));
     CHECK_FALSE(std::filesystem::exists(source));
     CHECK(std::filesystem::file_size(destination / "model.gguf") == 7);
     CHECK(std::filesystem::file_size(destination / "vae" / "vae.gguf") == 3);
     CHECK_FALSE(std::filesystem::exists(root / "archive" / "model.partial"));
+    std::filesystem::remove_all(root);
+}
+#endif
+
+#ifdef _WIN32
+TEST_CASE("Model store moves a model folder to another drive",
+          "[.][model-store][cross-drive]") {
+    const char* other_drive = std::getenv("INFERDECK_TEST_OTHER_DRIVE");
+    if (!other_drive) SKIP("set INFERDECK_TEST_OTHER_DRIVE to a folder on another drive");
+    const auto root = test_root();
+    const auto source = root / "bundle";
+    const auto destination = std::filesystem::path(other_drive) / root.filename();
+    std::filesystem::create_directories(source);
+    std::ofstream(source / "model.gguf", std::ios::binary) << "weights";
+    REQUIRE(gateway::move_artifact(source, destination));
+    CHECK_FALSE(std::filesystem::exists(source));
+    CHECK(std::filesystem::file_size(destination / "model.gguf") == 7);
+    std::filesystem::remove_all(destination);
     std::filesystem::remove_all(root);
 }
 #endif

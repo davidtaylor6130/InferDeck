@@ -608,9 +608,18 @@ Result<void> install_new_file(const std::filesystem::path& source,
     return Ok();
 }
 
-bool is_cross_device_error(const std::error_code& error) {
+/// True when a failed rename needs a copy instead. Windows reports a folder on
+/// another drive as access denied, so the drives are compared as well.
+bool rename_needs_copy(const std::error_code& error,
+                       const std::filesystem::path& source,
+                       const std::filesystem::path& destination) {
+    if (!error) return false;
 #ifdef _WIN32
     if (error.category() == std::system_category() && error.value() == ERROR_NOT_SAME_DEVICE) return true;
+    if (source.root_name() != destination.root_name()) return true;
+#else
+    (void)source;
+    (void)destination;
 #endif
     return error == std::errc::cross_device_link;
 }
@@ -692,13 +701,14 @@ Result<void> move_artifact_by_copy(const std::filesystem::path& source,
     auto partial = destination;
     partial += ".partial";
     std::error_code error;
-    for (const auto& path : {destination, partial}) {
-        if (std::filesystem::exists(path, error) || error) {
-            return Err<void>(error ? ErrorCode::IoError : ErrorCode::AlreadyExists,
-                             error ? error.message()
-                                   : "archive destination already exists: " + path.string());
-        }
+    if (std::filesystem::exists(destination, error) || error) {
+        return Err<void>(error ? ErrorCode::IoError : ErrorCode::AlreadyExists,
+                         error ? error.message()
+                               : "archive destination already exists: " + destination.string());
     }
+    // Left by a copy that was interrupted; its source is still complete.
+    std::filesystem::remove_all(partial, error);
+    if (error) return Err<void>(ErrorCode::IoError, "cannot clear an unfinished archive copy: " + error.message());
     const auto discard_copy = [&partial](const std::string& message) {
         std::error_code ignored;
         std::filesystem::remove_all(partial, ignored);
@@ -716,6 +726,15 @@ Result<void> move_artifact_by_copy(const std::filesystem::path& source,
         foundation::LOG_WARN("model_archive_source_not_removed", "path={} error={}",
                              source.string(), error.message());
     }
+    return Ok();
+}
+
+Result<void> move_artifact(const std::filesystem::path& source,
+                           const std::filesystem::path& destination) {
+    std::error_code error;
+    std::filesystem::rename(source, destination, error);
+    if (rename_needs_copy(error, source, destination)) return move_artifact_by_copy(source, destination);
+    if (error) return Err<void>(ErrorCode::IoError, error.message());
     return Ok();
 }
 

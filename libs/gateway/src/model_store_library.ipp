@@ -98,12 +98,8 @@ Result<void> ModelStore::retire(const std::string& model_name, bool archive_arti
     }
     std::string failure;
     if (archive_artifact) {
-        std::filesystem::rename(path, archived_path, error);
-        if (is_cross_device_error(error)) {
-            error.clear();
-            const auto moved = move_artifact_by_copy(path, archived_path);
-            if (!moved) failure = moved.error().message;
-        }
+        const auto moved = move_artifact(path, archived_path);
+        if (!moved) failure = moved.error().message;
     } else if (std::filesystem::is_directory(path, error)) {
         if (std::filesystem::remove_all(path, error) == 0 && !error) {
             error = std::make_error_code(std::errc::io_error);

@@ -590,7 +590,8 @@ void handle_chat_completions(const httplib::Request& req, httplib::Response& res
                     "model does not support image input: " + model_name);
         return;
     }
-    if (body.contains("think") && body["think"].is_string() &&
+    if (model_info->reasoning.supported && body.contains("think") &&
+        body["think"].is_string() &&
         (!body.contains("reasoning_effort") ||
          body["reasoning_effort"].is_null())) {
         body["reasoning_effort"] = body["think"];
