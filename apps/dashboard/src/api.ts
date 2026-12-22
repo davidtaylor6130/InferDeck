@@ -41,12 +41,27 @@ export async function authenticateDashboard(token: string, remember = true): Pro
   }
 }
 
+let authenticationRequired: (() => void) | undefined;
+
+/** Called whenever the gateway answers 401, so an expired session opens sign-in from any request. */
+export function onAuthenticationRequired(handler: (() => void) | undefined): void {
+  authenticationRequired = handler;
+}
+
+function apiError(path: string, status: number, payload: unknown): ApiError {
+  if (status === 401) authenticationRequired?.();
+  const message = (payload as { error?: { message?: string } } | null)?.error?.message;
+  return new ApiError(status, message || `${path} responded ${status}`);
+}
+
+const readJson = (response: Response): Promise<unknown> => response.json().catch(() => ({}));
+
 async function getJson<T>(path: string, timeoutMs = 15_000, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     headers: { Accept: 'application/json' },
   });
-  if (!response.ok) throw new ApiError(response.status, `${path} responded ${response.status}`);
+  if (!response.ok) throw apiError(path, response.status, await readJson(response));
   return (await response.json()) as T;
 }
 
@@ -79,11 +94,11 @@ async function writeJson<T>(
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...headers },
     body: method === 'DELETE' || (method === 'POST' && body == null) ? undefined : JSON.stringify(body),
   });
-  const payload = (await response.json().catch(() => ({}))) as T & { error?: { message?: string } };
+  const payload = await readJson(response);
   if (!response.ok && !(method === 'POST' && response.status === 202)) {
-    throw new Error(payload?.error?.message || `${path} responded ${response.status}`);
+    throw apiError(path, response.status, payload);
   }
-  return payload;
+  return payload as T;
 }
 
 export interface ConfigDocument {
@@ -426,6 +441,7 @@ function normalizeModel(value: unknown): ModelInfo | null {
     family: asString(entry.family),
     runtime: asString(entry.runtime) ?? asString(inferdeck.runtime),
     runtime_available: asBoolean(entry.runtime_available) ?? asBoolean(inferdeck.runtime_available),
+    personal_default: asBoolean(entry.personal_default),
     modality: asString(entry.modality) ?? asString(inferdeck.modality),
     capabilities: asStringArray(entry.capabilities) ?? asStringArray(inferdeck.capabilities),
     context_size: asNumber(entry.context_size) ?? 0,
@@ -595,6 +611,11 @@ export function saveActiveConfig(yaml: string, revision: string): Promise<Config
   return putJson<ConfigApplyResult>(`${CONTROL_API_BASE}/config/active`, { yaml, revision });
 }
 
+/** The document as it stands once a save is accepted, so a failed reload wait cannot leave a stale revision behind. */
+export function savedConfig(config: ConfigDocument, yaml: string, revision: string): ConfigDocument {
+  return { ...config, activeYaml: yaml, activeRevision: revision, hasActiveProfile: true };
+}
+
 export function optimizeProfile(input: ProfileOptimizationInput): Promise<ProfileOptimizationResult> {
   return postJson<ProfileOptimizationResult>(`${CONTROL_API_BASE}/optimize/profile`, input);
 }
@@ -605,8 +626,8 @@ export function startProfileBenchmark(
   return postJson<ProfileBenchmarkSnapshot>(`${CONTROL_API_BASE}/optimize/benchmark`, input);
 }
 
-export function getProfileBenchmark(): Promise<ProfileBenchmarkSnapshot> {
-  return getJson<ProfileBenchmarkSnapshot>(`${CONTROL_API_BASE}/optimize/benchmark`);
+export function getProfileBenchmark(signal?: AbortSignal): Promise<ProfileBenchmarkSnapshot> {
+  return getJson<ProfileBenchmarkSnapshot>(`${CONTROL_API_BASE}/optimize/benchmark`, 15_000, signal);
 }
 
 export function cancelProfileBenchmark(): Promise<ProfileBenchmarkSnapshot> {
@@ -789,13 +810,8 @@ export async function generateImages(
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
-  const payload = (await response.json().catch(() => ({}))) as
-    Omit<ImageGenerationResult, 'jobId'> & {
-      error?: { message?: string };
-    };
-  if (!response.ok) {
-    throw new Error(payload.error?.message || `${path} responded ${response.status}`);
-  }
+  if (!response.ok) throw apiError(path, response.status, await readJson(response));
+  const payload = await readJson(response) as Omit<ImageGenerationResult, 'jobId'>;
   if (!Array.isArray(payload.data) || payload.output_format !== 'png') {
     throw new Error('InferDeck returned an invalid image generation response');
   }
@@ -816,12 +832,7 @@ export async function generateMusic(
     headers: { Accept: 'audio/wav, application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => ({}))) as {
-      error?: { message?: string };
-    };
-    throw new Error(payload.error?.message || `${path} responded ${response.status}`);
-  }
+  if (!response.ok) throw apiError(path, response.status, await readJson(response));
   const audio = await response.blob();
   if (audio.size === 0 || !audio.type.startsWith('audio/')) {
     throw new Error('InferDeck returned an invalid music generation response');
@@ -859,17 +870,14 @@ export async function generateVideo(
     headers: { Accept: 'video/mp4, video/x-msvideo, video/avi, application/octet-stream, application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({})) as { error?: { message?: string } };
-    throw new Error(payload.error?.message || `${path} responded ${response.status}`);
-  }
+  if (!response.ok) throw apiError(path, response.status, await readJson(response));
   const video = await response.blob();
   if (video.size === 0 || (video.type && video.type !== 'video/mp4' && video.type !== 'video/x-msvideo' && video.type !== 'video/avi' && video.type !== 'application/octet-stream')) {
     throw new Error('InferDeck returned an invalid video generation response');
   }
   return {
     video,
-    filename: response.headers.get('Content-Disposition')?.match(/filename="?([^";]+)"?/)?.[1] ?? 'inferdeck-video.mp4',
+    filename: response.headers.get('Content-Disposition')?.match(/filename="?([^";]+)"?/)?.[1] ?? (/avi|msvideo/.test(video.type) ? 'inferdeck-video.avi' : 'inferdeck-video.mp4'),
     jobId: responseInteger(response.headers.get('X-InferDeck-Job-Id')),
   };
 }
@@ -901,8 +909,8 @@ export async function decide(
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
-  const payload = await response.json().catch(() => ({})) as DecisionResponse & { error?: { message?: string } };
-  if (!response.ok) throw new Error(payload.error?.message || `${path} responded ${response.status}`);
+  if (!response.ok) throw apiError(path, response.status, await readJson(response));
+  const payload = await readJson(response) as DecisionResponse;
   if (!Array.isArray(payload.answers) || payload.answers.length !== input.questions.length) {
     throw new Error('InferDeck returned an invalid decision response');
   }

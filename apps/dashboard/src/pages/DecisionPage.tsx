@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { decide, type DecisionAnswer, type DecisionQuestion, type DecisionResponse } from '../api';
 import { Badge, Button, EmptyState, GroupList, Notice, PageHeader } from '../components/ui';
 import { useGateway } from '../gateway';
+import { LEAVE_GENERATION, useLeaveGuard } from '../navigationGuard';
 import type { ModelInfo } from '../types';
 
 type QuestionType = DecisionQuestion['type'];
@@ -111,6 +112,7 @@ export const DecisionPage: React.FC = () => {
     if (deciders.some(entry => entry.id === model)) return;
     setModel(deciders.find(entry => entry.runtime_available !== false)?.id ?? deciders[0]?.id ?? '');
   }, [deciders, model]);
+  useLeaveGuard(running, LEAVE_GENERATION);
   useEffect(() => () => controller.current?.abort(), []);
 
   const selected = deciders.find(entry => entry.id === model);

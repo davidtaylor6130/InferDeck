@@ -21,7 +21,7 @@ type Sort = { key: string; direction: 'asc' | 'desc' };
 /** Success-rate column shared by the request-counted usage pages. */
 export function successColumn<Row extends { requests: number }>(successful: (row: Row) => number): UsageColumn<Row> {
   const rate = (row: Row) => (row.requests ? successful(row) / row.requests : -1);
-  return { key: 'success', label: 'Success', value: rate, render: row => (row.requests ? `${(rate(row) * 100).toFixed(1)}%` : '—') };
+  return { key: 'success', label: 'Success', value: rate, render: row => (row.requests ? `${(rate(row) * 100).toFixed(1)}%` : 'N/A') };
 }
 
 /** Relative last-used column; never-used rows sort as oldest. */

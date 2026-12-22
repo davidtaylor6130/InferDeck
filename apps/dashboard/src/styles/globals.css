@@ -307,16 +307,9 @@ html[data-nav="section-prev"]::view-transition-new(page) {
   to { clip-path: inset(0 0 0 0); }
 }
 
-/* Loading placeholders shimmer. */
+/* Loading placeholders. */
 .skeleton {
-  background: linear-gradient(90deg, rgb(var(--fill)) 0%, rgb(var(--fill-strong)) 50%, rgb(var(--fill)) 100%);
-  background-size: 200% 100%;
-  animation: skeleton 1.4s ease-in-out infinite;
-}
-
-@keyframes skeleton {
-  from { background-position: 100% 0; }
-  to { background-position: -100% 0; }
+  background: rgb(var(--fill));
 }
 
 .tabular {
@@ -354,10 +347,6 @@ html[data-nav="section-prev"]::view-transition-new(page) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .skeleton {
-    animation: none;
-  }
-
   .chart-reveal {
     animation-name: fade-only;
   }

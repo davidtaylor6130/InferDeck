@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Panel, ProgressBar, SectionTitle } from './ui';
+import { useFeedback } from './Feedback';
+import { Button, NumberInput, Panel, ProgressBar, SectionTitle } from './ui';
 import {
   calculateSavings,
   loadCancelledSubscriptions,
@@ -27,6 +28,7 @@ const empty = (): CancelledSubscription => ({ id: newId(), name: '', monthlyCent
 type Draft = CancelledSubscription & { monthlyText: string };
 const toDraft = (value: CancelledSubscription): Draft => ({ ...value, monthlyText: (value.monthlyCents / 100).toFixed(2) });
 export const SubscriptionSavingsPanel: React.FC<{ apiCostsCents?: number }> = ({ apiCostsCents = 0 }) => {
+  const { confirm } = useFeedback();
   const [subscriptions, setSubscriptions] = useState(() => loadCancelledSubscriptions());
   const [draft, setDraft] = useState<Draft | null>(null);
   const [includeApiCosts, setIncludeApiCosts] = useState(() => loadIncludeApiCosts());
@@ -43,6 +45,10 @@ export const SubscriptionSavingsPanel: React.FC<{ apiCostsCents?: number }> = ({
   const persist = (next: CancelledSubscription[]) => {
     try { saveCancelledSubscriptions(next); setSubscriptions(next); setStorageError(''); return true; }
     catch (error) { setStorageError(error instanceof Error ? error.message : 'Unable to save subscription changes.'); return false; }
+  };
+  const remove = async (item: Pick<CancelledSubscription, 'id' | 'name'>) => {
+    if (!await confirm({ title: `Delete ${item.name}?`, detail: 'Its avoided payments no longer count toward your savings.', confirmLabel: 'Delete', destructive: true })) return;
+    persist(subscriptions.filter(value => value.id !== item.id));
   };
   const saveDraft = () => {
     if (!draft) return;
@@ -82,7 +88,7 @@ export const SubscriptionSavingsPanel: React.FC<{ apiCostsCents?: number }> = ({
               {summary.subscriptions.map(item => (
                 <div key={item.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <div className="min-w-0"><div className="truncate text-sm text-text-primary">{item.name}</div><div className="text-xs text-text-muted">{item.payments.length} avoided payment{item.payments.length === 1 ? '' : 's'} - {formatCurrency(item.monthlyCents / 100)} monthly</div></div>
-                  <div className="flex shrink-0 items-center gap-3"><span className="text-sm text-success-green">{formatCurrency(item.totalCents / 100)}</span><Button onClick={() => setDraft(toDraft(subscriptions.find(value => value.id === item.id)!))}>Edit</Button><Button tone="danger" onClick={() => persist(subscriptions.filter(value => value.id !== item.id))}>Delete</Button></div>
+                  <div className="flex shrink-0 items-center gap-3"><span className="text-sm text-success-green">{formatCurrency(item.totalCents / 100)}</span><Button onClick={() => setDraft(toDraft(subscriptions.find(value => value.id === item.id)!))}>Edit</Button><Button tone="danger" onClick={() => { void remove(item); }}>Delete</Button></div>
                 </div>
               ))}
             </div>
@@ -91,7 +97,7 @@ export const SubscriptionSavingsPanel: React.FC<{ apiCostsCents?: number }> = ({
         </div>
         <div className="rounded-md bg-deck-navy p-4">
           <div className="text-xs text-text-muted">Savings target</div>
-          <input aria-label="Savings target in USD" className="mt-1 h-9 w-full bg-elevated-slate px-2 text-sm text-text-primary" type="number" min="0" step="0.01" value={portfolio.breakEvenTarget} onChange={event => updateTarget(Number(event.target.value))} />
+          <NumberInput aria-label="Savings target in USD" className="mt-1 h-9 w-full bg-elevated-slate px-2 text-sm text-text-primary" min="0" step="0.01" value={portfolio.breakEvenTarget} onChange={updateTarget} />
           {summary.progressRatio !== null && <><div className="mt-3 flex justify-between text-xs"><span className="text-queue-blue">{Math.round(summary.progressRatio * 100)}% reached</span><span className="text-text-muted">{formatCurrency((summary.remainingCents ?? 0) / 100)} remaining</span></div><ProgressBar percent={summary.progressRatio * 100} tone="info" /></>}
           <label className="mt-4 flex items-center gap-2 text-xs text-text-muted"><input type="checkbox" checked={includeApiCosts} onChange={event => updateInclude(event.target.checked)} /> Count API-equivalent value toward this break-even target ({formatCurrency(apiCostsCents / 100)})</label>
         </div>

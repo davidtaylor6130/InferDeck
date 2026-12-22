@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { USAGE_RANGE_PHRASE, UsageHeader, UsageLineChart } from '../components/UsageCharts';
 import { Panel, SectionTitle } from '../components/ui';
 import { UsageTable, lastUsedColumn, successColumn, type UsageColumn } from '../components/UsageTable';
-import { TOKEN_RANGE_LABELS, type TokenRange } from '../cost';
+import { TOKEN_RANGE_LABELS, bucketLabel, type TokenRange } from '../cost';
 import {
   bucketUsageForSection,
   sectionLabel,
@@ -48,22 +48,30 @@ function aggregate(rows: MediaUsageRow[]): MediaAggregate {
   });
 }
 
-/** Picks the bucket granularity for a usage range. Shared with DecisionUsagePage. */
+/**
+ * Picks the buckets a usage range covers: the last 24 hours, the last 7 or 30 days, or the last 12
+ * months, all in UTC like the server's bucket keys. Shared with DecisionUsagePage.
+ */
 export function selectBuckets(
   range: TokenRange,
   monthly: MonthlyUsageRow[],
   daily: MonthlyUsageRow[],
   hourly: MonthlyUsageRow[],
+  now = new Date(),
 ): MonthlyUsageRow[] {
   const source = range === 'day'
     ? hourly
     : range === 'week' || range === 'month'
       ? daily
       : monthly;
-  const keys = Array.from(new Set(source.map(row => row.bucket))).sort();
-  const limit = range === 'week' ? 7 : range === 'year' ? 12 : 0;
-  const selected = limit ? new Set(keys.slice(-limit)) : new Set(keys);
-  return source.filter(row => selected.has(row.bucket));
+  const first: Record<TokenRange, string> = {
+    day: new Date(now.getTime() - 23 * 3_600_000).toISOString().slice(0, 13),
+    week: new Date(now.getTime() - 6 * 86_400_000).toISOString().slice(0, 10),
+    month: new Date(now.getTime() - 29 * 86_400_000).toISOString().slice(0, 10),
+    year: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1)).toISOString().slice(0, 7),
+    all: '',
+  };
+  return source.filter(row => row.bucket >= first[range]);
 }
 
 function groupByModel(rows: MediaUsageRow[]): MediaAggregate[] {
@@ -165,7 +173,7 @@ export const MediaGenerationUsagePage: React.FC<{ section: MediaSection }> = ({
       <Panel>
         <SectionTitle title="Request volume" aside={TOKEN_RANGE_LABELS[range]} />
         <UsageLineChart
-          labels={chart.labels}
+          labels={chart.labels.map(bucketLabel)}
           series={[{
             label,
             color: 'rgb(var(--series-1))',

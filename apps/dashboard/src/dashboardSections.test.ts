@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   bucketUsageForSection,
   modelsForSection,
+  preferredModel,
   usageForSection,
 } from './dashboardSections';
 import type { ModelInfo, MonthlyUsageRow, UsageRow } from './types';
@@ -74,5 +75,14 @@ describe('dashboard section data boundaries', () => {
     expect(usageForSection([usage('ace-step-v1.5')], models, 'llm')).toHaveLength(0);
     expect(usageForSection([usage('jev-style-2b')], models, 'decision')).toHaveLength(1);
     expect(usageForSection([usage('jev-style-2b')], models, 'llm')).toHaveLength(0);
+  });
+});
+
+describe('preferredModel', () => {
+  it('starts on the personal default unless its runtime is unavailable', () => {
+    const second = { ...models[1], personal_default: true };
+    expect(preferredModel([models[0], second])).toBe(second.id);
+    expect(preferredModel([models[0], { ...second, runtime_available: false }])).toBe(models[0].id);
+    expect(preferredModel([])).toBe('');
   });
 });

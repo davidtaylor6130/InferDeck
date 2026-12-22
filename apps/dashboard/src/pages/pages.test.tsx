@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { parseDocument } from 'yaml';
-import { GatewayContext, type GatewayValue } from '../gateway';
+import { GatewayContext, GatewayStatsContext, type GatewayStats, type GatewayValue } from '../gateway';
 import { OverviewPage, overviewStatus } from './OverviewPage';
 import { ModelsPage } from './ModelsPage';
 import { defaultStoreModelName, recommendFile } from './ModelStoreHubPanel';
@@ -11,7 +11,7 @@ import type { StoreFile } from '../api';
 import { OperatePage, setStaged, stageProfileOptimization } from './OperatePage';
 import type { ProfileOptimizationCandidate } from '../api';
 import { UsagePage } from './UsagePage';
-import { parseDashboardLogLine, SystemPage } from './SystemPage';
+import { healthHeadline, parseDashboardLogLine, SystemPage } from './SystemPage';
 import { FutureWorkspacePage } from './FutureWorkspacePage';
 import { ImagePage, mergeReferences } from './ImagePage';
 import { MusicPage } from './MusicPage';
@@ -81,9 +81,6 @@ const status: StatusPayload = {
 
 const value: GatewayValue = {
   connection: 'connected',
-  lastUpdatedAt: Date.now(),
-  stats,
-  statsHistory: [stats],
   status,
   models: [
     {
@@ -109,8 +106,12 @@ const value: GatewayValue = {
   unload: async () => null,
 };
 
-const renderWith = (node: React.ReactElement) =>
-  renderToStaticMarkup(<GatewayContext.Provider value={value}>{node}</GatewayContext.Provider>);
+const live: GatewayStats = { stats, statsHistory: [stats], lastUpdatedAt: Date.now() };
+
+const renderWith = (node: React.ReactElement, gateway = value) => renderToStaticMarkup(
+  <GatewayContext.Provider value={gateway}>
+    <GatewayStatsContext.Provider value={live}>{node}</GatewayStatsContext.Provider>
+  </GatewayContext.Provider>);
 
   it('uses the gateway video_generation modality for video history', () => {
     expect(VIDEO_JOB_MODALITIES).toContain('video_generation');
@@ -129,8 +130,8 @@ describe('pages', () => {
     expect(merged.dailyTokenUsageAllTime).toBe(true);
     expect(merged.dailyTokenUsage).toEqual(complete.dailyTokenUsage);
     expect(merged.queue.running).toBe(4);
-    const renderStatus = (payload: StatusPayload) => renderToStaticMarkup(
-      <GatewayContext.Provider value={{ ...value, status: payload }}><OverviewPage /></GatewayContext.Provider>);
+    const renderStatus = (payload: StatusPayload) =>
+      renderWith(<OverviewPage />, { ...value, status: payload });
     const apiValue = (html: string) => html.split('API-equivalent value')[1]?.split('</div>')[0];
     expect(apiValue(renderStatus(merged))).toBe(apiValue(renderStatus(complete)));
     expect(overviewStatus(null, recent)).toBe(recent);
@@ -159,7 +160,7 @@ describe('pages', () => {
   it('shows authenticated owners and measured per-slot progress without exposing secrets', () => {
     const progress = { id: 'request-1', model: 'qwen3.6-35b-a3b', requestedModel: 'Fast', apiKeyId: 'key-id', apiKeyName: 'n8n workflows', endpoint: '/v1/chat/completions', priority: 3, slotId: 0, startedUnixMs: 1, elapsedMs: 2500, phase: 'prefill' as const, promptTokens: 1000, processedTokens: 500, cachedTokens: 100, completionTokens: 0, promptTokensPerSecond: 200, tokensPerSecond: null };
     const fixture = { ...value, status: { ...status, queue: { ...status.queue, liveRequests: [progress, { ...progress, id: 'queued-2', slotId: -1, phase: 'waiting' as const, apiKeyName: 'UAM' }] } } };
-    const html = renderToStaticMarkup(<GatewayContext.Provider value={fixture}><OverviewPage /></GatewayContext.Provider>);
+    const html = renderWith(<OverviewPage />, fixture);
     expect(html).toContain('n8n workflows');
     expect(html).toContain('UAM');
     expect(html).toContain('PP tok/s');
@@ -391,6 +392,14 @@ describe('pages', () => {
     expect(music).toContain('aria-label="Per-model music usage cards"');
   });
 
+  it('never calls an unreachable gateway healthy', () => {
+    expect(healthHeadline('connected', true, []).text).toBe('Everything looks healthy.');
+    expect(healthHeadline('offline', true, []).tone).toBe('critical');
+    expect(healthHeadline('reconnecting', true, []).tone).toBe('critical');
+    expect(healthHeadline('connecting', false, []).text).toBe('Checking health.');
+    expect(healthHeadline('connected', true, ['System RAM is 95% full']).tone).toBe('warn');
+  });
+
   it('Health and alerts pages expose section-specific runtime health before raw logs', () => {
     const llm = renderWith(<SystemPage section="llm" />);
     const dictation = renderWith(<SystemPage section="dictation" />);
@@ -436,7 +445,7 @@ describe('pages', () => {
   it('shows who is using each slot on Home', () => {
     const request = { id: 'r1', model: 'qwen3.6-35b-a3b', requestedModel: 'qwen3.6-35b-a3b', apiKeyId: 'k', apiKeyName: 'OpenCode', endpoint: '/v1/chat/completions', priority: 5, slotId: 1, startedUnixMs: 1, elapsedMs: 4000, phase: 'generating' as const, promptTokens: 10, processedTokens: 10, cachedTokens: 0, completionTokens: 320, promptTokensPerSecond: 900, tokensPerSecond: 35.5 };
     const fixture = { ...value, status: { ...status, queue: { ...status.queue, liveRequests: [request] } } };
-    const html = renderToStaticMarkup(<GatewayContext.Provider value={fixture}><OverviewPage /></GatewayContext.Provider>);
+    const html = renderWith(<OverviewPage />, fixture);
     expect(html).toContain('Serving 1 request');
     expect(html).toContain('OpenCode');
     expect(html).toContain('Writing');

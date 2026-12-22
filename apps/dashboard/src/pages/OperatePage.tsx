@@ -1,16 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useFeedback } from '../components/Feedback';
+import { useFeedback, type ConfirmOptions } from '../components/Feedback';
 import { ChevronRightIcon } from '@heroicons/react/20/solid';
 import { parseDocument } from 'yaml';
 import {
-  cancelProfileBenchmark, configureStoreModel, getConfig, getOptimizationSchedule, getProfileBenchmark, saveActiveConfig,
+  cancelProfileBenchmark, configureStoreModel, getConfig, getOptimizationSchedule, getProfileBenchmark, saveActiveConfig, savedConfig,
   startProfileBenchmark, waitForActiveConfig,
   type ConfigDocument, type ProfileBenchmarkSnapshot, type ProfileOptimizationCandidate,
   type ScheduledOptimizationRecord,
 } from '../api';
 import {
-  Badge, Button, EmptyState, GroupHeader, GroupList, Notice, PageHeader, ProgressBar,
-  Readout, Segmented, Spinner, StatTile, Switch,
+  Badge, BusyMark, Button, EmptyState, GroupHeader, GroupList, Notice, NumberInput, PageHeader, ProgressBar,
+  Readout, Segmented, StatTile, Switch,
 } from '../components/ui';
 import {
   modalityLabel,
@@ -20,12 +20,21 @@ import {
   type DashboardSection,
 } from '../dashboardSections';
 import { useGateway } from '../gateway';
+import { useLeaveGuard } from '../navigationGuard';
+import { createPoller } from '../poller';
 import { modelHref, morphName, type ModelTab } from '../routes';
 import { stagger } from '../components/motion';
 import type { ModelInfo } from '../types';
 import { formatDuration, formatMb, formatTokenCount } from '../utils';
 import { MediaJobsPanel } from './MediaJobsPanel';
 import { ModelAliasPanel } from './ModelAliasPanel';
+
+const DISCARD_EDITS: ConfirmOptions = {
+  title: 'Discard unsaved changes?',
+  detail: 'Leaving this page drops the settings you have not saved.',
+  confirmLabel: 'Discard changes',
+  destructive: true,
+};
 
 const fieldClass = 'tabular h-8 w-full px-2.5 text-right text-sm sm:w-56';
 type ConfigValue = string | number | boolean | null;
@@ -77,7 +86,7 @@ export function stageProfileOptimization(
 }
 
 export const OperatePage: React.FC<{ section: DashboardSection }> = ({ section }) => {
-  const { models, status, stats, swap, swapTo, unload } = useGateway();
+  const { models, status, swap, swapTo, unload } = useGateway();
   const { toast } = useFeedback();
   const scopedModels = useMemo(() => modelsForSection(models, section), [models, section]);
   const usage = useMemo(
@@ -107,7 +116,6 @@ export const OperatePage: React.FC<{ section: DashboardSection }> = ({ section }
     setError('');
     const failure = await unload(model);
     if (failure) toast(`Couldn't unload ${model}`, { tone: 'critical', detail: failure });
-    else toast(`${model} unloaded`);
     setPending('');
   };
 
@@ -207,9 +215,8 @@ export const ModelSettingsPanel: React.FC<{
   section: DashboardSection;
   initialTab?: DialogTab;
 }> = ({ model, section, initialTab }) => {
-  const autoOptimize = initialTab === 'optimize';
   const { status } = useGateway();
-  const { toast } = useFeedback();
+  const { confirm, toast } = useFeedback();
   const [config, setConfig] = useState<ConfigDocument | null>(null);
   const [yaml, setYaml] = useState('');
   const [busy, setBusy] = useState(true);
@@ -217,7 +224,7 @@ export const ModelSettingsPanel: React.FC<{
   const [benchmark, setBenchmark] = useState<ProfileBenchmarkSnapshot | null>(null);
   const [dirty, setDirty] = useState(false);
   const [message, setMessage] = useState('');
-  const [autoStarted, setAutoStarted] = useState(false);
+  const [pollError, setPollError] = useState('');
   const [scheduleStatus, setScheduleStatus] = useState<ScheduledOptimizationRecord | null>(null);
   const [scheduleTimezone, setScheduleTimezone] = useState('server local time');
   const [tab, setTab] = useState<DialogTab>(section === 'llm' && initialTab ? initialTab : 'resources');
@@ -243,6 +250,9 @@ export const ModelSettingsPanel: React.FC<{
 
   // Edits to a Model Store install that has no profile entry yet; the first save sends them to model-store/configure.
   const [staged, setStagedState] = useState<Staged>({});
+  const benchmarkRunning =
+    benchmark?.state === 'running' || benchmark?.state === 'cancelling';
+  useLeaveGuard(dirty, DISCARD_EDITS);
 
   useEffect(() => {
     let active = true;
@@ -374,6 +384,11 @@ export const ModelSettingsPanel: React.FC<{
   };
 
   const analyzeProfile = async () => {
+    if (!await confirm({
+      title: `Benchmark ${model.id}?`,
+      detail: 'GPU model requests pause while InferDeck measures up to three profiles. The previous model is restored afterwards.',
+      confirmLabel: 'Start benchmark',
+    })) return;
     setOptimizing(true);
     setBenchmark(null);
     setMessage('');
@@ -424,28 +439,16 @@ export const ModelSettingsPanel: React.FC<{
   };
 
   useEffect(() => {
-    if (!benchmark || (benchmark.state !== 'running' && benchmark.state !== 'cancelling')) return;
-    let active = true;
-    const timer = globalThis.setTimeout(() => {
-      getProfileBenchmark().then(current => {
-        if (active) setBenchmark(current);
-      }).catch(error => {
-        if (active) setMessage(error instanceof Error ? error.message : String(error));
-      });
-    }, 750);
-    return () => {
-      active = false;
-      globalThis.clearTimeout(timer);
-    };
-  }, [benchmark]);
-
-  useEffect(() => {
-    if (!autoOptimize || autoStarted || !config || busy || index < 0 || section !== 'llm') return;
-    setAutoStarted(true);
-    void analyzeProfile();
-  // The direct action is deliberately one-shot for each opened dialog.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoOptimize, autoStarted, config, busy, index]);
+    if (!benchmarkRunning) return;
+    const poller = createPoller(
+      getProfileBenchmark,
+      current => { setPollError(''); setBenchmark(current); },
+      error => setPollError(error instanceof Error ? error.message : String(error)),
+      750,
+    );
+    void poller.refresh();
+    return () => { poller.stop(); setPollError(''); };
+  }, [benchmarkRunning]);
 
   const save = async () => {
     if (!config) return;
@@ -477,6 +480,7 @@ export const ModelSettingsPanel: React.FC<{
         return;
       }
       const result = await saveActiveConfig(yaml, config.activeRevision || config.revision);
+      setConfig(savedConfig(config, yaml, result.activeRevision));
       setDirty(false);
       setMessage('Profile saved. InferDeck is applying it now; the dashboard will reconnect automatically.');
       const applied = await waitForActiveConfig(result.activeRevision);
@@ -490,8 +494,6 @@ export const ModelSettingsPanel: React.FC<{
     }
   };
 
-  const benchmarkRunning =
-    benchmark?.state === 'running' || benchmark?.state === 'cancelling';
   const winnerTrial = benchmark?.recommended
     ? benchmark.candidates.find(candidate =>
         candidate.contextPerSlot === benchmark.recommended?.contextPerSlot &&
@@ -517,9 +519,9 @@ export const ModelSettingsPanel: React.FC<{
     ? winnerTrial.qualityScore >= baselineTrial.qualityScore ? 'Preserved' : 'Regressed'
     : 'n/a';
 
-  const numberField = (label: string, path: Array<string | number>, fallback: number, props: React.InputHTMLAttributes<HTMLInputElement> = {}, hint?: string) => (
+  const numberField = (label: string, path: Array<string | number>, fallback: number, props: { min?: number; max?: number; step?: number } = {}, hint?: string) => (
     <FormRow label={label} hint={hint}>
-      <input className={fieldClass} type="number" value={Number(read(path) ?? fallback)} onChange={event => update(path, Number(event.target.value))} {...props} />
+      <NumberInput className={fieldClass} value={Number(read(path) ?? fallback)} onChange={value => update(path, value)} {...props} />
     </FormRow>
   );
   const cacheOptions = (
@@ -669,7 +671,7 @@ export const ModelSettingsPanel: React.FC<{
               <GroupList>
                 {numberField('Input', ['prompt_price_per_million'], 0, { min: 0, step: 0.001 })}
                 <FormRow label="Cached input">
-                  <input className={fieldClass} type="number" min="0" step="0.001" value={Number(read(['cached_prompt_price_per_million']) ?? read(['prompt_price_per_million']) ?? 0)} onChange={event => update(['cached_prompt_price_per_million'], Number(event.target.value))} />
+                  <NumberInput className={fieldClass} min="0" step="0.001" value={Number(read(['cached_prompt_price_per_million']) ?? read(['prompt_price_per_million']) ?? 0)} onChange={value => update(['cached_prompt_price_per_million'], value)} />
                 </FormRow>
                 {numberField('Output', ['completion_price_per_million'], 0, { min: 0, step: 0.001 })}
               </GroupList>
@@ -688,10 +690,10 @@ export const ModelSettingsPanel: React.FC<{
                   <select className={fieldClass} value={String(read(['cache_type_v']) ?? readRoot(['gateway', 'cache_type_v']) ?? 'q8_0')} onChange={event => update(['cache_type_v'], event.target.value)}>{cacheOptions}</select>
                 </FormRow>
                 <FormRow label="Prompt batch">
-                  <input className={fieldClass} type="number" min="1" value={Number(read(['n_batch']) ?? readRoot(['gateway', 'n_batch']) ?? 512)} onChange={event => update(['n_batch'], Number(event.target.value))} />
+                  <NumberInput className={fieldClass} min="1" value={Number(read(['n_batch']) ?? readRoot(['gateway', 'n_batch']) ?? 512)} onChange={value => update(['n_batch'], value)} />
                 </FormRow>
                 <FormRow label="Physical batch">
-                  <input className={fieldClass} type="number" min="1" value={Number(read(['n_ubatch']) ?? readRoot(['gateway', 'n_ubatch']) ?? 512)} onChange={event => update(['n_ubatch'], Number(event.target.value))} />
+                  <NumberInput className={fieldClass} min="1" value={Number(read(['n_ubatch']) ?? readRoot(['gateway', 'n_ubatch']) ?? 512)} onChange={value => update(['n_ubatch'], value)} />
                 </FormRow>
                 <FormRow label="Flash attention" hint="Gateway-wide">
                   <select className={fieldClass} value={String(readRoot(['gateway', 'flash_attn']) ?? 'auto')} onChange={event => updateRoot(['gateway', 'flash_attn'], event.target.value)}>
@@ -713,7 +715,7 @@ export const ModelSettingsPanel: React.FC<{
                 {numberField('MTP draft tokens', ['speculative', 'draft_tokens'], 2, { min: 1, max: 4 })}
                 {numberField('MTP probability floor', ['speculative', 'p_min'], 0, { min: 0, max: 1, step: 0.05 })}
                 <FormRow label="MTP active-request limit">
-                  <input className={fieldClass} type="number" min="1" max={Number(read(['n_slots']) ?? model.n_slots)} value={Number(read(['speculative', 'max_active_requests']) ?? 1)} onChange={event => update(['speculative', 'max_active_requests'], Number(event.target.value))} />
+                  <NumberInput className={fieldClass} min="1" max={Number(read(['n_slots']) ?? model.n_slots)} value={Number(read(['speculative', 'max_active_requests']) ?? 1)} onChange={value => update(['speculative', 'max_active_requests'], value)} />
                 </FormRow>
               </GroupList>
               <p className="mt-1.5 text-xs text-text-muted">
@@ -746,6 +748,7 @@ export const ModelSettingsPanel: React.FC<{
                       <span>{benchmark.message}</span>
                       <span className="tabular">{benchmark.completedCandidates}/{benchmark.totalCandidates || 3} profiles</span>
                     </div>
+                    {pollError && <p className="mt-2 text-xs text-warning-amber" role="status">Progress is unavailable, retrying. {pollError}</p>}
                   </div>
                 )}
                 {(status?.queue.running ?? 0) > 0 || (status?.queue.queued ?? 0) > 0 ? (
@@ -833,7 +836,7 @@ export const ModelSettingsPanel: React.FC<{
                 {scheduleStatus?.enabled && scheduleStatus.nextRunUnixMs
                   ? `Next scheduled window: ${new Date(scheduleStatus.nextRunUnixMs).toLocaleString()}.`
                   : 'Scheduling is disabled. The default maintenance window is 03:00-04:00 server local time.'}
-                {' '}Last scheduled outcome: {scheduleStatus?.lastOutcome ?? 'never'}{scheduleStatus?.lastMessage ? ` — ${scheduleStatus.lastMessage}` : ''}.
+                {' '}Last scheduled outcome: {scheduleStatus?.lastOutcome ?? 'never'}{scheduleStatus?.lastMessage ? `: ${scheduleStatus.lastMessage}` : ''}.
               </p>
             </>
           )}
@@ -904,7 +907,7 @@ const ModelRow: React.FC<{
             onClick={onUnload}
             className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong bg-panel-slate shadow-card px-3 text-sm font-medium text-text-primary hover:bg-elevated-slate disabled:opacity-40 sm:min-h-8"
           >
-            {pending === `unload:${model.id}` && <Spinner />}
+            {pending === `unload:${model.id}` && <BusyMark />}
             Unload
           </button>
         ) : (
@@ -915,7 +918,7 @@ const ModelRow: React.FC<{
             onClick={onLoad}
             className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong bg-panel-slate shadow-card px-3 text-sm font-medium text-queue-blue hover:bg-elevated-slate disabled:opacity-40 sm:min-h-8"
           >
-            {(loading || pending === `load:${model.id}`) && <Spinner />}
+            {(loading || pending === `load:${model.id}`) && <BusyMark />}
             {loading ? 'Loading' : 'Load'}
           </button>
         )}

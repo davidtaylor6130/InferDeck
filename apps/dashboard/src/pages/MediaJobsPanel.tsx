@@ -162,7 +162,7 @@ export const MediaJobsPanel: React.FC<MediaJobsPanelProps> = ({
                   <div className="mt-3 space-y-2 pl-[62px]">
                     {others.map(output => (
                       <div key={output.url} className="min-w-0">
-                        {output.content_type === 'video/avi' ? (
+                        {output.content_type === 'video/avi' || output.content_type === 'video/x-msvideo' ? (
                           <p className="text-xs text-text-muted">AVI output is download-only. Download the AVI to watch it.</p>
                         ) : output.content_type === 'video/mp4' ? (
                           <video controls preload="metadata" src={mediaOutputUrl(output)} className="max-h-[28rem] w-full rounded-md bg-void-black">Video playback is not supported by this browser.</video>

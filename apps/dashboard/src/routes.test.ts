@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { modelHref, navIdForRoute, parseRoute, routeHref, sectionStep, storeHref } from './routes';
+import { modelHref, navIdForRoute, pageKey, parseRoute, routeHref, sectionStep, storeHref } from './routes';
 
 describe('routes', () => {
   it('parses task areas with an AI type switch', () => {
@@ -27,6 +27,17 @@ describe('routes', () => {
     expect(parseRoute(storeHref('llm', 'unsloth/Qwen3-GGUF'))).toEqual({ page: 'store', section: 'llm', repo: 'unsloth/Qwen3-GGUF' });
     expect(navIdForRoute(parseRoute('#store/llm'))).toBe('models');
     expect(navIdForRoute(parseRoute(modelHref('fast')))).toBe('models');
+  });
+
+  it('keeps malformed escapes as typed instead of throwing', () => {
+    expect(parseRoute('#model/%')).toEqual({ page: 'model', id: '%', tab: undefined });
+    expect(parseRoute('#store/llm/50%')).toEqual({ page: 'store', section: 'llm', repo: '50%' });
+  });
+
+  it('keeps the store on screen while one of its repositories is open', () => {
+    expect(pageKey(parseRoute(storeHref('llm', 'a/b')))).toBe(pageKey(parseRoute('#store/llm')));
+    expect(pageKey(parseRoute('#store/image'))).not.toBe(pageKey(parseRoute('#store/llm')));
+    expect(pageKey(parseRoute(modelHref('fast', 'optimize')))).not.toBe(pageKey(parseRoute(modelHref('fast'))));
   });
 
   it('slides only between sibling sections, in the direction of the tab', () => {

@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { generateImages } from '../api';
-import { Badge, Button, Notice, PageHeader } from '../components/ui';
+import { Badge, BusyMark, Button, Notice, NumberInput, PageHeader } from '../components/ui';
+import { preferredModel } from '../dashboardSections';
 import { useGateway } from '../gateway';
+import { LEAVE_GENERATION, useLeaveGuard } from '../navigationGuard';
 import type { ModelInfo } from '../types';
 import { MediaJobsPanel } from './MediaJobsPanel';
 
@@ -66,18 +68,11 @@ export async function mergeReferences(
   return { references, error: '' };
 }
 
-function preferredImageModel(models: ModelInfo[]): string {
-  return models.find(entry => entry.personal_default &&
-    entry.runtime_available !== false)?.id ??
-    models.find(entry => entry.runtime_available !== false)?.id ??
-    models[0]?.id ?? '';
-}
-
 export const ImagePage: React.FC = () => {
   const { connection, models } = useGateway();
   const generators = useMemo(() => imageModels(models), [models]);
   const [model, setModel] = useState(() =>
-    preferredImageModel(generators),
+    preferredModel(generators),
   );
   const [prompt, setPrompt] = useState('');
   const [size, setSize] = useState('512x512');
@@ -93,9 +88,10 @@ export const ImagePage: React.FC = () => {
 
   useEffect(() => {
     if (generators.some(entry => entry.id === model)) return;
-    setModel(preferredImageModel(generators));
+    setModel(preferredModel(generators));
   }, [generators, model]);
 
+  useLeaveGuard(running, LEAVE_GENERATION);
   useEffect(
     () => () => controller.current?.abort(),
     [],
@@ -288,7 +284,7 @@ export const ImagePage: React.FC = () => {
                 <span className="text-xs font-medium text-text-muted">Images</span>
                 <div className="flex items-center rounded-md border border-line-strong">
                   <button type="button" aria-label="Fewer images" className="h-8 w-8 text-base leading-none text-text-secondary hover:bg-elevated-slate" onClick={() => setCount(value => Math.max(1, value - 1))}>−</button>
-                  <input type="number" min={1} max={10} value={count} onChange={event => setCount(Number(event.target.value))} aria-label="Images" className="tabular h-8 w-10 !rounded-none !border-y-0 !border-line-strong !bg-transparent text-center text-sm" />
+                  <NumberInput min={1} max={10} value={count} onChange={setCount} aria-label="Images" className="tabular h-8 w-10 !rounded-none !border-y-0 !border-line-strong !bg-transparent text-center text-sm" />
                   <button type="button" aria-label="More images" className="h-8 w-8 text-base leading-none text-text-secondary hover:bg-elevated-slate" onClick={() => setCount(value => Math.min(10, value + 1))}>+</button>
                 </div>
               </div>
@@ -298,7 +294,7 @@ export const ImagePage: React.FC = () => {
                   disabled={!canGenerate}
                   className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-md bg-queue-blue text-sm font-semibold text-on-accent hover:bg-queue-blue/90 disabled:opacity-40"
                 >
-                  {running && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-on-accent border-t-transparent" aria-hidden="true" />}
+                  {running && <BusyMark />}
                   {running ? (editing ? 'Editing image…' : 'Generating image…') : action}
                 </button>
                 {running && <Button tone="danger" className="w-full" onClick={() => controller.current?.abort()}>Cancel request</Button>}

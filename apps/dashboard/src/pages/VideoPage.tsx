@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { generateVideo, mediaOutputUrl } from '../api';
-import { Badge, Button, GroupList, Notice, PageHeader } from '../components/ui';
+import { Badge, BusyMark, Button, GroupList, Notice, NumberInput, PageHeader } from '../components/ui';
+import { preferredModel } from '../dashboardSections';
 import { useGateway } from '../gateway';
+import { LEAVE_GENERATION, useLeaveGuard } from '../navigationGuard';
 import type { ModelInfo } from '../types';
 import type { MediaJob } from '../api';
 import { MediaJobsPanel } from './MediaJobsPanel';
@@ -59,11 +61,7 @@ type VideoGenerationInput = {
 export const VideoPage: React.FC = () => {
   const { connection, models } = useGateway();
   const generators = useMemo(() => videoModels(models), [models]);
-  const [model, setModel] = useState(() =>
-    generators.find(entry => entry.personal_default &&
-      entry.runtime_available !== false)?.id ??
-    generators.find(entry => entry.runtime_available !== false)?.id ?? '',
-  );
+  const [model, setModel] = useState(() => preferredModel(generators));
   const [prompt, setPrompt] = useState('');
   const [negativePrompt, setNegativePrompt] = useState('');
   const [width, setWidth] = useState<number>(VIDEO_DEFAULTS.width);
@@ -88,15 +86,10 @@ export const VideoPage: React.FC = () => {
 
   useEffect(() => {
     if (generators.some(entry => entry.id === model)) return;
-    setModel(
-      generators.find(entry => entry.personal_default &&
-        entry.runtime_available !== false)?.id ??
-      generators.find(entry => entry.runtime_available !== false)?.id ??
-      generators[0]?.id ??
-      '',
-    );
+    setModel(preferredModel(generators));
   }, [generators, model]);
 
+  useLeaveGuard(running, LEAVE_GENERATION);
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => () => { if (result) URL.revokeObjectURL(result.url); }, [result]);
 
@@ -138,10 +131,10 @@ export const VideoPage: React.FC = () => {
     }
   };
 
-  const numberRow = (label: string, value: number, set: (next: number) => void, props: React.InputHTMLAttributes<HTMLInputElement>, hint?: string) => (
+  const numberRow = (label: string, value: number, set: (next: number) => void, props: { min: number; max: number; step?: number }, hint?: string) => (
     <label className="flex min-h-11 items-center justify-between gap-4 px-3 py-2">
       <span><span className="block text-sm">{label}</span>{hint && <span className="block text-xs text-text-muted">{hint}</span>}</span>
-      <input type="number" value={value} onChange={event => set(Number(event.target.value))} className="tabular h-8 w-28 px-2.5 text-right text-sm" {...props} />
+      <NumberInput value={value} onChange={set} className="tabular h-8 w-28 px-2.5 text-right text-sm" {...props} />
     </label>
   );
 
@@ -188,7 +181,7 @@ export const VideoPage: React.FC = () => {
                   disabled={!canGenerate}
                   className="mt-4 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-md bg-queue-blue text-sm font-semibold text-on-accent hover:bg-queue-blue/90 disabled:opacity-40"
                 >
-                  {running && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-on-accent border-t-transparent" aria-hidden="true" />}
+                  {running && <BusyMark />}
                   {running ? 'Generating video…' : 'Generate video'}
                 </button>
                 {running && <Button type="button" tone="danger" className="mt-2 w-full" onClick={() => controller.current?.abort()}>Cancel request</Button>}
