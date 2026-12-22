@@ -30,12 +30,8 @@ inline void parse_sampling(const YAML::Node& node, model::SamplingConfig& s) {
     }
 }
 
-inline GatewayConfig load_config(const std::filesystem::path& path) {
+inline GatewayConfig decode_config(const YAML::Node& root) {
     GatewayConfig cfg;
-    if (!std::filesystem::exists(path)) {
-        throw std::runtime_error("configuration file not found: " + path.string());
-    }
-    YAML::Node root = YAML::LoadFile(path.string());
     auto valid = validate_config_node(root);
     if (!valid) throw std::runtime_error(valid.error().message);
     if (root["server"]) {
@@ -324,6 +320,25 @@ inline GatewayConfig load_config(const std::filesystem::path& path) {
         }
     }
     return cfg;
+}
+
+inline GatewayConfig load_config(const std::filesystem::path& path) {
+    if (!std::filesystem::exists(path)) {
+        throw std::runtime_error("configuration file not found: " + path.string());
+    }
+    return decode_config(YAML::LoadFile(path.string()));
+}
+
+inline foundation::Result<void> validate_config_text(const std::string& text) {
+    try {
+        const YAML::Node root = YAML::Load(text);
+        const foundation::Result<void> valid = validate_config_node(root);
+        if (!valid) return valid;
+        (void)decode_config(root);
+        return foundation::Ok();
+    } catch (const std::exception& error) {
+        return foundation::Err<void>(foundation::ErrorCode::ParseError, error.what());
+    }
 }
 
 }

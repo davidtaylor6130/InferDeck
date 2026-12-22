@@ -755,12 +755,4 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
     }
 }
 
-inline foundation::Result<void> validate_config_text(const std::string& text) {
-    try {
-        return validate_config_node(YAML::Load(text));
-    } catch (const std::exception& error) {
-        return foundation::Err<void>(foundation::ErrorCode::ParseError, error.what());
-    }
-}
-
 }
