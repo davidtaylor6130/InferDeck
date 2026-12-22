@@ -193,9 +193,15 @@ int main(int argc, char** argv) {
     params.push_back(pj);
   }
   out["best_params"] = params;
-  fs::create_directories(fs::path(args.output).parent_path());
+  const fs::path parent = fs::path(args.output).parent_path();
+  if (!parent.empty()) fs::create_directories(parent);
   std::ofstream f(args.output);
   f << out.dump(2);
+  f.flush();
+  if (!f) {
+    std::cerr << "Could not write " << args.output << "\n";
+    return 1;
+  }
   std::cout << "Saved to " << args.output << "\n";
   return 0;
 }
