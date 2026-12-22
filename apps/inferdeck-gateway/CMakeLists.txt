@@ -36,31 +36,9 @@ target_link_libraries(inferdeck-gateway PRIVATE
     ${CMAKE_DL_LIBS}
 )
 
-# The gateway links no runtime. Runtimes are provider DLLs built into
-# $<TARGET_FILE_DIR:inferdeck-gateway>/providers by libs/provider/runtimes.
-# Radiance's Python modules stay next to the exe, where it looks for them.
-if(INFERDECK_VLLM_RADIANCE_ENABLE)
-    add_custom_command(TARGET inferdeck-gateway POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-                "$<TARGET_FILE_DIR:inferdeck-gateway>/python"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_SOURCE_DIR}/libs/vllm_radiance_wrapper/python/inferdeck_vllm_radiance_profile.py"
-                "${CMAKE_SOURCE_DIR}/libs/vllm_radiance_wrapper/python/inferdeck_vllm_radiance_lifecycle.py"
-                "${CMAKE_SOURCE_DIR}/libs/vllm_radiance_wrapper/python/inferdeck_vllm_radiance_tokenizer.py"
-                "${CMAKE_SOURCE_DIR}/libs/vllm_radiance_wrapper/python/inferdeck_vllm_radiance_penalties.py"
-                "$<TARGET_FILE_DIR:inferdeck-gateway>/python")
-endif()
-
-if(INFERDECK_VLLM_RADIANCE_ENABLE)
-    install(FILES "${INFERDECK_PYTHON312_ROOT}/python312.dll"
-            DESTINATION providers)
-    install(FILES
-                "${CMAKE_SOURCE_DIR}/libs/vllm_radiance_wrapper/python/inferdeck_vllm_radiance_profile.py"
-                "${CMAKE_SOURCE_DIR}/libs/vllm_radiance_wrapper/python/inferdeck_vllm_radiance_lifecycle.py"
-                "${CMAKE_SOURCE_DIR}/libs/vllm_radiance_wrapper/python/inferdeck_vllm_radiance_tokenizer.py"
-                "${CMAKE_SOURCE_DIR}/libs/vllm_radiance_wrapper/python/inferdeck_vllm_radiance_penalties.py"
-            DESTINATION python)
-endif()
+# The gateway links no runtime. Each runtime is a provider DLL in its own
+# $<TARGET_FILE_DIR:inferdeck-gateway>/providers/<runtime> folder, built by
+# libs/provider/runtimes.
 
 if(WIN32)
     target_link_libraries(inferdeck-gateway PRIVATE dbghelp)

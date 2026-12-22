@@ -16,7 +16,6 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 option(INFERDECK_BUILD_TESTS "Build tests" OFF)
-option(INFERDECK_VLLM_RADIANCE_ENABLE "Build the optional in-process vLLM Radiance runtime" OFF)
 option(INFERDECK_BUILD_WASM "Build WASM module" OFF)
 set(INFERDECK_STABLE_DIFFUSION_ROOT
     "${CMAKE_CURRENT_SOURCE_DIR}/libs/third_party/stable-diffusion.cpp"
@@ -207,9 +206,6 @@ if(INFERDECK_BUILD_TESTS)
 endif()
 add_subdirectory(libs/llama_cpp_wrapper)
 add_subdirectory(libs/decision_runtime)
-if(INFERDECK_VLLM_RADIANCE_ENABLE)
-    add_subdirectory(libs/vllm_radiance_wrapper)
-endif()
 if(WIN32)
     add_subdirectory(libs/radiance_wrapper)
 endif()

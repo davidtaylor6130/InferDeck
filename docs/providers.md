@@ -24,25 +24,44 @@ rest of the codebase. Follow the recipes in order; every command is copy-paste.
 ## Concepts
 
 The gateway executable contains no runtime. Every runtime, for every
-modality, is a provider DLL loaded from `providers/` next to
-`inferdeck-gateway.exe`:
+modality, is a provider DLL in its own folder under `providers/` next to
+`inferdeck-gateway.exe`. The folder holds the DLL and only the libraries
+that DLL imports:
 
-| Runtime | DLL | Modalities |
-|---|---|---|
-| `llama_cpp` | `llama_cpp.provider.dll` | text (chat, tools, reasoning, vision via mmproj, MTP and DFlash/DFlash2 speculative decoding), embeddings; also GGUF quantisation and GPU device listing |
-| `jev_style` | `jev_style.provider.dll` | decisions |
-| `stable_diffusion_cpp` | `stable_diffusion_cpp.provider.dll` | images (SD 1.5, SDXL, Qwen-Image, edits) |
-| `ltx_video_cpp` | `ltx_video_cpp.provider.dll` | video |
-| `ace_step_cpp` | `ace_step_cpp.provider.dll` | music |
-| `whisper_cpp` | `whisper_cpp.provider.dll` | transcription |
-| `sherpa_onnx` | `sherpa_onnx.provider.dll` (+ `sherpa-onnx-c-api.dll`, `onnxruntime*.dll`, `libmp3lame.DLL`) | speech, transcription |
-| `windows_sapi` | `windows_sapi.provider.dll` | speech |
-| `vllm_radiance` | `vllm_radiance.provider.dll` (+ `python312.dll`) | text (embedded CPython vLLM/Radiance) |
-| `radiance` | `radiance.provider.dll` (+ the `radiance/` engine folder) | text, vision (Radiance C++/HIP engine, [radiance.md](radiance.md)) |
+```
+providers/
+  llama_cpp/             llama_cpp.provider.dll, vulkan-1.dll
+  jev_style/             jev_style.provider.dll, vulkan-1.dll
+  stable_diffusion_cpp/  stable_diffusion_cpp.provider.dll, vulkan-1.dll
+  ltx_video_cpp/         ltx_video_cpp.provider.dll, vulkan-1.dll
+  ace_step_cpp/          ace_step_cpp.provider.dll, vulkan-1.dll
+  whisper_cpp/           whisper_cpp.provider.dll, vulkan-1.dll
+  sherpa_onnx/           sherpa_onnx.provider.dll, sherpa-onnx-c-api.dll,
+                         onnxruntime.dll, onnxruntime_providers_shared.dll, libmp3lame.DLL
+  windows_sapi/          windows_sapi.provider.dll
+  radiance/              radiance.provider.dll, engines/<engine folder>/
+```
 
-Each ggml runtime links its own static llama.cpp/ggml, so any one DLL can be
-rebuilt from a newer upstream and swapped without touching the gateway or the
-other runtimes. A runtime whose DLL is missing is reported as
+| Runtime | Modalities |
+|---|---|
+| `llama_cpp` | text (chat, tools, reasoning, vision via mmproj, MTP and DFlash/DFlash2 speculative decoding), embeddings; also GGUF quantisation and GPU device listing |
+| `jev_style` | decisions |
+| `stable_diffusion_cpp` | images (SD 1.5, SDXL, Qwen-Image, edits) |
+| `ltx_video_cpp` | video |
+| `ace_step_cpp` | music |
+| `whisper_cpp` | transcription |
+| `sherpa_onnx` | speech, transcription |
+| `windows_sapi` | speech |
+| `radiance` | text, vision (Radiance C++/HIP engine, [radiance.md](radiance.md)) |
+
+Each ggml runtime links its own static llama.cpp/ggml, so one runtime is
+updated by replacing its folder, without touching the gateway or the other
+runtimes. Windows looks for a provider's imports in its own folder first.
+
+The loader only reads `providers/<runtime>/<runtime>.provider.dll`. It
+refuses, and logs as `provider_plugin_rejected`, a provider DLL directly in
+`providers/`, a folder without its DLL, and a folder whose name is not the
+runtime its DLL declares. A runtime whose DLL is missing is reported as
 `not_installed` by `GET /api/inferdeck/v1/providers`, and its models report
 `runtime_available: false`.
 
@@ -61,9 +80,9 @@ model_registry:
     runtime: "llama_cpp"        # the provider that runs this model
 ```
 
-When two DLLs declare the same runtime name, the later file name (sorted)
-wins and the log says `provider_overridden`. To run two builds side by side,
-give one its own name (`llama_cpp_next`) and point individual models at it.
+To run two builds side by side, give one its own runtime name
+(`llama_cpp_next`, in `providers/llama_cpp_next/`) and point individual models
+at it.
 
 Pieces you will touch:
 
@@ -95,9 +114,11 @@ too. The result is ready to copy:
 ```
 $BUILD/bin/Release/inferdeck-gateway.exe   + other vcpkg DLLs  (core only)
 $BUILD/bin/Release/static/                 dashboard
-$BUILD/bin/Release/python/                 Radiance's Python modules
-$BUILD/bin/Release/providers/*.provider.dll + the libraries they import
+$BUILD/bin/Release/providers/<runtime>/    one folder per runtime DLL and its imports
 ```
+
+Radiance engine folders are not built here; copy them into
+`providers/radiance/engines/` (see [radiance.md](radiance.md)).
 
 The root `CMakeLists.txt` forces `BUILD_SHARED_LIBS=OFF`: every runtime links
 llama.cpp/ggml statically into its own DLL. Windows reuses an already-loaded
@@ -118,8 +139,8 @@ BUILD=F:/InferDeck-build/qwen4        # the main build directory
 ```
 
 1. **Pick a runtime name.** Lowercase letters, digits, underscores, e.g.
-   `my_runtime`. The DLL file must be named `my_runtime.provider.dll`; the
-   gateway ignores every other file in `providers/`.
+   `my_runtime`. The DLL must be `providers/my_runtime/my_runtime.provider.dll`;
+   the folder name and the runtime name in the manifest must match.
 
 2. **Implement the backend.** Write a class that derives from
    `model::IBackend` (use `model::FixedBackend` for fixed slots) plus the
@@ -182,13 +203,15 @@ BUILD=F:/InferDeck-build/qwen4        # the main build directory
        LIBRARIES <your runtime's libraries>)
    ```
 
-   This produces `${BUILD}/bin/Release/providers/my_runtime.provider.dll`. If
+   This produces `${BUILD}/bin/Release/providers/my_runtime/my_runtime.provider.dll`. If
    your runtime uses ggml (llama.cpp, stable-diffusion.cpp, whisper.cpp, ...)
    link it **statically**, as every target in this build does: Windows reuses
    an already-loaded module with the same base name, so a `ggml.dll` shipped
    next to your DLL would silently resolve to another runtime's copy. Copy any
-   non-ggml DLL your runtime imports next to the provider with a `POST_BUILD`
-   step (see `sherpa_onnx` in `libs/provider/runtimes/CMakeLists.txt`).
+   non-ggml DLL your runtime imports into the provider's folder with a
+   `POST_BUILD` step and install it to `providers/<runtime>` (see `sherpa_onnx`
+   in `libs/provider/runtimes/CMakeLists.txt`). vcpkg copies the vcpkg DLLs it
+   imports by itself.
 
 5. **Add a test.** In the same CMake file:
 
@@ -217,8 +240,9 @@ BUILD=F:/InferDeck-build/qwen4        # the main build directory
 
 Example: Qwen4 needs a newer llama.cpp than the installed
 `llama_cpp.provider.dll` was built with. Build a new `llama_cpp.provider.dll`
-from the newer llama.cpp and replace the old one in `providers/`. The gateway
-and every other runtime stay as they are; putting the old DLL back rolls back.
+from the newer llama.cpp and replace the `providers/llama_cpp/` folder. The
+gateway and every other runtime stay as they are; putting the old folder back
+rolls back.
 
 1. **Move the runtime.** In a separate worktree or branch, check out the new
    revision of the vendored runtime:
@@ -242,24 +266,25 @@ and every other runtime stay as they are; putting the old DLL back rolls back.
    `inferdeck-provider-stable_diffusion_cpp`, `inferdeck-provider-ltx_video_cpp`,
    `inferdeck-provider-ace_step_cpp`, `inferdeck-provider-whisper_cpp`,
    `inferdeck-provider-sherpa_onnx`, `inferdeck-provider-windows_sapi`,
-   `inferdeck-provider-vllm_radiance`, or `inferdeck-runtime-providers` for all.
-   Output: `$BUILD/bin/Release/providers/<runtime>.provider.dll`. The first
+   `inferdeck-provider-radiance`, or `inferdeck-runtime-providers` for all.
+   Output: `$BUILD/bin/Release/providers/<runtime>/`. The first
    build compiles llama.cpp and the Vulkan shaders; later builds are
    incremental.
 
-3. **Keep the old DLL** for rollback: copy the running gateway's
-   `providers/llama_cpp.provider.dll` to `llama_cpp.provider.dll.previous`
-   (any name not ending in `.provider.dll` is ignored by the loader).
+3. **Keep the old folder** for rollback: copy the running gateway's
+   `providers/llama_cpp/` outside `providers/`, for example to
+   `providers-previous/llama_cpp/`. Inside `providers/` the loader would refuse
+   it as a folder without its DLL.
 
 4. **Check that ggml is private.** The DLL must not import `ggml*.dll` or
    `llama*.dll`:
 
    ```bash
-   dumpbin /dependents $BUILD/bin/Release/providers/llama_cpp.provider.dll
+   dumpbin /dependents $BUILD/bin/Release/providers/llama_cpp/llama_cpp.provider.dll
    ```
 
    Expected: Windows system DLLs, `vulkan-1.dll`, the MSVC runtime,
-   `sherpa-onnx-c-api.dll` or `python312.dll` for those runtimes. Nothing named
+   and `sherpa-onnx-c-api.dll` and `libmp3lame.DLL` for sherpa-onnx. Nothing named
    `ggml`, `llama`, `spdlog`, or `fmt`: `cmake/vcpkg-triplets/x64-windows.cmake`
    builds fmt and spdlog as static libraries, so every module holds a private
    copy and no provider can load a mismatched shared one.
@@ -268,13 +293,13 @@ and every other runtime stay as they are; putting the old DLL back rolls back.
    creates an instance per modality):
 
    ```bash
-   $BUILD/bin/Release/inferdeck-provider-check $BUILD/bin/Release/providers/llama_cpp.provider.dll --no-load
+   $BUILD/bin/Release/inferdeck-provider-check $BUILD/bin/Release/providers/llama_cpp/llama_cpp.provider.dll --no-load
    ```
 
 6. **Check it with the model**, where GPU work is allowed:
 
    ```bash
-   $BUILD/bin/Release/inferdeck-provider-check $BUILD/bin/Release/providers/llama_cpp.provider.dll \
+   $BUILD/bin/Release/inferdeck-provider-check $BUILD/bin/Release/providers/llama_cpp/llama_cpp.provider.dll \
      --model C:/models/<model>.gguf --modality text
    ```
 
@@ -330,7 +355,6 @@ Proven in `ctest -L unit` without a GPU:
 | `provider_check_echo_v1` | `echo_v1.provider.dll` | raw v1 table |
 | `provider_dll_windows_sapi` | `windows_sapi.provider.dll` | real Windows SAPI speech (CPU) |
 | `radiance_wrapper_tests`, `provider_dll_radiance` | `radiance.provider.dll` | real adapter on a stub engine DLL: streaming, tools, errors, cancel, reload |
-| `provider_dll_vllm_radiance` | `vllm_radiance.provider.dll` | real Radiance; `init` starts CPython; `--no-load` |
 | `provider_dll_stable_diffusion_cpp` | stub build | real backend source, stubbed stable-diffusion.cpp |
 | `provider_dll_ltx_video_cpp` | stub build | real backend source, stubbed stable-diffusion.cpp video |
 | `provider_dll_ace_step_cpp` | stub build | real backend source, stubbed ACE-Step pipeline |
@@ -353,14 +377,15 @@ reported with its DLL as `origin`:
 
 ## Installing, verifying, and rolling back
 
-1. A full install is `inferdeck-gateway.exe`, the DLLs beside it, `static/`,
-   `python/` and `providers/` from `$BUILD/bin/Release`, all from the same
-   build. To swap one runtime, copy only its DLL (and any library it imports)
-   into `providers/`:
+1. A full install is `inferdeck-gateway.exe`, the DLLs beside it, `static/`
+   and `providers/` from `$BUILD/bin/Release`, all from the same build, plus
+   the Radiance engine folders in `providers/radiance/engines/`. Mirror
+   `providers/` instead of copying over it, so files a runtime no longer ships
+   do not stay behind. To swap one runtime, replace only its folder:
 
    ```bash
-   mkdir -p <gateway dir>/providers
-   cp $BUILD/bin/Release/providers/llama_cpp.provider.dll <gateway dir>/providers/
+   rm -rf <gateway dir>/providers/llama_cpp
+   cp -r $BUILD/bin/Release/providers/llama_cpp <gateway dir>/providers/
    ```
 
    For a test gateway, point it at a staging folder instead of touching the
@@ -379,9 +404,9 @@ reported with its DLL as `origin`:
    - `GET /api/inferdeck/v1/models`: `runtime` and `runtime_available` per model.
    - One real request per modality the DLL serves.
 
-4. Roll back: rename `llama_cpp.provider.dll.previous` back to
-   `llama_cpp.provider.dll` and restart. Deleting a runtime's DLL leaves its
-   models unavailable (`not_installed`), not served by some fallback.
+4. Roll back: put the saved `llama_cpp/` folder back in `providers/` and
+   restart. Deleting a runtime's folder leaves its models unavailable
+   (`not_installed`), not served by some fallback.
 
 On the live Windows service the folder is `C:\InferDeck\providers`; restarting
 the `InferDeck` service needs the owner's authorization (see `AGENTS.md`,
@@ -585,7 +610,7 @@ field of `model::ModelInfo` under its C++ name (`name`, `runtime`,
 `context_pool_size`, `context_pool_auto`, `concurrency_auto`, `n_batch`,
 `n_ubatch`, `cache_type_k`, `cache_type_v`, `n_gpu_layers`, `mtp_*`,
 `speculative_type`, `draft_model_path`,
-`reasoning_format`, `continuation_grace_ms`, `artifacts`, `sampling` including
+`reasoning_format`, `artifacts`, `sampling` including
 the `dry_*` keys, `reasoning`, ...), plus `model_path` (= `gguf_path`) for v1
 compatibility. Unset optionals are `null`. Put anything runtime-specific in
 `artifacts`.

@@ -1115,16 +1115,18 @@ foundation::Result<OpenedLibrary> open_library(const std::filesystem::path& libr
     return opened;
 }
 
+#ifdef _WIN32
+constexpr std::string_view k_provider_suffix = ".provider.dll";
+#elif defined(__APPLE__)
+constexpr std::string_view k_provider_suffix = ".provider.dylib";
+#else
+constexpr std::string_view k_provider_suffix = ".provider.so";
+#endif
+
 bool is_provider_library(const std::filesystem::path& path)
 {
     const std::string name = path.filename().string();
-#ifdef _WIN32
-    constexpr std::string_view suffix = ".provider.dll";
-#elif defined(__APPLE__)
-    constexpr std::string_view suffix = ".provider.dylib";
-#else
-    constexpr std::string_view suffix = ".provider.so";
-#endif
+    constexpr std::string_view suffix = k_provider_suffix;
     return name.size() > suffix.size() &&
            std::equal(suffix.rbegin(), suffix.rend(), name.rbegin(), [](char left, char right)
            {
@@ -1317,9 +1319,24 @@ PluginLoadReport load_plugin_providers(const std::filesystem::path& directory)
     for (; !error && entry != std::filesystem::directory_iterator(); entry.increment(error))
     {
         std::error_code file_error;
-        if (entry->is_regular_file(file_error) && is_provider_library(entry->path()))
+        const std::filesystem::path path = entry->path();
+        if (entry->is_regular_file(file_error) && is_provider_library(path))
         {
-            libraries.push_back(entry->path());
+            report.rejected.push_back(path.string() + ": a provider must be in its own folder, " +
+                                      (directory / "<runtime>" / ("<runtime>" + std::string(k_provider_suffix))).string());
+        }
+        else if (entry->is_directory(file_error))
+        {
+            const std::filesystem::path library = path / (path.filename().string() + std::string(k_provider_suffix));
+            if (std::filesystem::is_regular_file(library, file_error))
+            {
+                libraries.push_back(library);
+            }
+            else
+            {
+                report.rejected.push_back(path.string() + ": folder has no " + library.filename().string() +
+                                          "; only runtime folders belong in providers (Radiance engines go in radiance/engines)");
+            }
         }
     }
     std::sort(libraries.begin(), libraries.end());
@@ -1329,6 +1346,13 @@ PluginLoadReport load_plugin_providers(const std::filesystem::path& directory)
         if (!loaded)
         {
             report.rejected.push_back(library.string() + ": " + loaded.error().message);
+            continue;
+        }
+        const std::string folder = library.parent_path().filename().string();
+        if (loaded->contract.name != folder)
+        {
+            report.rejected.push_back(library.string() + ": provides runtime " + loaded->contract.name +
+                                      ", so its folder must be named " + loaded->contract.name + " (case-sensitive), not " + folder);
             continue;
         }
         model::runtime_contracts().register_runtime(loaded->contract);

@@ -126,14 +126,7 @@ foundation::Result<void> BackendCoordinator::prepare_request_capacity(
             invalidate_vram_observation_locked();
         }
         if (restoring) restore_wanted_.erase(name);
-        if (result) {
-            const auto hold = continuation_holds_.find(name);
-            const bool preserve_continuation = hold != continuation_holds_.end() &&
-                hold->second.generation == resource_generation_ &&
-                model->info().runtime == "vllm_radiance" && model->n_slots() == 1;
-            ++resource_generation_;
-            if (preserve_continuation) hold->second.generation = resource_generation_;
-        }
+        if (result) ++resource_generation_;
     }
     cv_.notify_all();
     return result;

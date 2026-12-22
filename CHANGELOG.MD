@@ -1,5 +1,22 @@
 # InferDeck - Changelog
 
+## [Unreleased]
+
+### Changed
+- Each runtime now has its own folder, `providers\<runtime>\<runtime>.provider.dll`,
+  holding its own ggml and the DLLs it imports. To update one runtime, you
+  replace its folder. The loader rejects a provider DLL loose in `providers\`,
+  a folder without its DLL, and a folder named after a different runtime.
+- Radiance engines moved to `providers\radiance\engines\`. `artifacts.engine`
+  is now required. It takes an engine folder name or an absolute path.
+- The release package ships only the DLLs the gateway imports beside the exe
+  (`yaml-cpp`, `sqlite3`, `brotli`). Runtime libraries live in their runtime's
+  folder.
+
+### Removed
+- The `vllm_radiance` runtime, its Python payload, `continuation_grace_ms` and
+  the continuation hold in the scheduler.
+
 ## [1.4.0] - 2026-12-19
 
 ### Added

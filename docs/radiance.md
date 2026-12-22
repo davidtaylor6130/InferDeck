@@ -4,10 +4,9 @@ The `radiance` runtime runs text models on the Radiance C++/HIP engine inside
 the gateway process. There is no Python, no child process, and no listener: the
 provider loads `radiance_embed.dll` and calls it through a small C ABI.
 
-It is separate from `vllm_radiance`, which embeds CPython and an older vLLM-based
-engine pinned to one Qwen3.8 profile. Both load AMD's HIP runtime under the same
-file name, so **one gateway process can use only one of the two**. Whichever
-loads second is refused; restart the gateway to switch.
+The engine loads AMD's HIP runtime from its own `bin/` folder. A process holds one
+HIP runtime, so one gateway process uses one engine folder at a time; restart the
+gateway to switch engines.
 
 ## Status
 
@@ -27,18 +26,21 @@ the first token after 3 minutes idle took 0.03 s.
 
 ```
 providers/
-  radiance.provider.dll
-  radiance-2.9.0-25c624c2/
-    engine.json
-    bin/    radiance_embed.dll, amdhip64_7.dll, amd_comgr.dll, rocm_kpack.dll,
-            libomp.dll, av*.dll, sw*.dll
-    home/   kernels/{libr4d,libgeneric,libavx,libref}.dll, architectures/*.dll
+  radiance/
+    radiance.provider.dll
+    engines/
+      radiance-2.9.0-25c624c2/
+        engine.json
+        bin/    radiance_embed.dll, amdhip64_7.dll, amd_comgr.dll, rocm_kpack.dll,
+                libomp.dll, av*.dll, sw*.dll
+        home/   kernels/{libr4d,libgeneric,libavx,libref}.dll, architectures/*.dll
 ```
 
 `radiance.provider.dll` is built with the gateway. The engine folder comes from the
 engine repository; `runtimes/radiance_2.9.0/README.md` names the commit, how to build and
 package it, and how to roll back to a previous folder. All four kernel libraries are needed: without `libgeneric.dll`
-the load fails with `unsupported`. Point the `engine` artifact at another copy to test one.
+the load fails with `unsupported`. Point the `engine` artifact at another folder in
+`engines/`, or an absolute path, to test one.
 
 ## Model file
 
@@ -122,7 +124,7 @@ for edits). Load time is 16 s.
 | `artifacts.model` | `--model`, a `.rad` file |
 | `artifacts.kv_cache_dtype` | `--kv-cache-dtype` |
 | `artifacts.options` | passed through, split on spaces |
-| `artifacts.engine` | the engine folder, `providers/radiance-<version>-<commit>`; default `radiance/` beside the provider |
+| `artifacts.engine` | required: an engine folder name in `providers/radiance/engines/`, such as `radiance-2.9.0-25c624c2`, or an absolute path |
 
 The engine's memory is fixed when it loads, so changing the slot count reloads it
 (about 17 s) and clears its saved conversations. With `vram_fixed_mb` and

@@ -44,6 +44,6 @@ TEST_CASE("model compute validation matches the compiled backend") {
 TEST_CASE("ggml backend selection does not override another runtime", "[radiance]")
 {
     ModelInfo info = info_with(ModelCompute::RocmGpu);
-    info.runtime = "vllm_radiance";
+    info.runtime = "radiance";
     CHECK_FALSE(validate_model_compute(info).has_value());
 }

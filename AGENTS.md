@@ -105,12 +105,14 @@ disabled and are not deployment targets.
 A deploy copies these from the same build (`build/bin/Release/`):
 
 - `inferdeck-gateway.exe` and the DLLs beside it → `C:\InferDeck\`
-- `providers/` (every runtime DLL plus the libraries they import) → `C:\InferDeck\providers\`
-- `static/` → `C:\InferDeck\static\`, `python/` → `C:\InferDeck\python\`
+- `providers/` (one `<runtime>/` folder per runtime DLL and the libraries it
+  imports) → mirrored to `C:\InferDeck\providers\`, keeping the Radiance
+  engine folders in `providers\radiance\engines\`
+- `static/` → `C:\InferDeck\static\`
 
 The exe contains no runtime; without `providers\` every model is unavailable.
-A single runtime can be swapped by replacing only its `<runtime>.provider.dll`
-(docs/providers.md, Recipe B).
+A single runtime can be swapped by replacing only its `providers\<runtime>\`
+folder (docs/providers.md, Recipe B).
 
 The gateway serves the dashboard from `executable_dir()/static`, so the
 exe and its static dir must come from the same build. Replacing just the
@@ -197,14 +199,14 @@ Read `docs/providers.md` before adding, upgrading, or swapping a runtime; it
 has copy-paste recipes. `inferdeck-gateway.exe` links **no runtime**: every
 runtime for every modality (llama_cpp, jev_style, stable_diffusion_cpp,
 ltx_video_cpp, ace_step_cpp, whisper_cpp, sherpa_onnx, windows_sapi,
-vllm_radiance) is a `<runtime>.provider.dll` in `<exe dir>/providers/`, built
-by `libs/provider/runtimes` into `build/bin/Release/providers/` whenever the
+radiance) is `<exe dir>/providers/<runtime>/<runtime>.provider.dll`, built
+by `libs/provider/runtimes` into `build/bin/Release/providers/<runtime>/` whenever the
 gateway target builds. Do not link a runtime library into the gateway or
 `libs/gateway`; gateway features that need a runtime go through
 `model::invoke_provider_operation` (GGUF quantize and GPU device listing call
 the llama_cpp DLL). The build forces `BUILD_SHARED_LIBS=OFF`: each DLL carries
 its own static llama.cpp/ggml, because Windows reuses an already-loaded
-`ggml.dll` by base name. Runtime process init (llama backend, CPython) happens
+`ggml.dll` by base name. Runtime process init (such as the llama backend) happens
 in each DLL's `init`, on the gateway startup thread. The C ABI is
 `libs/provider/include/inferdeck/provider_abi.h` (v2 mirrors every
 `IBackend`/`IModel`/media virtual; v1 still loads); C++ runtimes use the SDK

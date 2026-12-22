@@ -105,7 +105,7 @@ TEST_CASE("Radiance runtime configuration preserves explicit artifact selection"
     const std::string prefix = R"(
 model_registry:
   - name: qwen-candidate
-    runtime: vllm_radiance
+    runtime: radiance
     modality: text
     context_size: 106496
     n_slots: 1
@@ -122,7 +122,7 @@ model_registry:
     const auto vision = validate_config_text(R"(
 model_registry:
   - name: qwen-vision
-    runtime: vllm_radiance
+    runtime: radiance
     modality: text
     capabilities: [chat_completions, responses]
     has_vision: true
@@ -134,36 +134,6 @@ model_registry:
     REQUIRE(vision);
 }
 
-TEST_CASE("Continuation grace configuration is opt-in and bounded",
-          "[config][admission][continuation]") {
-    const std::string prefix = R"(
-model_registry:
-  - name: qwen-candidate
-    runtime: vllm_radiance
-    modality: text
-    capabilities: [chat_completions, responses]
-    n_slots: 1
-    artifacts:
-      model: C:/models/qwen-mxfp4
-)";
-    CHECK(validate_config_text(prefix + "    continuation_grace_ms: 0\n"));
-    CHECK(validate_config_text(prefix + "    continuation_grace_ms: 1000\n"));
-    CHECK_FALSE(validate_config_text(prefix + "    continuation_grace_ms: -1\n"));
-    CHECK(validate_config_text(prefix + "    continuation_grace_ms: 2000\n"));
-    CHECK_FALSE(validate_config_text(prefix + "    continuation_grace_ms: 2001\n"));
-
-    const auto path = std::filesystem::temp_directory_path() /
-        "inferdeck-continuation-grace-config.yml";
-    {
-        std::ofstream output(path);
-        output << prefix << "    continuation_grace_ms: 731\n";
-    }
-    const auto config = load_config(path);
-    REQUIRE(config.models.size() == 1);
-    CHECK(config.models.front().continuation_grace_ms == 731);
-    std::error_code error;
-    std::filesystem::remove(path, error);
-}
 TEST_CASE("Model request queue timeout is bounded and decoded",
           "[config][admission][queue-timeout]") {
     const std::string prefix = R"(
@@ -937,76 +907,6 @@ TEST_CASE("Published LTX profile loads through gateway configuration", "[config]
     CHECK(config.models.front().n_slots == 1);
 }
 
-TEST_CASE("Radiance prefill selection is validated before startup", "[config][radiance]")
-{
-    const std::string prefix = R"(
-model_registry:
-  - name: prefill-candidate
-    runtime: vllm_radiance
-    modality: text
-    capabilities: [chat_completions, responses]
-    artifacts:
-      model: C:/models/qwen-mxfp4
-)";
-    CHECK(validate_config_text(prefix));
-    CHECK(validate_config_text(prefix + "      prefill_attention: r4d\n"));
-    CHECK(validate_config_text(prefix + "      prefill_attention: upstream\n"));
-    CHECK_FALSE(validate_config_text(prefix + "      gpu_memory_utilization: 0.80\n"));
-    CHECK_FALSE(validate_config_text(prefix + R"(      prefill_attention: r4d_int4
-      kv_cache_dtype: int4_per_token_head
-      prefill_overlay: C:/runtime/r4d_int4_prefill_overlay.py
-      prefill_dll: C:/runtime/r4d_int4_tiled.dll
-      prefill_dll_sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-)"));
-    CHECK(validate_config_text(prefix + R"(      prefill_attention: r4d_int4
-      kv_cache_dtype: int4_per_token_head
-      prefill_overlay: C:/runtime/r4d_int4_prefill_overlay.py
-      prefill_dll: C:/runtime/r4d_int4_tiled.dll
-      prefill_dll_sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-      decode_dll: C:/runtime/r4d_int4_decode.dll
-      decode_dll_sha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-)"));
-    CHECK_FALSE(validate_config_text(prefix + "      prefill_attention: r4d_int4\n"));
-    CHECK_FALSE(validate_config_text(prefix + R"(      prefill_attention: r4d_int4
-      kv_cache_dtype: int4_per_token_head
-      prefill_overlay: C:/runtime/r4d_int4_prefill_overlay.py
-      prefill_dll: C:/runtime/r4d_int4_tiled.dll
-      prefill_dll_sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-      decode_dll: C:/runtime/r4d_int4_decode.dll
-)"));
-    CHECK_FALSE(validate_config_text(prefix + R"(      prefill_attention: r4d_int4
-      kv_cache_dtype: int4_per_token_head
-      prefill_overlay: C:/runtime/r4d_int4_prefill_overlay.py
-      prefill_dll: C:/runtime/r4d_int4_tiled.dll
-      prefill_dll_sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-      decode_dll: C:/runtime/r4d_int4_decode.dll
-      decode_dll_sha256: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
-)"));
-    CHECK_FALSE(validate_config_text(prefix + R"(      prefill_attention: r4d
-      decode_dll: C:/runtime/r4d_int4_decode.dll
-      decode_dll_sha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-)"));
-    CHECK_FALSE(validate_config_text(prefix + R"(      prefill_attention: r4d_int4
-      kv_cache_dtype: auto
-      prefill_overlay: C:/runtime/r4d_int4_prefill_overlay.py
-      prefill_dll: C:/runtime/r4d_int4_tiled.dll
-      prefill_dll_sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-)"));
-    CHECK_FALSE(validate_config_text(prefix + R"(      prefill_attention: r4d_int4
-      kv_cache_dtype: int4_per_token_head
-      prefill_overlay: C:/runtime/r4d_int4_prefill_overlay.py
-      prefill_dll: C:/runtime/r4d_int4_tiled.dll
-      prefill_dll_sha256: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
-)"));
-    CHECK_FALSE(validate_config_text(prefix + R"(      prefill_attention: r4d
-      kv_cache_dtype: int4_per_token_head
-)"));
-    CHECK_FALSE(validate_config_text(prefix + "      kv_cache_dtype: int8\n"));
-    CHECK_FALSE(validate_config_text(prefix + "      kv_cache_dtype: int4_per_token_head\n"));
-    CHECK_FALSE(validate_config_text(prefix + "      prefill_attention: automatic\n"));
-    CHECK_FALSE(validate_config_text(prefix + "      prefill_attention: ''\n"));
-}
-
 TEST_CASE("DFlash speculative decoding requires an existing draft model",
           "[config][dflash]") {
     const auto draft = std::filesystem::temp_directory_path() / "inferdeck-dflash-draft.gguf";
@@ -1042,13 +942,13 @@ model_registry:
     CHECK_FALSE(validate_config_text(R"(
 model_registry:
   - name: radiance-dflash
-    runtime: vllm_radiance
+    runtime: radiance
     modality: text
     capabilities: [chat_completions, responses]
     artifacts:
       model: C:/models/qwen
     speculative:
-      type: dflash2
+      type: dflash
       draft_model: )" + draft_path + "\n"));
 
     const auto path = std::filesystem::temp_directory_path() / "inferdeck-dflash-config.yml";

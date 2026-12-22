@@ -93,8 +93,9 @@ function Test-ReleaseDefinition([string]$Text) {
         $Text -match '(?i)forced-aligner|apps/forced-aligner') {
         Add-Failure 'release package includes a non-Core launcher or companion'
     }
-    if ($Text -notmatch [regex]::Escape("Where-Object Name -NotIn @('fmtd.dll', 'spdlogd.dll')")) {
-        Add-Failure 'release package does not exclude debug-only runtime DLLs'
+    if ($Text -match '(?i)Copy-Item\s+\S*bin\\Release\\\*\.dll' -or
+        $Text -notmatch [regex]::Escape("Where-Object Name -In @('fmtd.dll', 'spdlogd.dll')")) {
+        Add-Failure 'release package copies every build DLL or does not strip debug-only runtime DLLs'
     }
 }
 
@@ -193,7 +194,7 @@ if ($SelfTest) {
     Test-SseTerminator "data: {}`n"
     Test-ReleaseDefinition @"
 Copy-Item ops\*.ps1 dist\ops\
-Where-Object Name -NotIn @('fmtd.dll', 'spdlogd.dll')
+Where-Object Name -In @('fmtd.dll', 'spdlogd.dll')
 "@
     Test-ReleaseDefinition 'Copy-Item build\bin\Release\*.dll dist\'
     Test-NativeBuildDefinition 'add_subdirectory(libs/third_party/llama.cpp)'
