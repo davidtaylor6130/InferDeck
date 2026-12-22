@@ -2,6 +2,8 @@ import * as z from 'zod/v4';
 
 const MAX_JOBS = 100;
 const MAX_OUTPUT_BYTES = 25 * 1024 * 1024;
+// Music is returned as 48 kHz stereo 16-bit WAV (192,000 bytes a second), so longer tracks cannot be returned.
+const MAX_MUSIC_SECONDS = Math.floor((MAX_OUTPUT_BYTES - 44) / 192_000);
 
 const toolText = (value, extraContent = []) => ({
   content: [{ type: 'text', text: JSON.stringify(value, null, 2) }, ...extraContent],
@@ -19,7 +21,7 @@ const musicInput = z.object({
   model: z.string().min(1).max(256),
   prompt: z.string().min(1).max(4096),
   lyrics: z.string().max(32768).optional(),
-  duration: z.number().finite().min(10).max(600).optional(),
+  duration: z.number().finite().min(10).max(MAX_MUSIC_SECONDS).optional(),
   seed: z.number().int().min(-1).max(4294967295).optional(),
   steps: z.number().int().min(0).max(100).optional(),
   guidance_scale: z.number().finite().min(0).max(50).optional(),
@@ -122,8 +124,8 @@ const videoInput = z.object({
   model: z.string().min(1).max(256),
   prompt: z.string().min(1).max(4096),
   negative_prompt: z.string().max(4096).optional(),
-  width: z.number().int().min(32).max(1280).refine((value) => value % 32 === 0).default(512),
-  height: z.number().int().min(32).max(720).refine((value) => value % 32 === 0).default(320),
+  width: z.number().int().min(64).max(1280).refine((value) => value % 32 === 0).default(512),
+  height: z.number().int().min(64).max(720).refine((value) => value % 32 === 0).default(320),
   frames: z.number().int().min(9).max(121).refine((value) => (value - 1) % 8 === 0).default(33),
   fps: z.number().int().min(1).max(60).default(24),
   steps: z.number().int().min(1).max(50).default(20),
@@ -204,34 +206,32 @@ export function registerMediaTools(server, client) {
     return toolText(payload);
   });
 
-  {
-    server.registerTool('generate_video', {
-      description: 'Synchronously generate video through InferDeck LTX-2.3. This tool is advertised only when the live client capability probe explicitly reports video generation.',
-      inputSchema: videoInput,
-    }, async (raw, ctx) => {
-      const input = videoInput.parse(raw);
-      if (!hasLiveVideoCapability(client)) {
-        throw new Error('InferDeck video generation is not currently available');
-      }
-      const response = await client.request('/api/inferdeck/v1/video/generations', {
-        method: 'POST', body: input, signal: ctx?.signal,
-      });
-      const body = responseBody(response);
-      if (body && typeof body === 'object' && !Buffer.isBuffer(body) && !(body instanceof Uint8Array)) {
-        return toolText({ ...body, job_id: header(response, 'x-inferdeck-job-id') ?? body.job_id ?? null,
-          note: 'Generation is synchronous. Use get_media_output for a stored playable output when available.' });
-      }
-      const media = binaryResponse(response);
-      const jobId = header(response, 'x-inferdeck-job-id');
-      const uri = jobId
-        ? `inferdeck://media/jobs/${jobId}/outputs/0`
-        : 'inferdeck://media/generations/latest';
-      return toolText({ job_id: jobId ? Number(jobId) : null,
-        content_type: media.contentType, bytes: media.bytes,
-        note: 'Video generation is synchronous. The playable output is embedded below.' },
-      [{ type: 'resource', resource: { uri, mimeType: media.contentType, blob: media.data } }]);
+  server.registerTool('generate_video', {
+    description: 'Synchronously generate video through InferDeck LTX-2.3. Fails when no runtime model reports video_generation; check get_capabilities first.',
+    inputSchema: videoInput,
+  }, async (raw, ctx) => {
+    const input = videoInput.parse(raw);
+    if (!hasLiveVideoCapability(client)) {
+      throw new Error('InferDeck video generation is not currently available');
+    }
+    const response = await client.request('/api/inferdeck/v1/video/generations', {
+      method: 'POST', body: input, signal: ctx?.signal,
     });
-  }
+    const body = responseBody(response);
+    if (body && typeof body === 'object' && !Buffer.isBuffer(body) && !(body instanceof Uint8Array)) {
+      return toolText({ ...body, job_id: header(response, 'x-inferdeck-job-id') ?? body.job_id ?? null,
+        note: 'Generation is synchronous. Use get_media_output for a stored playable output when available.' });
+    }
+    const media = binaryResponse(response);
+    const jobId = header(response, 'x-inferdeck-job-id');
+    const uri = jobId
+      ? `inferdeck://media/jobs/${jobId}/outputs/0`
+      : 'inferdeck://media/generations/latest';
+    return toolText({ job_id: jobId ? Number(jobId) : null,
+      content_type: media.contentType, bytes: media.bytes,
+      note: 'Video generation is synchronous. The playable output is embedded below.' },
+    [{ type: 'resource', resource: { uri, mimeType: media.contentType, blob: media.data } }]);
+  });
 
   server.registerTool('list_media_jobs', {
     description: 'List up to 100 global InferDeck media jobs. Results are operator-authorized and not per-key filtered.',

@@ -7,7 +7,7 @@
       "npm": "@ai-sdk/openai-compatible",
       "name": "InferDeck",
       "options": {
-        "baseURL": "http://192.168.0.168:11434/v1"
+        "baseURL": "http://127.0.0.1:11434/v1"
       },
       "models": {
         "Normal": {
