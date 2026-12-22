@@ -16,7 +16,7 @@
 - [`qwen4-35b-a3b.md`](qwen4-35b-a3b.md) - Qwen4-35B-A3B weights, configuration, and known MTP problems
 - [`qwen-image-2.1.md`](qwen-image-2.1.md) - Qwen-Image-2.1 weights, configuration, image-edit API, and runtime pin
 - [`architecture.md`](architecture.md) — system architecture, layer by layer
-- [`DEPLOY.md`](DEPLOY.md) — unattended Windows deployment (scheduled tasks + watchdog)
+- [`DEPLOY.md`](DEPLOY.md) — Windows service (NSSM) deployment, activation and rollback
 - [`opencode-setup-guide.md`](opencode-setup-guide.md) — pointing opencode at InferDeck
 - [`v2-cleanup-report.md`](v2-cleanup-report.md) — historical v2 audit, superseded by [`overhall_plan.md`](../overhall_plan.md)
 - [`assets/`](assets/) — README banner and other artwork

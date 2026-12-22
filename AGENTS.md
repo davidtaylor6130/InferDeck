@@ -38,15 +38,17 @@ libs/provider/                Provider C ABI v1/v2 (provider_abi.h), shared code
                               loader/adapter, echo examples, inferdeck-provider-check,
                               runtimes/ (every runtime's provider DLL entry + CMake)
 libs/decision_runtime/        Jev-Style decision models (POST /v1/decisions)
-libs/third_party/llama.cpp    Vendored, Vulkan build (gitignored — cloned, not committed)
+libs/third_party/             llama.cpp (Vulkan) and other runtimes, pinned Git submodules
 
 config/gateway.yml            Active config (only this one is read)
 config/gateway.test-ralph.yml Small-model config for the mini-ralph harness (port 11435)
-config/sampler-profiles/      Per-model sampler configs
+config/templates/             Corrected chat templates
 data/pricing.json             Dashboard cost defaults, served via GET /api/inferdeck/v1/pricing
+data/model-bundles.json       Multi-repo bundle recipes read by the model store
 
-Testing/                      mini-ralph.mjs streaming tool-call harness (untracked,
-                              do not delete)
+mcp/                          Optional Node MCP server (mcp/README.md)
+Testing/                      mini-ralph.mjs streaming tool-call harness (do not
+                              delete), contract tests and PowerShell checks
 tests/integration/            Catch2 integration tests (mocked coordinator)
 tests/parity/                 Parity with raw llama-server
 tests/fixtures/               Realistic OpenAI request payloads (opencode/openwebui)
@@ -89,7 +91,10 @@ GATEWAY_URL=http://127.0.0.1:11435 GATEWAY_MODEL=qwen2.5-coder-3b node Testing/m
 # can be flake — rerun before assuming a regression.
 
 # Parity (slow)
-bash tests/parity/run.sh
+pwsh -File tests/parity/run.ps1 -BaselinePath tests/parity/baselines/<model>.jsonl
+
+# MCP server
+npm ci --prefix mcp && npm test --prefix mcp
 ```
 
 ## Deployment
@@ -109,6 +114,7 @@ A deploy copies these from the same build (`build/bin/Release/`):
   imports) → mirrored to `C:\InferDeck\providers\`, keeping the Radiance
   engine folders in `providers\radiance\engines\`
 - `static/` → `C:\InferDeck\static\`
+- `data/pricing.json` and `data/model-bundles.json` (from the repository) → `C:\InferDeck\data\`
 
 The exe contains no runtime; without `providers\` every model is unavailable.
 A single runtime can be swapped by replacing only its `providers\<runtime>\`
