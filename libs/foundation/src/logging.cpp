@@ -3,10 +3,30 @@
 #include <memory>
 #include <vector>
 
-#include <spdlog/sinks/basic_file_sink.h>
+#include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
 namespace inferdeck::foundation {
+
+namespace {
+
+constexpr std::size_t max_log_file_bytes = 20 * 1024 * 1024;
+constexpr std::size_t max_rotated_log_files = 5;
+
+std::string escape_control_characters(std::string_view text) {
+    std::string escaped;
+    escaped.reserve(text.size());
+    for (const char character : text) {
+        const unsigned char value = static_cast<unsigned char>(character);
+        if (character == '\n') escaped += "\\n";
+        else if (character == '\r') escaped += "\\r";
+        else if ((value < 0x20 && character != '\t') || value == 0x7f) escaped += fmt::format("\\x{:02x}", value);
+        else escaped += character;
+    }
+    return escaped;
+}
+
+}
 
 Logger& Logger::instance() {
     (void)spdlog::default_logger();
@@ -28,7 +48,8 @@ void Logger::initialize(const LogConfig& cfg) {
     }
 
     if (!cfg.log_file.empty()) {
-        auto file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(cfg.log_file.string(), false);
+        auto file_sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
+            cfg.log_file.string(), max_log_file_bytes, max_rotated_log_files);
         file_sink->set_pattern(cfg.pattern);
         sinks.push_back(file_sink);
     }
@@ -91,7 +112,7 @@ void Logger::log(LogLevel lvl, std::string_view event, std::string_view message)
     if (!logger_) {
         return;
     }
-    const std::string line = fmt::format("event={} {}", event, message);
+    const std::string line = escape_control_characters(fmt::format("event={} {}", event, message));
     switch (lvl) {
         case LogLevel::Trace: logger_->trace("{}", line); break;
         case LogLevel::Debug: logger_->debug("{}", line); break;

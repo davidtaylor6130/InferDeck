@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cwchar>
 #include <filesystem>
+#include <string_view>
 
 namespace inferdeck::foundation {
 
@@ -31,6 +32,23 @@ inline bool is_path_within(const std::filesystem::path& root,
         }
         ++root_part;
         ++candidate_part;
+    }
+    return true;
+}
+
+// Rejects request paths that Windows would resolve outside the root before any
+// containment check can run: UNC paths, drive letters and alternate streams.
+inline bool is_plain_relative_url_path(std::string_view path) {
+    if (path.empty() || path.front() == '/') return false;
+    for (const char character : path) {
+        const unsigned char value = static_cast<unsigned char>(character);
+        if (value < 0x20 || character == '\\' || character == ':') return false;
+    }
+    while (!path.empty()) {
+        const std::size_t slash = path.find('/');
+        if (path.substr(0, slash) == "..") return false;
+        if (slash == std::string_view::npos) break;
+        path.remove_prefix(slash + 1);
     }
     return true;
 }
