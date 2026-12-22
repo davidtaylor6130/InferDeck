@@ -479,6 +479,21 @@ TEST_CASE("StatsDb: recent requests filter by profile and endpoint",
       "/compat/openai-derivative/v1/responses").empty());
 }
 
+TEST_CASE("StatsDb: restored duration matches live text generation time",
+          "[observability][stats][restart]")
+{
+  StatsDb db(":memory:");
+  RequestRow text{1000, "chat", 10, 100, 9000.0, 50.0, 200, 0};
+  text.generation_duration_ms = 2000.0;
+  db.record_request(text);
+  RequestRow unmeasured{1100, "chat", 10, 50, 1000.0, 50.0, 200, 0};
+  db.record_request(unmeasured);
+  RequestRow image{1200, "image", 0, 0, 60000.0, 0.0, 200, 0};
+  image.modality = "image";
+  db.record_request(image);
+  CHECK(db.lifetime_totals().total_duration_ms == 3000.0);
+}
+
 TEST_CASE("StatsDb: transient write contention does not disable later history",
           "[observability][stats][recovery]")
 {
