@@ -4489,3 +4489,136 @@ TEST_CASE("coordinator reports an unhealthy model and recovers it on the next lo
     CHECK(coordinator.is_ready("gpu"));
     CHECK(coordinator.unhealthy_models().empty());
 }
+
+namespace {
+ModelInfo sized_info(const std::string& name, int vram) {
+    auto info = make_info(name);
+    info.vram_required_mb = vram;
+    return info;
+}
+void use_sized_mocks(ModelRegistry& reg) {
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        if (i.name == "slow") backend->load_delay_ms.store(1500);
+        return backend;
+    });
+}
+
+}
+
+TEST_CASE("BackendCoordinator: an impossible load keeps the resident model",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    use_sized_mocks(reg);
+    reg.register_model(sized_info("resident", 3000));
+    reg.register_model(sized_info("too-large", 20000));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(9000, 0);
+    REQUIRE(c.swap_to("resident").has_value());
+    const auto result = c.swap_to("too-large");
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == ErrorCode::OutOfMemory);
+    CHECK(c.is_loaded("resident"));
+}
+
+TEST_CASE("BackendCoordinator: a load blocked by an active model keeps idle peers",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    use_sized_mocks(reg);
+    reg.register_model(sized_info("active", 5000));
+    reg.register_model(sized_info("idle", 3000));
+    reg.register_model(sized_info("wanted", 8000));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(9000, 0);
+    REQUIRE(c.swap_to("active").has_value());
+    REQUIRE(c.swap_to("idle").has_value());
+    const auto slot = c.acquire_slot("active");
+    REQUIRE(slot.has_value());
+    const auto result = c.swap_to("wanted");
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == ErrorCode::ResourceBusy);
+    CHECK(c.is_loaded("idle"));
+    REQUIRE(c.release_slot("active", *slot).has_value());
+}
+
+TEST_CASE("BackendCoordinator: a demand estimate honours the queue deadline during a peer load",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    use_sized_mocks(reg);
+    reg.register_model(sized_info("resident", 1000));
+    reg.register_model(sized_info("slow", 1000));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(9000, 0);
+    REQUIRE(c.swap_to("resident").has_value());
+    std::thread loader([&] { (void)c.swap_to("slow"); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    AcquireSlotOptions options;
+    options.timeout = std::chrono::milliseconds(200);
+    options.demand = [&] {
+        return c.estimate_request_demand("resident", InferenceRequest{},
+            LifecycleControl{std::chrono::steady_clock::now() + options.timeout, {}});
+    };
+    const auto start = std::chrono::steady_clock::now();
+    const auto slot = c.acquire_slot("resident", options);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    loader.join();
+    INFO("elapsed_ms=" << ms << " slot=" << slot.has_value());
+    CHECK(ms < 500);
+    if (slot) (void)c.release_slot("resident", *slot);
+}
+
+TEST_CASE("BackendCoordinator: a throwing queue callback fails only its own request",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    use_sized_mocks(reg);
+    reg.register_model(sized_info("a", 1000));
+    reg.register_model(sized_info("b", 1000));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(9000, 0);
+    AcquireSlotOptions bad;
+    bad.prepare = []() -> Result<void> { throw std::runtime_error("boom"); };
+    const auto failed = c.acquire_slot("a", bad);
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().code == ErrorCode::Internal);
+    CHECK(c.queued_request_count() == 0);
+    AcquireSlotOptions good;
+    good.timeout = std::chrono::milliseconds(1000);
+    good.prepare = [&] { return c.swap_to("b"); };
+    const auto slot = c.acquire_slot("b", good);
+    CHECK(slot.has_value());
+}
+
+TEST_CASE("BackendCoordinator: swap_in_progress stays true while another swap runs",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    use_sized_mocks(reg);
+    reg.register_model(sized_info("slow", 1000));
+    reg.register_model(sized_info("other", 1000));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(9000, 0);
+    std::thread loader([&] { (void)c.swap_to_cancellable("slow", std::chrono::seconds(10)); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(c.swap_in_progress());
+    (void)c.swap_to_cancellable("other", std::chrono::milliseconds(100));
+    CHECK_FALSE(c.is_loaded("slow"));
+    CHECK(c.swap_in_progress());
+    loader.join();
+}
+
+TEST_CASE("BackendCoordinator: VRAM held by another process does not cost the resident model",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    use_sized_mocks(reg);
+    reg.register_model(sized_info("resident", 8000));
+    reg.register_model(sized_info("wanted", 20000));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(32000, 1000);
+    REQUIRE(c.swap_to("resident").has_value());
+    c.update_vram_observation(24000, 32000);
+    const auto result = c.swap_to("wanted");
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == ErrorCode::OutOfMemory);
+    CHECK(c.is_loaded("resident"));
+}

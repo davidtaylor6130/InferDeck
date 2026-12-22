@@ -11,8 +11,18 @@
 
 namespace inferdeck::model {
 foundation::Result<RequestDemand> BackendCoordinator::estimate_request_demand(
-    const std::string& name, const InferenceRequest& req) const {
-    std::unique_lock<std::recursive_mutex> lifecycle_lock(swap_mutex_);
+    const std::string& name, const InferenceRequest& req,
+    const LifecycleControl& control) const {
+    std::unique_lock<std::recursive_mutex> lifecycle_lock(swap_mutex_, std::defer_lock);
+    while (!lifecycle_lock.try_lock()) {
+        if (control.is_cancelled() || shutting_down_.load())
+            return foundation::Err<RequestDemand>(foundation::ErrorCode::Cancelled,
+                                                  "request demand estimate cancelled: " + name);
+        if (control.is_expired())
+            return foundation::Err<RequestDemand>(foundation::ErrorCode::Timeout,
+                                                  "timeout waiting for a model swap to finish: " + name);
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
     const IModel* model = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -446,14 +456,6 @@ foundation::Result<TranscriptionResult> BackendCoordinator::transcribe(
         backend_slot = *slot;
     }
     return backend->transcribe(backend_slot, request, progress);
-}
-
-void BackendCoordinator::drain_active(std::chrono::milliseconds timeout) {
-    auto deadline = clock::now() + timeout;
-    std::unique_lock<std::mutex> lock(mutex_);
-    while (active_requests_ > 0 && clock::now() < deadline) {
-        cv_.wait_for(lock, std::chrono::milliseconds{50});
-    }
 }
 
 void BackendCoordinator::request_shutdown() {

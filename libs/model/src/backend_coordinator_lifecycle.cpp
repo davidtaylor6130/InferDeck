@@ -1,4 +1,5 @@
 #include "model/backend_coordinator.hpp"
+#include "model_roles.hpp"
 #include "foundation/logging.hpp"
 
 #include <algorithm>
@@ -12,23 +13,6 @@
 
 namespace inferdeck::model {
 
-namespace {
-
-bool is_primary_model(const ModelInfo& info) {
-    return info.role == ModelRole::Conversation;
-}
-
-bool is_priority_media_model(const ModelInfo& info) {
-    return info.role == ModelRole::Media &&
-        (info.supports("audio_speech") ||
-         info.supports("audio_transcription"));
-}
-
-bool is_independent_sidecar(const ModelInfo& info) {
-    return !is_primary_model(info) && info.compute == ModelCompute::Cpu;
-}
-
-}
 BackendCoordinator::BackendCoordinator(ModelRegistry& registry)
     : registry_(registry) {}
 
@@ -385,7 +369,19 @@ foundation::Result<void> BackendCoordinator::swap_to_with_control(
   const auto before = residency();
   const auto previous_primary = get_loaded_model();
   auto capacity = prepare_capacity_for(name, control);
-  if (!capacity) return capacity;
+  if (!capacity) {
+    if (capacity.error().code == foundation::ErrorCode::OutOfMemory) {
+      const auto recovery_deadline = clock::now() + std::chrono::seconds{30};
+      for (const auto& prior : before) {
+        if (!is_loaded(prior.name)) (void)load_with_lock_deadline(prior.name, recovery_deadline, {});
+      }
+      if (previous_primary && is_loaded(*previous_primary)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        current_loaded_ = *previous_primary;
+      }
+    }
+    return capacity;
+  }
   priority_allowed = require_priority_session_allows(name);
   if (!priority_allowed) return priority_allowed;
   auto loaded = load_with_lock_deadline(name, control.deadline, control.cancelled);
@@ -478,14 +474,14 @@ foundation::Result<void> BackendCoordinator::swap_to_cancellable(
   if (token->load()) {
     return foundation::Err(foundation::ErrorCode::Cancelled, "swap cancelled before start");
   }
-  swap_in_progress_.store(true);
+  swaps_in_progress_.fetch_add(1);
   foundation::Result<void> result;
   try {
     result = swap_to_with_control(name, control);
   } catch (...) {
     result = foundation::Err(foundation::ErrorCode::Internal, "swap threw");
   }
-  swap_in_progress_.store(false);
+  swaps_in_progress_.fetch_sub(1);
   return result;
 }
 
