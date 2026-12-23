@@ -41,6 +41,11 @@ const isSection = (value: string): value is DashboardSection =>
 const isKind = (value: string): value is GenerateKind =>
   (GENERATE_KINDS as ReadonlyArray<string>).includes(value);
 
+/** Malformed escapes such as a bare % stay as typed instead of throwing. */
+function decodeSegment(value: string): string {
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
 export function parseRoute(hash: string): Route {
   const path = hash.replace(/^#\/?/, '');
   const [head = '', ...rest] = path.split('/');
@@ -50,7 +55,7 @@ export function parseRoute(hash: string): Route {
   if (head === 'system') return { page: 'health', section: 'llm' };
   if (head === 'store') {
     const [section = '', ...repo] = rest;
-    const id = repo.length ? decodeURIComponent(repo.join('/')) : '';
+    const id = repo.length ? decodeSegment(repo.join('/')) : '';
     return id ? { page: 'store', section: isSection(section) ? section : 'llm', repo: id } : { page: 'store', section: isSection(section) ? section : 'llm' };
   }
   if (head === 'usage' || head === 'health' || head === 'models') {
@@ -61,7 +66,7 @@ export function parseRoute(hash: string): Route {
   if (head === 'music' && !tail) return { page: 'generate', kind: 'music' };
   if (head === 'model' && rest.length) {
     const tab = rest.length > 1 ? rest[rest.length - 1] : '';
-    const id = decodeURIComponent(MODEL_TABS.includes(tab as ModelTab) ? rest.slice(0, -1).join('/') : tail);
+    const id = decodeSegment(MODEL_TABS.includes(tab as ModelTab) ? rest.slice(0, -1).join('/') : tail);
     return { page: 'model', id, tab: MODEL_TABS.includes(tab as ModelTab) ? tab as ModelTab : undefined };
   }
   if (isSection(head) && LEGACY_AREA[tail]) {
@@ -81,6 +86,10 @@ export function routeHref(route: Route): string {
 
 export const storeHref = (section: DashboardSection, repo?: string) => routeHref({ page: 'store', section, repo });
 export const modelHref = (id: string, tab?: ModelTab) => routeHref({ page: 'model', id, tab });
+
+/** Identity of a page on screen. A store keeps its search while one of its repositories is open. */
+export const pageKey = (route: Route) =>
+  route.page === 'store' ? `store/${route.section}` : routeHref(route);
 
 /** How deep a page sits, so navigation can push forward or slide back like a native stack. */
 export function routeDepth(route: Route): number {

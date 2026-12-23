@@ -39,9 +39,10 @@ export function formatUptime(seconds?: number | null): string {
 
 export function formatDuration(ms?: number | null): string {
   if (ms == null || ms < 0) return 'N/A';
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
-  return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
+  if (ms < 999.5) return `${Math.round(ms)} ms`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`;
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
 export function formatDate(unixMs?: number | string | null): string {
@@ -67,6 +68,28 @@ export function formatCurrency(value: number): string {
 export function compactModel(model: string): string {
   const file = model.split(/[\\/]/).pop() || model;
   return file.length > 32 ? `${file.slice(0, 29)}...` : file;
+}
+
+/** Copies text, also on plain-HTTP LAN origins where navigator.clipboard does not exist. Resolves to whether it worked. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      area.remove();
+    }
+  }
 }
 
 export function clamp(value: number, min: number, max: number): number {

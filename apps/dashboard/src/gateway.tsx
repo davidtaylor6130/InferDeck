@@ -21,9 +21,6 @@ const RECONNECT_DELAY_MS = 5_000;
 
 export interface GatewayValue {
   connection: ConnectionState;
-  lastUpdatedAt: number | null;
-  stats: StatsEvent | null;
-  statsHistory: StatsEvent[];
   status: StatusPayload | null;
   models: ModelInfo[];
   swap: SwapState;
@@ -32,6 +29,13 @@ export interface GatewayValue {
   swapTo: (model: string) => Promise<string | null>;
   cancelSwap: () => Promise<string | null>;
   unload: (model?: string) => Promise<string | null>;
+}
+
+/** Changes every second, so it has its own context and only pages that show live numbers re-render. */
+export interface GatewayStats {
+  stats: StatsEvent | null;
+  statsHistory: StatsEvent[];
+  lastUpdatedAt: number | null;
 }
 
 const idleSwap: SwapState = { swapping: false, target: '', from: '', startedUnixMs: 0, lastError: '' };
@@ -51,6 +55,14 @@ export const GatewayContext = createContext<GatewayValue | null>(null);
 export function useGateway(): GatewayValue {
   const value = useContext(GatewayContext);
   if (!value) throw new Error('useGateway must be used inside GatewayProvider');
+  return value;
+}
+
+export const GatewayStatsContext = createContext<GatewayStats | null>(null);
+
+export function useGatewayStats(): GatewayStats {
+  const value = useContext(GatewayStatsContext);
+  if (!value) throw new Error('useGatewayStats must be used inside GatewayProvider');
   return value;
 }
 
@@ -78,13 +90,13 @@ function swapActivity(event: ModelEvent): ActivityItem {
     unloaded: `Unloaded ${compactModel(event.from)}`,
   };
   return {
-    id: `swap-${event.timestampUnixMs}-${event.state}`,
+    id: `swap-${event.timestampUnixMs}-${event.state}-${event.from}`,
     kind: 'swap',
     label: labels[event.state],
     detail: event.state === 'failed' || event.state === 'waiting'
       ? event.error
       : event.durationMs > 0 ? formatDuration(event.durationMs) : '',
-    timestampUnixMs: event.timestampUnixMs || Date.now(),
+    timestampUnixMs: event.timestampUnixMs,
     tone: event.state === 'failed' ? 'critical' : event.state === 'swapping' || event.state === 'waiting' ? 'info' : event.state === 'ready' ? 'good' : 'idle',
   };
 }
@@ -127,14 +139,22 @@ function isStatsEvent(value: unknown): value is StatsEvent {
     && isFiniteNumber(value.gpu.powerW);
 }
 
-function isModelEvent(value: unknown): value is ModelEvent {
+type RawModelEvent = Omit<ModelEvent, 'timestampUnixMs'> & { timestampUnixMs?: number };
+
+function isModelEvent(value: unknown): value is RawModelEvent {
   if (!isObject(value)) return false;
   return ['swapping', 'waiting', 'ready', 'failed', 'cancelled', 'unloaded'].includes(String(value.state))
     && typeof value.from === 'string'
     && typeof value.to === 'string'
     && typeof value.error === 'string'
     && isFiniteNumber(value.durationMs)
-    && isFiniteNumber(value.timestampUnixMs);
+    && (value.timestampUnixMs === undefined || isFiniteNumber(value.timestampUnixMs));
+}
+
+/** Older gateways send the unloaded event without a timestamp, so arrival time stands in. */
+export function parseModelEvent(event: Event): ModelEvent | null {
+  const value = parseEvent(event, isModelEvent);
+  return value && { ...value, timestampUnixMs: value.timestampUnixMs || Date.now() };
 }
 
 function isRequestEvent(value: unknown): value is RequestEvent {
@@ -151,6 +171,7 @@ function isRequestEvent(value: unknown): value is RequestEvent {
 export const GatewayProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const access = useDashboardAccess();
   const requireSignIn = access?.requireSignIn;
+  const signedIn = access?.signedIn ?? true;
   const [connection, setConnection] = useState<ConnectionState>('connecting');
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const [stats, setStats] = useState<StatsEvent | null>(null);
@@ -202,6 +223,7 @@ export const GatewayProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [requireSignIn]);
 
   useEffect(() => {
+    if (!signedIn) return;
     let disposed = false;
 
     const connect = () => {
@@ -240,14 +262,14 @@ export const GatewayProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
 
       source.addEventListener('model', event => {
-        const next = parseEvent(event, isModelEvent);
+        const next = parseModelEvent(event);
         if (!next) return;
         if (next.state === 'swapping') {
           setSwap({ swapping: true, target: next.to, from: next.from, startedUnixMs: next.timestampUnixMs, lastError: '' });
-        } else {
+        } else if (next.state !== 'unloaded') {
           setSwap({ swapping: false, target: next.to, from: next.from, startedUnixMs: 0, lastError: next.state === 'failed' ? next.error : '' });
-          void refresh();
         }
+        if (next.state !== 'swapping') void refresh();
         setActivity(items => [swapActivity(next), ...items].slice(0, ACTIVITY_LIMIT));
       });
 
@@ -273,7 +295,7 @@ export const GatewayProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       sourceRef.current?.close();
     };
-  }, [refresh]);
+  }, [refresh, signedIn]);
 
   const swapToAction = useCallback(async (model: string) => {
     try {
@@ -305,9 +327,6 @@ export const GatewayProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const value = useMemo<GatewayValue>(() => ({
     connection,
-    lastUpdatedAt,
-    stats,
-    statsHistory,
     status,
     models,
     swap,
@@ -316,7 +335,13 @@ export const GatewayProvider: React.FC<{ children: React.ReactNode }> = ({ child
     swapTo: swapToAction,
     cancelSwap: cancelSwapAction,
     unload: unloadAction,
-  }), [connection, lastUpdatedAt, stats, statsHistory, status, models, swap, activity, refresh, swapToAction, cancelSwapAction, unloadAction]);
+  }), [connection, status, models, swap, activity, refresh, swapToAction, cancelSwapAction, unloadAction]);
 
-  return <GatewayContext.Provider value={value}>{children}</GatewayContext.Provider>;
+  const live = useMemo<GatewayStats>(() => ({ stats, statsHistory, lastUpdatedAt }), [stats, statsHistory, lastUpdatedAt]);
+
+  return (
+    <GatewayContext.Provider value={value}>
+      <GatewayStatsContext.Provider value={live}>{children}</GatewayStatsContext.Provider>
+    </GatewayContext.Provider>
+  );
 };

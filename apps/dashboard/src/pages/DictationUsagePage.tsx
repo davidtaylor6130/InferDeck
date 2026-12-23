@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getJobs, getPricing } from '../api';
 import { USAGE_RANGE_PHRASE, UsageHeader, UsageLineChart } from '../components/UsageCharts';
-import { Badge, EmptyState, Panel, SectionTitle } from '../components/ui';
+import { Badge, EmptyState, NumberInput, Panel, SectionTitle } from '../components/ui';
 import { UsageTable, lastUsedColumn, successColumn, type UsageColumn } from '../components/UsageTable';
 import {
   ALL_MODELS,
@@ -175,7 +175,7 @@ export const DictationUsagePage: React.FC = () => {
             </label>
             <label className="text-xs text-text-muted">
               {selectedCost.billingUnit === 'million_characters' ? 'USD / 1M characters' : 'USD / audio minute'}
-              <input className="mt-1 h-9 w-full bg-elevated-slate px-2 text-sm text-text-primary" type="number" min="0" step="0.001" value={selectedCost.pricePerUnit ?? 0} onChange={event => persistConfig(effectiveSelectedModel, { ...selectedCost, pricePerUnit: Number(event.target.value) || 0 })} />
+              <NumberInput className="mt-1 h-9 w-full bg-elevated-slate px-2 text-sm text-text-primary" min="0" step="0.001" value={selectedCost.pricePerUnit ?? 0} onChange={pricePerUnit => persistConfig(effectiveSelectedModel, { ...selectedCost, pricePerUnit })} />
             </label>
           </div>
           <p className="mt-2 text-xs text-text-muted">

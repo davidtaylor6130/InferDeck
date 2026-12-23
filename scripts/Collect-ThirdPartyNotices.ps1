@@ -35,7 +35,7 @@ function Add-Component([string]$Name, [string]$Version, [string]$Source, [object
         $components[$key] = [ordered]@{ component = $Name; version = $Version; source = $Source; notices = [System.Collections.Generic.List[string]]::new(); notice_paths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase) }
     }
     $record = $components[$key]
-    foreach ($path in @($NoticePaths)) {
+    foreach ($path in @($NoticePaths | Where-Object { $_ })) {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
         $resolvedNotice = (Resolve-Path -LiteralPath $path).Path
         if (!$record.notice_paths.Add($resolvedNotice)) { continue }

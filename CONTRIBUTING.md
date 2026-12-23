@@ -1,35 +1,46 @@
 # Contributing to InferDeck
 
 Thank you for your interest in InferDeck! This guide covers the basics of getting started.
+[AGENTS.md](AGENTS.md) has the full engineering guide.
 
 ## Development Setup
 
-```bash
-# Install dependencies
+Prerequisites are listed in the [README](README.md#prerequisites).
+
+```powershell
+git submodule update --init --recursive
 pnpm install
 
-# Run type checking
-pnpm typecheck
+# Gateway and provider DLLs
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DINFERDECK_BUILD_TESTS=ON
+cmake --build build --config Release --parallel
 
-# Run tests
-pnpm test
-
-# Start gateway service (dev mode)
-pnpm dev:gateway
-
-# Start dashboard (dev mode)
+# Dashboard dev server, proxying to a running gateway
 pnpm dev:dashboard
+```
+
+## Tests
+
+```powershell
+ctest --test-dir build -C Release --output-on-failure -L "unit|integration"
+pnpm --filter dashboard typecheck
+pnpm --filter dashboard test
+node --test 'Testing/*.test.mjs'
+npm ci --prefix mcp
+npm test --prefix mcp
 ```
 
 ## Project Structure
 
-- `apps/gateway-service/` - Backend Fastify service
-- `apps/dashboard/` - React frontend (Vite + Tailwind)
-- `packages/gateway-core/` - Scheduler, resource lock manager, queue store
-- `packages/backend-llama/` - llama.cpp client
-- `packages/shared/` - Shared types and utilities
+- `apps/inferdeck-gateway/` - Gateway executable
+- `apps/dashboard/` - React dashboard (Vite + Tailwind); build output in `apps/inferdeck-gateway/static/` is committed
+- `libs/` - Gateway routes, model coordinator, provider ABI and runtimes, observability, foundation
+- `mcp/` - Optional MCP server (Node)
 - `config/` - Configuration files
-- `tests/` - Test suites
+- `tests/` - C++ integration and parity suites
+- `Testing/` - Contract tests and manual harnesses
 
 ## Branch Naming
 
@@ -49,10 +60,9 @@ docs: update architecture diagram
 
 ## Before Submitting
 
-1. Run `pnpm typecheck` - no errors
-2. Run `pnpm test` - all tests pass
-3. Run `pnpm lint` - no warnings
-4. Link any related issues in the PR body
+1. Run the tests above; all must pass
+2. If the dashboard changed, run `pnpm --filter dashboard build` and commit `apps/inferdeck-gateway/static/`
+3. Link any related issues in the PR body
 
 ## Reporting Issues
 
@@ -61,4 +71,4 @@ Use the provided issue template when creating a new issue. Include:
 - Steps to reproduce
 - Expected behavior
 - Actual behavior
-- Environment (OS, GPU, llama.cpp version)
+- Environment (OS, GPU, InferDeck version)

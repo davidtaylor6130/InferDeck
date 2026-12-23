@@ -7,11 +7,12 @@ import {
   revokeApiKey,
   saveApiSettings,
   updateApiKey,
+  waitForActiveConfig,
   type ApiKeyRecord,
   type ApiSettingsDocument,
 } from '../api';
-import { Badge, Button, EmptyState, GroupHeader, GroupList, Notice, PageHeader, Switch } from '../components/ui';
-import { formatDate } from '../utils';
+import { Badge, Button, EmptyState, GroupHeader, GroupList, Notice, NumberInput, PageHeader, Switch } from '../components/ui';
+import { copyText, formatDate } from '../utils';
 import { ThemeSwitch } from '../components/ThemeSwitch';
 
 export const ApiSettingsPage: React.FC = () => {
@@ -83,12 +84,16 @@ export const ApiSettingsPage: React.FC = () => {
         settings.activeRevision,
       );
       setSettings(result);
-      setMessage(
-        result.applyScheduled
-          ? 'Saved. InferDeck is applying the API access change.'
-          : 'API access was already set to this value.',
-      );
+      if (!result.applyScheduled) {
+        setMessage('API access was already set to this value.');
+        return;
+      }
+      setMessage('Saved. InferDeck is applying the API access change.');
+      await waitForActiveConfig(result.activeRevision);
+      setSettings(await getApiSettings());
+      setMessage('Saved. The API access change is live.');
     } catch (reason) {
+      setMessage('');
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
@@ -142,6 +147,11 @@ export const ApiSettingsPage: React.FC = () => {
     } finally {
       setBusy(false);
     }
+  };
+
+  const copyKey = async () => {
+    if (await copyText(createdKey)) toast('API key copied');
+    else toast("Couldn't copy the key", { tone: 'critical', detail: 'Select it and copy it manually.' });
   };
 
   const revoke = async (key: ApiKeyRecord) => {
@@ -236,13 +246,12 @@ export const ApiSettingsPage: React.FC = () => {
               <span className="block text-base">Priority</span>
               <span className="block text-xs text-text-muted">-100 to 100 · higher runs first</span>
             </span>
-            <input
+            <NumberInput
               aria-label="New API key priority"
-              type="number"
               min="-100"
               max="100"
               value={newPriority}
-              onChange={event => setNewPriority(Number(event.target.value))}
+              onChange={setNewPriority}
               className="tabular h-8 w-24 px-2.5 text-right text-base"
             />
           </label>
@@ -274,7 +283,7 @@ export const ApiSettingsPage: React.FC = () => {
               <code className="min-w-0 flex-1 select-all break-all rounded border border-line-strong bg-void-black px-3 py-2 font-mono text-sm text-text-primary">
                 {createdKey}
               </code>
-              <Button onClick={() => { void navigator.clipboard?.writeText(createdKey); toast('API key copied'); }}>
+              <Button onClick={() => { void copyKey(); }}>
                 Copy key
               </Button>
             </div>
@@ -303,14 +312,13 @@ export const ApiSettingsPage: React.FC = () => {
                 </div>
                 <label className="flex items-center gap-2 text-xs text-text-muted">
                   Priority
-                  <input
+                  <NumberInput
                     aria-label={'Priority for ' + key.prefix}
-                    type="number"
                     min="-100"
                     max="100"
                     value={key.priority}
                     disabled={busy}
-                    onChange={event => editKey(key.id, 'priority', Number(event.target.value))}
+                    onChange={value => editKey(key.id, 'priority', value)}
                     className="tabular h-8 w-20 px-2.5 text-right text-sm"
                   />
                 </label>

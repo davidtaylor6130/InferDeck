@@ -96,6 +96,8 @@ describe('VRAM reserve settings', () => {
 
     expect(result).toEqual({ config: applied, conflict: false });
     expect(onSaved).toHaveBeenCalledOnce();
+    expect(onSaved.mock.calls[0]?.[0]).toMatchObject({ activeRevision: 'saved-revision', hasActiveProfile: true });
+    expect(readVramReserve(onSaved.mock.calls[0]?.[0].activeYaml)).toBe(0);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     const request = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     const body = JSON.parse(String(request[1].body)) as {

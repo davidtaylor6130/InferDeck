@@ -5,7 +5,6 @@
 #include "gateway/generation_session.hpp"
 #include "gateway/gpu_backend.hpp"
 #include "gateway/request_id.hpp"
-#include "gateway/streaming_sanitizer.hpp"
 #include "foundation/logging.hpp"
 
 #include <algorithm>
@@ -19,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 
@@ -27,9 +27,6 @@ namespace inferdeck::gateway {
 using namespace inferdeck::foundation;
 
 namespace {
-
-constexpr std::size_t max_pending_stream_deltas = 128;
-constexpr std::size_t max_pending_stream_bytes = 1024 * 1024;
 
 std::string make_id() {
     static std::mutex mtx;
@@ -41,6 +38,35 @@ std::string make_id() {
 std::int64_t now_ms() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+constexpr std::size_t max_json_nesting = 128;
+
+bool json_nesting_exceeds(std::string_view text, std::size_t limit) {
+    std::size_t depth = 0;
+    bool in_string = false;
+    for (std::size_t index = 0; index < text.size(); ++index) {
+        const char value = text[index];
+        if (in_string) {
+            if (value == '\\') ++index;
+            else if (value == '"') in_string = false;
+        } else if (value == '"') {
+            in_string = true;
+        } else if (value == '[' || value == '{') {
+            if (++depth > limit) return true;
+        } else if ((value == ']' || value == '}') && depth > 0) {
+            --depth;
+        }
+    }
+    return false;
+}
+
+std::string fallback_error_code(int status) {
+    if (status < 400) return {};
+    if (status == 499) return "cancelled";
+    if (status == 503) return "unavailable";
+    if (status == 504) return "timeout";
+    return status < 500 ? "invalid_request_error" : "server_error";
 }
 
 } // namespace
@@ -98,7 +124,8 @@ void record_request(observability::Metrics* metrics,
     rec.modality = observation.modality;
     rec.stream = observation.stream;
     rec.finish_code = result.finish_reason;
-    rec.error_code = observation.error_code;
+    rec.error_code = observation.error_code.empty()
+        ? fallback_error_code(status_code) : observation.error_code;
     rec.prompt_tokens = std::max(0, result.prompt_tokens);
     rec.cached_prompt_tokens = std::clamp(result.cached_prompt_tokens, 0, rec.prompt_tokens);
     rec.cache_write_tokens = rec.prompt_tokens - rec.cached_prompt_tokens;
@@ -192,7 +219,7 @@ void record_request(observability::Metrics* metrics,
             {"inputCharacters", rec.input_characters},
             {"inputImageCount", rec.input_image_count},
             {"outputImageCount", rec.output_image_count},
-        }.dump());
+        }.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     }
 }
 
@@ -276,7 +303,7 @@ void publish_model_event(const GatewayDeps& deps, const std::string& state,
         {"requestId", attribution.request_id},
         {"apiKeyId", attribution.api_key_id},
         {"apiKeyName", attribution.api_key_name},
-    }.dump());
+    }.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 foundation::Result<void> perform_swap(const GatewayDeps& deps,
@@ -405,24 +432,33 @@ std::string request_client_key(const httplib::Request& req,
 bool require_json_media_type(const httplib::Request& req,
                              httplib::Response& resp) {
     const std::string value = req.get_header_value("Content-Type");
-    if (value.empty() && req.version.empty()) return true;
     const auto separator = value.find(';');
     const std::string media = value.substr(0, separator);
-    if (media == "application/json") return true;
-    write_error(resp, 415, "unsupported_media_type",
-                "Content-Type must be application/json");
-    return false;
+    if (media != "application/json" &&
+        !(value.empty() && req.version.empty())) {
+        write_error(resp, 415, "unsupported_media_type",
+                    "Content-Type must be application/json");
+        return false;
+    }
+    if (json_nesting_exceeds(req.body, max_json_nesting)) {
+        write_error(resp, 400, "invalid_request_error",
+                    "request body is nested deeper than " +
+                        std::to_string(max_json_nesting) + " levels");
+        return false;
+    }
+    return true;
 }
 
 void handle_models(const httplib::Request& req, httplib::Response& resp,
                    const GatewayDeps& deps) {
     (void)req;
+    static const auto created = static_cast<std::int64_t>(std::time(nullptr));
     nlohmann::json data = nlohmann::json::array();
     for (const auto& name : deps.coordinator.registry().list()) {
         data.push_back({
             {"id", name},
             {"object", "model"},
-            {"created", std::time(nullptr)},
+            {"created", created},
             {"owned_by", "inferdeck"},
         });
     }
@@ -430,7 +466,7 @@ void handle_models(const httplib::Request& req, httplib::Response& resp,
         data.push_back({
             {"id", alias.name},
             {"object", "model"},
-            {"created", std::time(nullptr)},
+            {"created", created},
             {"owned_by", "inferdeck"},
         });
     }

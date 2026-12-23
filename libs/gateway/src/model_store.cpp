@@ -1,5 +1,6 @@
 #include "gateway/model_store.hpp"
 
+#include "foundation/logging.hpp"
 #include "foundation/path_utils.hpp"
 #include "foundation/sha256.hpp"
 
@@ -607,6 +608,64 @@ Result<void> install_new_file(const std::filesystem::path& source,
     return Ok();
 }
 
+/// True when a failed rename needs a copy instead. Windows reports a folder on
+/// another drive as access denied, so the drives are compared as well.
+bool rename_needs_copy(const std::error_code& error,
+                       const std::filesystem::path& source,
+                       const std::filesystem::path& destination) {
+    if (!error) return false;
+#ifdef _WIN32
+    if (error.category() == std::system_category() && error.value() == ERROR_NOT_SAME_DEVICE) return true;
+    if (source.root_name() != destination.root_name()) return true;
+#else
+    (void)source;
+    (void)destination;
+#endif
+    return error == std::errc::cross_device_link;
+}
+
+Result<void> verify_artifact_copy(const std::filesystem::path& source,
+                                  const std::filesystem::path& copy) {
+    const auto verify_file = [](const std::filesystem::path& original,
+                                const std::filesystem::path& copied) -> Result<void> {
+        std::error_code error;
+        const auto original_size = std::filesystem::file_size(original, error);
+        if (error) return Err<void>(ErrorCode::IoError, error.message());
+        const auto copied_size = std::filesystem::file_size(copied, error);
+        if (error || copied_size != original_size) {
+            return Err<void>(ErrorCode::IoError,
+                             "archive copy is incomplete: " + original.filename().string());
+        }
+        const auto expected = sha256_file(original);
+        if (!expected) return Err<void>(expected.error().code, expected.error().message);
+        const auto actual = sha256_file(copied);
+        if (!actual) return Err<void>(actual.error().code, actual.error().message);
+        if (*expected != *actual) {
+            return Err<void>(ErrorCode::IoError,
+                             "archive copy does not match: " + original.filename().string());
+        }
+        return Ok();
+    };
+    std::error_code error;
+    if (std::filesystem::is_regular_file(source, error)) return verify_file(source, copy);
+    std::filesystem::recursive_directory_iterator iterator(source, error);
+    const std::filesystem::recursive_directory_iterator end;
+    for (; !error && iterator != end; iterator.increment(error)) {
+        const auto type = iterator->symlink_status(error).type();
+        if (error) break;
+        if (type == std::filesystem::file_type::directory) continue;
+        if (type != std::filesystem::file_type::regular) {
+            return Err<void>(ErrorCode::InvalidArgument,
+                             "model folder contains a link and cannot be archived to another drive");
+        }
+        const auto verified = verify_file(
+            iterator->path(), copy / iterator->path().lexically_relative(source));
+        if (!verified) return verified;
+    }
+    if (error) return Err<void>(ErrorCode::IoError, error.message());
+    return Ok();
+}
+
 Result<void> create_confined_directory(
     const std::filesystem::path& canonical_root,
     const std::filesystem::path& directory) {
@@ -635,6 +694,48 @@ Result<void> create_confined_directory(
     return Ok();
 }
 
+}
+
+Result<void> move_artifact_by_copy(const std::filesystem::path& source,
+                                   const std::filesystem::path& destination) {
+    auto partial = destination;
+    partial += ".partial";
+    std::error_code error;
+    if (std::filesystem::exists(destination, error) || error) {
+        return Err<void>(error ? ErrorCode::IoError : ErrorCode::AlreadyExists,
+                         error ? error.message()
+                               : "archive destination already exists: " + destination.string());
+    }
+    // Left by a copy that was interrupted; its source is still complete.
+    std::filesystem::remove_all(partial, error);
+    if (error) return Err<void>(ErrorCode::IoError, "cannot clear an unfinished archive copy: " + error.message());
+    const auto discard_copy = [&partial](const std::string& message) {
+        std::error_code ignored;
+        std::filesystem::remove_all(partial, ignored);
+        return Err<void>(ErrorCode::IoError, message);
+    };
+    std::filesystem::copy(source, partial, std::filesystem::copy_options::recursive, error);
+    if (error) return discard_copy("cannot copy the model to the archive drive: " + error.message());
+    const auto verified = verify_artifact_copy(source, partial);
+    if (!verified) return discard_copy(verified.error().message);
+    std::filesystem::rename(partial, destination, error);
+    if (error) return discard_copy("cannot finalize the archive copy: " + error.message());
+    std::filesystem::remove_all(source, error);
+    if (error) {
+        // The archive is complete, so a locked source file only costs disk space.
+        foundation::LOG_WARN("model_archive_source_not_removed", "path={} error={}",
+                             source.string(), error.message());
+    }
+    return Ok();
+}
+
+Result<void> move_artifact(const std::filesystem::path& source,
+                           const std::filesystem::path& destination) {
+    std::error_code error;
+    std::filesystem::rename(source, destination, error);
+    if (rename_needs_copy(error, source, destination)) return move_artifact_by_copy(source, destination);
+    if (error) return Err<void>(ErrorCode::IoError, error.message());
+    return Ok();
 }
 
 nlohmann::json to_json(const StoreDownload& download) {

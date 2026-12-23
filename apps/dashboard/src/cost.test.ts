@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ALL_MODELS,
   DEFAULT_COST_CONFIG,
@@ -8,6 +8,7 @@ import {
   estimatePortfolioCostAvoided,
   estimateUsageCost,
   getCostConfigForModel,
+  hasLegacyPriceOverrides,
   normalizeCostConfig,
   tokenUsageFromSeries,
 } from './cost';
@@ -377,6 +378,36 @@ describe('buildTokenSeries', () => {
     expect(series.months.length).toBeLessThanOrEqual(24);
     expect(series.total.reduce((sum, value) => sum + value, 0)).toBe(300);
     expect(series.requests.reduce((sum, value) => sum + value, 0)).toBe(20);
+  });
+});
+
+describe('server buckets are UTC', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  it.each(['America/New_York', 'Asia/Tokyo'])('keeps the newest hour, day and month in %s', zone => {
+    vi.stubEnv('TZ', zone);
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 1, 1, 30) });
+    expect(new Date().getTimezoneOffset()).not.toBe(0);
+    const row = (bucket: string): MonthlyUsageRow =>
+      ({ bucket, model: 'a', promptTokens: 7, completionTokens: 0, totalTokens: 7, requests: 1, successfulRequests: 1 });
+    const last = (range: 'day' | 'week' | 'month' | 'year') => buildTokenSeries(
+      [], 'a', DEFAULT_COST_CONFIG, [row('2026-12')], {}, {}, DEFAULT_COST_CONFIG, range, [row('2026-12-01')], [row('2026-12-01T01')],
+    );
+    for (const range of ['day', 'week', 'month', 'year'] as const) expect(last(range).total.at(-1)).toBe(7);
+    expect(last('day').months.at(-1)).toBe(zone === 'Asia/Tokyo' ? '10:00' : '20:00');
+    expect(last('year').months.at(-1)).toContain('2026');
+  });
+});
+
+describe('hasLegacyPriceOverrides', () => {
+  it('flags ignored token prices but not dictation prices edited in this browser', () => {
+    const isDictation = (model: string) => model === 'parakeet';
+    expect(hasLegacyPriceOverrides({ whisper: { userEdited: true, billingUnit: 'audio_minute' }, parakeet: { userEdited: true } }, isDictation)).toBe(false);
+    expect(hasLegacyPriceOverrides({ qwen: { userEdited: true } }, isDictation)).toBe(true);
+    expect(hasLegacyPriceOverrides({ qwen: { userEdited: false } }, isDictation)).toBe(false);
   });
 });
 

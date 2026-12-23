@@ -1,11 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { authenticateDashboard, getStatus, isAuthenticationError, logoutDashboard } from '../api';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { authenticateDashboard, getStatus, isAuthenticationError, logoutDashboard, onAuthenticationRequired } from '../api';
+import { BusyMark } from './ui';
 import logoUrl from '../../../../Assets/Logo.png';
 
 type AccessPhase = 'checking' | 'ready' | 'required' | 'offline';
 interface DashboardAccessValue {
   remote: boolean;
   remembered: boolean | null;
+  signedIn: boolean;
   requireSignIn: () => void;
   logout: () => Promise<void>;
 }
@@ -16,6 +18,9 @@ export const DashboardAccess: React.FC<{ children: React.ReactNode }> = ({ child
   const remote = typeof window !== 'undefined' &&
     !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname);
   const [phase, setPhase] = useState<AccessPhase>(remote ? 'checking' : 'ready');
+  const [mounted, setMounted] = useState(!remote);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
   const [token, setToken] = useState('');
   const [remember, setRemember] = useState(true);
   const [remembered, setRemembered] = useState<boolean | null>(null);
@@ -24,17 +29,24 @@ export const DashboardAccess: React.FC<{ children: React.ReactNode }> = ({ child
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const requireSignIn = useCallback(() => {
-    if (!remote) return;
+    if (!remote || phaseRef.current !== 'ready') return;
     setPhase('required');
     setMessage('Sign in again to continue.');
   }, [remote]);
+
+  useEffect(() => {
+    onAuthenticationRequired(requireSignIn);
+    return () => onAuthenticationRequired(undefined);
+  }, [requireSignIn]);
 
   useEffect(() => {
     if (!remote) return;
     const controller = new AbortController();
     setPhase('checking');
     getStatus(controller.signal).then(() => {
-      if (!controller.signal.aborted) setPhase('ready');
+      if (controller.signal.aborted) return;
+      setMounted(true);
+      setPhase('ready');
     }).catch(reason => {
       if (!controller.signal.aborted) setPhase(isAuthenticationError(reason) ? 'required' : 'offline');
     });
@@ -43,6 +55,7 @@ export const DashboardAccess: React.FC<{ children: React.ReactNode }> = ({ child
 
   const logout = async () => {
     await logoutDashboard();
+    setMounted(false);
     setRemembered(null);
     setToken('');
     setError('');
@@ -66,11 +79,15 @@ export const DashboardAccess: React.FC<{ children: React.ReactNode }> = ({ child
       setBusy(false);
     }
   };
-  if (phase === 'ready') {
-    return <AccessContext.Provider value={{ remote, remembered, requireSignIn, logout }}>{children}</AccessContext.Provider>;
-  }
-  return (
-    <div className="dashboard-access flex min-h-dvh items-center justify-center bg-void-black px-3 py-10 text-text-primary">
+  const signedIn = phase === 'ready';
+  // An expired session hides the page instead of unmounting it, so unsaved edits are still there after signing in.
+  return <>
+    {mounted && (
+      <AccessContext.Provider value={{ remote, remembered, signedIn, requireSignIn, logout }}>
+        <div style={{ display: signedIn ? 'contents' : 'none' }}>{children}</div>
+      </AccessContext.Provider>
+    )}
+    {!signedIn && <div className="dashboard-access flex min-h-dvh items-center justify-center bg-void-black px-3 py-10 text-text-primary">
       <main className="w-full max-w-[360px]">
         <div className="flex items-center gap-2.5">
           <img src={logoUrl} alt="" className="h-7 w-7 rounded object-cover" />
@@ -80,7 +97,7 @@ export const DashboardAccess: React.FC<{ children: React.ReactNode }> = ({ child
           <div className="mt-8">
             <h1 className="text-xl font-semibold">Checking your session</h1>
             <p role="status" className="mt-1 flex items-center gap-2 text-sm text-text-muted">
-              <span className="h-3 w-3 animate-spin rounded-full border-2 border-queue-blue border-t-transparent" aria-hidden="true" />
+              <BusyMark />
               Connecting to InferDeck.
             </p>
           </div>
@@ -109,6 +126,6 @@ export const DashboardAccess: React.FC<{ children: React.ReactNode }> = ({ child
           </form>
         )}
       </main>
-    </div>
-  );
+    </div>}
+  </>;
 };

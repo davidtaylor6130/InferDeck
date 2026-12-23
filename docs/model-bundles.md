@@ -71,7 +71,9 @@ The store reads each repo's file listing once, takes the size and SHA-256 of
 every component, and queues one job. Files download into
 `<store root>/<runtime>/<bundle id>/<modelName>/`, keeping each file's repo
 path (the VAE lands in `vae/`). Each file is size and checksum checked before
-the folder is moved into place. The registry entry then gets one artifact per
+the folder is moved into place. A short or cancelled download keeps every file
+received so far, and resume continues from there. A file that fails its checksum
+is deleted and fetched again. The registry entry then gets one artifact per
 component key plus the recipe's `artifacts` settings. Both survive a restart
 through the store manifest.
 

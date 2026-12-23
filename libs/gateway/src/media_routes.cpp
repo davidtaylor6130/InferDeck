@@ -68,6 +68,7 @@ std::atomic<std::uint64_t> next_job_id{1};
 std::filesystem::path media_history_root;
 std::vector<std::filesystem::path> retired_media_outputs;
 constexpr std::size_t max_media_history_jobs = 100;
+constexpr std::size_t max_voice_history_jobs = 100;
 constexpr std::uint64_t max_media_history_bytes =
     2ULL * 1024ULL * 1024ULL * 1024ULL;
 std::mutex decode_mutex;
@@ -84,7 +85,9 @@ std::string prompt_summary(std::string text) {
     std::replace(text.begin(), text.end(), '\r', ' ');
     std::replace(text.begin(), text.end(), '\n', ' ');
     if (text.size() > 512) {
-        text.resize(509);
+        std::size_t length = 509;
+        while (length > 0 && (static_cast<unsigned char>(text[length]) & 0xC0U) == 0x80U) --length;
+        text.resize(length);
         text += "...";
     }
     return text;
@@ -137,9 +140,12 @@ foundation::Result<void> persist_jobs_serialized() {
         [](const MediaJob& left, const MediaJob& right) { return left.id < right.id; });
     nlohmann::json records = nlohmann::json::array();
     for (const MediaJob& job : snapshot) records.push_back(job_json(job, false));
+    // One job with invalid UTF-8 in its prompt or error must not stop every later save.
+    const nlohmann::json document = nlohmann::json::parse(
+        nlohmann::json{{"version", 1}, {"jobs", std::move(records)}}.dump(
+            -1, ' ', false, nlohmann::json::error_handler_t::replace));
     const foundation::Result<void> saved = foundation::save_json_file(
-        history_root / "history.json",
-        nlohmann::json{{"version", 1}, {"jobs", std::move(records)}});
+        history_root / "history.json", document);
     if (!saved) {
         std::lock_guard lock(jobs_mutex);
         retired_media_outputs.insert(retired_media_outputs.end(),
@@ -191,22 +197,34 @@ void remove_job_outputs_locked(const MediaJob& job) {
     }
 }
 
+bool is_voice_job(const MediaJob& job) {
+    return job.modality == "audio_speech" || job.modality == "audio_transcription";
+}
+
+/// <summary>
+/// Drops the oldest finished jobs over each cap. Voice jobs and generated media are
+/// counted apart, so frequent voice use never deletes an image, video or song.
+/// </summary>
 void prune_jobs_locked() {
-    while (jobs.size() > max_media_history_jobs ||
-           history_bytes_locked() > max_media_history_bytes) {
-        auto oldest = jobs.end();
-        for (auto candidate = jobs.begin(); candidate != jobs.end();
-             ++candidate) {
-            if (candidate->second->state == "running") continue;
-            if (oldest == jobs.end() ||
-                candidate->first < oldest->first) {
-                oldest = candidate;
+    const auto prune = [](bool voice, const auto& over_limit) {
+        while (true) {
+            std::size_t count = 0;
+            auto oldest = jobs.end();
+            for (auto candidate = jobs.begin(); candidate != jobs.end(); ++candidate) {
+                if (is_voice_job(*candidate->second) != voice) continue;
+                ++count;
+                if (candidate->second->state == "running") continue;
+                if (oldest == jobs.end() || candidate->first < oldest->first) oldest = candidate;
             }
+            if (oldest == jobs.end() || !over_limit(count)) return;
+            remove_job_outputs_locked(*oldest->second);
+            jobs.erase(oldest);
         }
-        if (oldest == jobs.end()) return;
-        remove_job_outputs_locked(*oldest->second);
-        jobs.erase(oldest);
-    }
+    };
+    prune(true, [](std::size_t count) { return count > max_voice_history_jobs; });
+    prune(false, [](std::size_t count) {
+        return count > max_media_history_jobs || history_bytes_locked() > max_media_history_bytes;
+    });
 }
 
 struct PendingMediaOutput {
@@ -494,8 +512,6 @@ struct SpeechStreamState {
     double output_audio_seconds{0.0};
     RequestObservation observation;
     std::atomic<bool> failed{false};
-    foundation::Error error{foundation::ErrorCode::Internal,
-                            "speech runtime returned no audio"};
     std::shared_ptr<MediaJob> job;
     std::string session_key;
     std::uint64_t session_token{0};
@@ -1257,7 +1273,7 @@ void handle_video_generations(const httplib::Request& req,
                         {"model", model_name},
                         {"modality", "video_generation"},
                         {"progress", progress},
-                    }.dump());
+                    }.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
             }
             return !req.is_connection_closed() &&
                 !job->cancelled->load();

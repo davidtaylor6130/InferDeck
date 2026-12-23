@@ -113,3 +113,6 @@ session-*.md
 /.claude/
 /.codex-tmp/
 /.codex-write-probe
+
+# Created by shells whose TEMP is the unexpanded literal
+%USERPROFILE%/

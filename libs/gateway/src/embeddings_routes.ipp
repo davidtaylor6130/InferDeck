@@ -155,6 +155,12 @@ void handle_embeddings(const httplib::Request& req, httplib::Response& resp,
                     "user must be a string of at most 64 characters", "user");
         return;
     }
+    if (body.contains("encoding_format") &&
+        !body["encoding_format"].is_string()) {
+        write_error(resp, 400, "invalid_request_error",
+                    "encoding_format must be a string", "encoding_format");
+        return;
+    }
     const std::string encoding = body.value("encoding_format", "float");
     if (encoding != "float" && encoding != "base64") {
         write_error(resp, 400, "unsupported_encoding",

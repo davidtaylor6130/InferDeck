@@ -1,5 +1,8 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { pickTickIndices } from './ui';
+import { formatDuration } from '../utils';
+import { Button, nextTabIndex, parseNumberInput, pickTickIndices } from './ui';
 
 describe('pickTickIndices', () => {
   it('keeps every index when the count already fits within the limit', () => {
@@ -24,5 +27,37 @@ describe('pickTickIndices', () => {
 
   it('handles empty input', () => {
     expect(pickTickIndices(0, 8)).toEqual([]);
+  });
+});
+
+describe('controls', () => {
+  it('shows a loading button as busy without an endless animation', () => {
+    const html = renderToStaticMarkup(createElement(Button, { loading: true, children: 'Load' }));
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain('<svg');
+    expect(html).not.toContain('animate-spin');
+  });
+
+  it('does not read a cleared number field as zero', () => {
+    expect(parseNumberInput('')).toBeNull();
+    expect(parseNumberInput('-')).toBeNull();
+    expect(parseNumberInput('0')).toBe(0);
+    expect(parseNumberInput('-1.5')).toBe(-1.5);
+  });
+
+  it('moves between tabs with the arrow, Home and End keys', () => {
+    expect(nextTabIndex('ArrowRight', 2, 3)).toBe(0);
+    expect(nextTabIndex('ArrowLeft', 0, 3)).toBe(2);
+    expect(nextTabIndex('Home', 2, 3)).toBe(0);
+    expect(nextTabIndex('End', 0, 3)).toBe(2);
+    expect(nextTabIndex('Enter', 0, 3)).toBeNull();
+  });
+});
+
+describe('formatDuration', () => {
+  it('carries rounded seconds into the next unit', () => {
+    expect(formatDuration(59_949)).toBe('59.9 s');
+    expect(formatDuration(59_960)).toBe('1m 0s');
+    expect(formatDuration(119_600)).toBe('2m 0s');
   });
 });

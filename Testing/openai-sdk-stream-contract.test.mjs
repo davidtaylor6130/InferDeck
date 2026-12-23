@@ -176,6 +176,30 @@ test('official OpenAI SDK parses InferDeck Chat streaming usage ordering', async
   assert.equal(chunks[4].usage.total_tokens, 20);
 });
 
+test('official OpenAI SDK assembles a stream that opens with the role chunk', async () => {
+  const fixture = await readFile(
+    new URL('../tests/fixtures/oai_chat_stream_contract.sse', import.meta.url),
+    'utf8',
+  );
+  const role = JSON.parse(fixture.slice(6, fixture.indexOf('\n')));
+  role.choices[0].delta = { role: 'assistant' };
+  const client = new OpenAI({
+    apiKey: 'contract-test',
+    baseURL: 'http://inferdeck.test/v1',
+    fetch: async () => new Response(`data: ${JSON.stringify(role)}\n\n${fixture}`, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    }),
+  });
+  const message = await client.chat.completions.stream({
+    model: 'contract-model',
+    messages: [{ role: 'user', content: 'test' }],
+  }).finalMessage();
+  assert.equal(message.role, 'assistant');
+  assert.equal(message.content, 'Hi');
+  assert.equal(message.tool_calls[0].function.arguments, '{}');
+});
+
 test('official OpenAI SDK parses every strict InferDeck endpoint', async () => {
   const requested = [];
   const client = new OpenAI({

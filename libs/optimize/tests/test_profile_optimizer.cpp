@@ -26,6 +26,17 @@ ProfileInput realistic_input() {
 
 }
 
+TEST_CASE("Profile optimizer accepts every cache type the configuration accepts",
+          "[optimize][profile]") {
+    for (const char* type : {"f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl"}) {
+        CAPTURE(type);
+        ProfileInput input = realistic_input();
+        input.cache_type_k = type;
+        input.cache_type_v = type;
+        CHECK_NOTHROW(recommend_profile(input));
+    }
+}
+
 TEST_CASE("Profile optimizer produces a fitting quality-first recommendation",
           "[optimize][profile]") {
     const auto result = recommend_profile(realistic_input());

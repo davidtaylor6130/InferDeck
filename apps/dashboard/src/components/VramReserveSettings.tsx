@@ -3,6 +3,7 @@ import { parseDocument } from 'yaml';
 import {
   getConfig,
   saveActiveConfig,
+  savedConfig,
   waitForActiveConfig,
   type ConfigDocument,
 } from '../api';
@@ -37,12 +38,12 @@ export async function persistVramReserve(
   value: number,
   timeoutMs = 180_000,
   pollMs = 750,
-  onSaved?: () => void,
+  onSaved?: (saved: ConfigDocument) => void,
 ): Promise<VramReserveSaveResult> {
   const yaml = updateVramReserve(config.activeYaml || config.yaml, value);
   try {
     const saved = await saveActiveConfig(yaml, config.activeRevision);
-    onSaved?.();
+    onSaved?.(savedConfig(config, yaml, saved.activeRevision));
     return {
       config: await waitForActiveConfig(saved.activeRevision, timeoutMs, pollMs),
       conflict: false,
@@ -94,7 +95,10 @@ export const VramReserveSettings: React.FC = () => {
         value,
         180_000,
         750,
-        () => setMessage('Saved. InferDeck is reloading the configuration; reconnecting...'),
+        saved => {
+          setConfig(saved);
+          setMessage('Saved. InferDeck is reloading the configuration; reconnecting...');
+        },
       );
       setConfig(result.config);
       setReserve(String(readVramReserve(

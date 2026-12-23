@@ -96,6 +96,38 @@ TEST_CASE("Path containment follows Windows case and traversal semantics", "[fou
 }
 #endif
 
+TEST_CASE("Request paths that Windows resolves outside the root are rejected", "[foundation][path]") {
+    CHECK(is_plain_relative_url_path("index.html"));
+    CHECK(is_plain_relative_url_path("assets/index-abc123.js"));
+    CHECK(is_plain_relative_url_path("assets/..hidden"));
+    for (const char* path : {"", "/host/share/x", "\\\\host\\share\\x", "//host/share", "C:/Windows/win.ini",
+                             "assets/x.js:stream", "../secret", "assets/../../secret", "assets\\x.js"}) {
+        CAPTURE(path);
+        CHECK_FALSE(is_plain_relative_url_path(path));
+    }
+    CHECK_FALSE(is_plain_relative_url_path(std::string_view("a\0b", 3)));
+}
+
+TEST_CASE("Logger writes one line per event", "[logging]") {
+    const auto log_path = std::filesystem::temp_directory_path() /
+        ("inferdeck_test_log_lines_" + std::to_string(getpid()) + ".log");
+    std::error_code ec;
+    std::filesystem::remove(log_path, ec);
+    LogConfig cfg;
+    cfg.console_enabled = false;
+    cfg.log_file = log_path;
+    Logger::instance().initialize(cfg);
+    LOG_INFO("request", "path={}", std::string("/x\n[info] event=forged\r\x1b[31m"));
+    Logger::instance().shutdown();
+    std::ifstream input(log_path);
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    input.close();
+    CHECK(contents.str().find("path=/x\\n[info] event=forged\\r\\x1b[31m") != std::string::npos);
+    CHECK(contents.str().find("\n[info] event=forged") == std::string::npos);
+    std::filesystem::remove(log_path, ec);
+}
+
 TEST_CASE("Logger initialization and event log", "[logging]") {
     auto log_path = std::filesystem::temp_directory_path() /
                     ("inferdeck_foundation_test_" + std::to_string(::getpid()) + ".log");

@@ -148,6 +148,8 @@ private:
   std::atomic<bool> healthy_{false};
   mutable std::shared_ptr<const DashboardStatsSnapshot> dashboard_cache_;
   mutable std::chrono::steady_clock::time_point dashboard_cache_expires_;
+  mutable std::chrono::steady_clock::time_point dashboard_aggregates_valid_until_;
+  mutable bool dashboard_dirty_{false};
 };
 
 }

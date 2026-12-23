@@ -6,6 +6,7 @@ import { UsageTable, lastUsedColumn, successColumn, type UsageColumn } from '../
 import {
   DEFAULT_COST_CONFIG,
   TOKEN_RANGE_LABELS,
+  bucketLabel,
   buildCostDefaults,
   estimateUsageCost,
   getCostConfigForModel,
@@ -121,7 +122,7 @@ export const DecisionUsagePage: React.FC = () => {
       <Panel>
         <SectionTitle title="Request volume" aside={TOKEN_RANGE_LABELS[range]} />
         <UsageLineChart
-          labels={chart.labels}
+          labels={chart.labels.map(bucketLabel)}
           series={[{ label: 'Decision', color: 'rgb(var(--series-1))', values: chart.requests }]}
           ariaLabel={`Decision requests for ${TOKEN_RANGE_LABELS[range]}`}
         />

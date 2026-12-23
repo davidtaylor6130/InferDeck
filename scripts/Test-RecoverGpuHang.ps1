@@ -86,7 +86,7 @@ function Invoke-Case([string]$Name, [scriptblock]$Setup, [scriptblock]$Assert) {
     try { & $copy -StateDir $state 6>$null } catch { Write-Host "  threw: $_" }
     $ok = $false
     try { $ok = [bool](& $Assert $state) } catch { Write-Host "  error: $_" }
-    if ($ok) { Write-Host "PASS $Name" } else { Write-Host "FAIL $Name  [$($global:events -join ', ')]"; Get-Content (Join-Path $state 'recovery.log') -ErrorAction SilentlyContinue; $global:failures++ }
+    if ($ok) { Write-Host "PASS $Name" } else { Write-Host "FAIL $Name  [$($global:events -join ', ')]"; Get-Content (Join-Path $state 'recovery.log') -ErrorAction SilentlyContinue; $script:failures++ }
 }
 function New-Dumps($wd) { 1..2 | ForEach-Object { New-Item (Join-Path $wd "d$_.dmp") -ItemType File -Force | Out-Null } }
 
@@ -220,6 +220,18 @@ Invoke-Case 'gateway child is killed when the service comes back during adapter 
     $i = $global:events.IndexOf('restart-device')
     @($global:events[$i..($global:events.Count - 1)] | Where-Object { $_ -like 'kill:*' }).Count -ge 1 -or -not $global:childAlive
 }
+
+# The installed task must pass every setting on; the line is evaluated here without running -Install.
+$ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $ScriptUnderTest).Path, [ref]$null, [ref]$null)
+$assignment = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$action' }, $true)
+$taskArguments = & {
+    function New-ScheduledTaskAction { param($Execute, $Argument) $Argument }
+    $script = 'C:\s\Recover-GpuHang.ps1'; $Service = 'Svc'; $WindowMinutes = 9; $Threshold = 7; $CooldownMinutes = 30; $StateDir = 'C:\my state\'
+    . ([scriptblock]::Create($assignment.Extent.Text))
+    $action
+}
+if ($taskArguments -like '*-Service Svc -WindowMinutes 9 -Threshold 7 -CooldownMinutes 30 -StateDir "C:\my state"') { Write-Host 'PASS install passes custom settings to the task' }
+else { Write-Host "FAIL install passes custom settings to the task  [$taskArguments]"; $failures++ }
 
 $env:SystemRoot = $realRoot
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

@@ -4,6 +4,7 @@
 #include "foundation/result.hpp"
 #include "gateway/auth.hpp"
 #include "gateway/cors.hpp"
+#include "gateway/generation_session.hpp"
 #include "gateway/health_json.hpp"
 #include "gateway/openai_routes.hpp"
 #include "gateway/media_routes.hpp"
@@ -358,6 +359,10 @@ public:
     std::atomic<bool> video_output_mp4{false};
     std::atomic<bool> split_utf8{false};
     std::atomic<bool> context_error{false};
+    std::atomic<bool> length_stop{false};
+    std::atomic<bool> empty_stream{false};
+    std::atomic<bool> cancel_with_progress{false};
+    std::atomic<bool> speech_fail_after_chunks{false};
     std::atomic<int> last_max_tokens{0};
     std::atomic<int> stream_delta_count{0};
     std::atomic<int> stream_deltas_emitted{0};
@@ -468,6 +473,8 @@ public:
         }
         r.prompt_tokens = 3;
         r.completion_tokens = 4;
+        r.reasoning_tokens = 2;
+        if (length_stop.load()) r.finish_reason = "length";
         return Ok(std::move(r));
     }
 
@@ -505,6 +512,18 @@ public:
         if (context_error.load()) {
             return inferdeck::foundation::Err<InferenceResult>(
                 ErrorCode::ContextLengthExceeded, "prompt is too long");
+        }
+        if (empty_stream.load()) return Ok(InferenceResult{});
+        if (cancel_with_progress.load()) {
+            request.progress->processed_tokens.store(20);
+            request.progress->cached_tokens.store(5);
+            request.progress->output_tokens.store(6);
+            stream_deltas_emitted.fetch_add(1);
+            while (!(cancel && cancel->load())) {
+                std::this_thread::sleep_for(std::chrono::milliseconds{5});
+            }
+            return inferdeck::foundation::Err<InferenceResult>(
+                ErrorCode::Cancelled, "cancelled");
         }
         const int deltas = stream_delta_count.load();
         if (deltas > 0) {
@@ -592,6 +611,8 @@ public:
         InferenceResult r;
         r.prompt_tokens = 8;
         r.completion_tokens = 12;
+        r.reasoning_tokens = 2;
+        if (length_stop.load()) r.finish_reason = "length";
         ToolCall call;
         call.id = "call_test";
         call.type = "function";
@@ -672,6 +693,10 @@ public:
                     return inferdeck::foundation::Err<AudioResult>(
                         ErrorCode::Cancelled, "cancelled");
                 }
+            }
+            if (speech_fail_after_chunks.load()) {
+                return inferdeck::foundation::Err<AudioResult>(
+                    ErrorCode::Internal, "mock speech failure");
             }
             result.bytes.clear();
             return Ok(std::move(result));
@@ -963,7 +988,395 @@ bool wait_for_count(const std::atomic<int>& count, int minimum) {
     return count.load() >= minimum;
 }
 
+struct DrainedStream {
+    std::string body;
+    bool done{false};
+    bool succeeded{true};
+
+    std::vector<nlohmann::json> events() const {
+        std::vector<nlohmann::json> parsed;
+        std::size_t position = 0;
+        while ((position = body.find("data: ", position)) != std::string::npos) {
+            const auto end = body.find('\n', position);
+            const auto data = body.substr(position + 6, end - position - 6);
+            position = end;
+            if (data != "[DONE]") parsed.push_back(nlohmann::json::parse(data));
+        }
+        return parsed;
+    }
+};
+
+DrainedStream drain_stream(httplib::Response& response) {
+    REQUIRE(response.content_provider_);
+    DrainedStream drained;
+    httplib::DataSink sink;
+    sink.write = [&drained](const char* data, std::size_t size) {
+        drained.body.append(data, size);
+        return true;
+    };
+    sink.is_writable = [] { return true; };
+    sink.done = [&drained] { drained.done = true; };
+    for (int attempt = 0; attempt < 1000 && !drained.done && drained.succeeded;
+         ++attempt) {
+        drained.succeeded = response.content_provider_(0, 0, sink);
+    }
+    return drained;
+}
+
+httplib::Request json_request(std::string body) {
+    httplib::Request request;
+    request.is_connection_closed = [] { return false; };
+    request.body = std::move(body);
+    return request;
+}
+
+IModelMock* mock_backend(TestServer& server, const std::string& name) {
+    return const_cast<IModelMock*>(dynamic_cast<const IModelMock*>(
+        server.coordinator.get_backend(name)));
+}
+
 } // namespace
+
+TEST_CASE("Chat stream sends the assistant role once before any output",
+          "[routes][chat][stream][role]") {
+    for (const bool empty : {false, true}) {
+        INFO("empty=" << empty);
+        TestServer ts;
+        ts.registry.register_model(make_info("role-model"));
+        REQUIRE(ts.coordinator.load("role-model"));
+        mock_backend(ts, "role-model")->empty_stream.store(empty);
+        const auto request = json_request(
+            R"({"model":"role-model","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"test"}]})");
+        httplib::Response response;
+        handle_chat_completions(request, response, ts.make_deps());
+        const auto stream = drain_stream(response);
+        CHECK(stream.done);
+        const auto events = stream.events();
+        REQUIRE(events.size() >= 3);
+        CHECK(events[0]["choices"][0]["delta"] ==
+              nlohmann::json{{"role", "assistant"}});
+        int roles = 0;
+        for (const auto& event : events) {
+            if (!event["choices"].empty() &&
+                event["choices"][0]["delta"].contains("role")) ++roles;
+        }
+        CHECK(roles == 1);
+        CHECK(events.back()["usage"].is_object());
+    }
+}
+
+TEST_CASE("Output token limit is reported over completed tool calls",
+          "[routes][chat][responses][length]") {
+    TestServer ts;
+    ts.registry.register_model(make_info("length-model"));
+    REQUIRE(ts.coordinator.load("length-model"));
+    mock_backend(ts, "length-model")->length_stop.store(true);
+    for (const bool stream : {false, true}) {
+        INFO("stream=" << stream);
+        auto chat = nlohmann::json::parse(
+            R"({"model":"length-model","messages":[{"role":"user","content":"test"}],"tools":[{"type":"function","function":{"name":"list_workspace"}}]})");
+        chat["stream"] = stream;
+        httplib::Response chat_response;
+        handle_chat_completions(json_request(chat.dump()), chat_response,
+                                ts.make_deps());
+        const auto choice = stream
+            ? drain_stream(chat_response).events().back()["choices"][0]
+            : nlohmann::json::parse(chat_response.body)["choices"][0];
+        CHECK(choice["finish_reason"] == "length");
+
+        auto responses = nlohmann::json::parse(
+            R"({"model":"length-model","input":"test","tools":[{"type":"function","name":"list_workspace"}]})");
+        responses["stream"] = stream;
+        httplib::Response response;
+        handle_responses(json_request(responses.dump()), response,
+                         ts.make_deps());
+        nlohmann::json body;
+        if (stream) {
+            const auto last = drain_stream(response).events().back();
+            CHECK(last["type"] == "response.incomplete");
+            body = last["response"];
+        } else {
+            body = nlohmann::json::parse(response.body);
+        }
+        CHECK(body["status"] == "incomplete");
+        CHECK(body["incomplete_details"]["reason"] == "max_output_tokens");
+        CHECK_FALSE(body.contains("completed_at"));
+        CHECK(body["output"].back()["status"] == "incomplete");
+        CHECK(body["output"].front()["status"] == "completed");
+        CHECK(body["usage"]["output_tokens_details"]["reasoning_tokens"] == 2);
+    }
+}
+
+TEST_CASE("Nullable request fields behave as if they were absent",
+          "[routes][chat][responses][null]") {
+    TestServer ts;
+    ts.registry.register_model(make_info("null-model"));
+    REQUIRE(ts.coordinator.load("null-model"));
+
+    httplib::Response chat;
+    handle_chat_completions(json_request(
+        R"({"model":"null-model","messages":[{"role":"user","content":"test"}],"max_tokens":null,"max_completion_tokens":16,"reasoning_effort":null,"logprobs":null,"tools":[{"type":"function","function":{"name":"list_workspace","strict":null}}]})"),
+        chat, ts.make_deps());
+    CHECK(chat.status == 200);
+    CHECK(mock_backend(ts, "null-model")->last_max_tokens.load() == 16);
+
+    for (const bool stream : {false, true}) {
+        INFO("stream=" << stream);
+        auto body = nlohmann::json::parse(
+            R"({"model":"null-model","input":"test","temperature":null,"top_p":null,"parallel_tool_calls":null,"metadata":null,"text":null,"tools":[{"type":"function","name":"list_workspace","description":null,"parameters":null,"strict":null}]})");
+        body["stream"] = stream;
+        httplib::Response response;
+        handle_responses(json_request(body.dump()), response, ts.make_deps());
+        CHECK(response.status == 200);
+        const auto result = stream
+            ? drain_stream(response).events().back()["response"]
+            : nlohmann::json::parse(response.body);
+        CHECK(result["status"] == "completed");
+        CHECK(result["temperature"] == 1.0);
+        CHECK(result["top_p"] == 1.0);
+        CHECK(result["parallel_tool_calls"] == true);
+        CHECK(result["text"]["format"]["type"] == "text");
+    }
+}
+
+TEST_CASE("Responses adapter replays reasoning items as assistant reasoning",
+          "[routes][responses][adapter][reasoning]") {
+    const auto parse = [](const char* input) {
+        return parse_openai_responses_request(nlohmann::json{
+            {"model", "chat-model"}, {"input", nlohmann::json::parse(input)},
+        }, false);
+    };
+    const auto parsed = parse(R"([
+        {"type":"reasoning","id":"rs_1","summary":[],"status":"completed",
+         "content":[{"type":"reasoning_text","text":"need a tool"}]},
+        {"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},
+        {"type":"function_call_output","call_id":"call_1","output":"ok"},
+        {"type":"reasoning","id":"rs_2","summary":[{"type":"summary_text","text":"short"}],
+         "encrypted_content":null},
+        {"role":"assistant","content":"answer"},
+        {"type":"reasoning","id":"rs_3","summary":[{"type":"summary_text","text":"dropped"}]},
+        {"role":"user","content":"next"}])");
+    REQUIRE(parsed);
+    CHECK_FALSE(parsed->capability_field);
+    const auto& messages = parsed->generation.messages;
+    REQUIRE(messages.size() == 4);
+    CHECK(messages[0].reasoning == "need a tool");
+    CHECK(messages[1].reasoning.empty());
+    CHECK(messages[2].reasoning == "short");
+    CHECK(messages[3].reasoning.empty());
+
+    const auto encrypted = parse(
+        R"([{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"}])");
+    REQUIRE(encrypted);
+    CHECK(encrypted->capability_field == "input");
+    CHECK_FALSE(parse(
+        R"([{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":5}]}])"));
+}
+
+TEST_CASE("Deprecated functions requests receive function_call output",
+          "[routes][chat][functions]") {
+    TestServer ts;
+    ts.registry.register_model(make_info("legacy-model"));
+    REQUIRE(ts.coordinator.load("legacy-model"));
+    for (const bool stream : {false, true}) {
+        INFO("stream=" << stream);
+        auto body = nlohmann::json::parse(
+            R"({"model":"legacy-model","messages":[{"role":"user","content":"test"}],"functions":[{"name":"list_workspace"}]})");
+        body["stream"] = stream;
+        httplib::Response response;
+        handle_chat_completions(json_request(body.dump()), response,
+                                ts.make_deps());
+        nlohmann::json call = nlohmann::json::object();
+        std::string finish;
+        if (stream) {
+            std::string name;
+            std::string arguments;
+            for (const auto& event : drain_stream(response).events()) {
+                const auto& choice = event["choices"][0];
+                CHECK_FALSE(choice["delta"].contains("tool_calls"));
+                const auto delta = choice["delta"].value(
+                    "function_call", nlohmann::json::object());
+                name += delta.value("name", "");
+                arguments += delta.value("arguments", "");
+                if (choice["finish_reason"].is_string()) {
+                    finish = choice["finish_reason"].get<std::string>();
+                }
+            }
+            call = {{"name", name}, {"arguments", arguments}};
+        } else {
+            const auto choice =
+                nlohmann::json::parse(response.body)["choices"][0];
+            CHECK_FALSE(choice["message"].contains("tool_calls"));
+            call = choice["message"]["function_call"];
+            finish = choice["finish_reason"].get<std::string>();
+        }
+        CHECK(call["name"] == "list_workspace");
+        CHECK(call["arguments"] == "{\"path\":\".\"}");
+        CHECK(finish == "function_call");
+        CHECK_FALSE(mock_backend(ts, "legacy-model")
+                        ->last_request.parallel_tool_calls);
+    }
+}
+
+TEST_CASE("Voice session key wins over the prompt cache key",
+          "[routes][chat][voice][priority]") {
+    TestServer ts;
+    ts.registry.register_model(make_info("voice-chat"));
+    REQUIRE(ts.coordinator.load("voice-chat"));
+    auto request = json_request(
+        R"({"model":"voice-chat","prompt_cache_key":"cache","messages":[{"role":"user","content":"test"}]})");
+    request.set_header("Content-Type", "application/json");
+    request.set_header("Authorization", "Bearer voice-principal");
+    request.set_header("X-InferDeck-Voice-Session", "voice-session-0001");
+    const auto key = request_client_key(request);
+    REQUIRE(ts.coordinator.reserve_priority_session(
+        key, "voice-chat", std::chrono::milliseconds{1000}) != 0);
+    httplib::Response response;
+    handle_chat_completions(request, response, ts.make_deps());
+    CHECK(response.status == 200);
+    std::this_thread::sleep_for(std::chrono::milliseconds{1100});
+    CHECK(ts.coordinator.priority_session_matches(key, "voice-chat"));
+}
+
+TEST_CASE("Failed automatic load keeps its own error code on Chat",
+          "[routes][chat][swap][errors]") {
+    TestServer ts;
+    ts.registry.set_factory([](const ModelInfo& info) {
+        auto backend = std::make_unique<IModelMock>(info);
+        backend->load_should_fail.store(true);
+        return backend;
+    });
+    ts.registry.register_model(make_info("broken-model"));
+    auto deps = ts.make_deps();
+    deps.auto_swap = true;
+    httplib::Response response;
+    handle_chat_completions(json_request(
+        R"({"model":"broken-model","messages":[{"role":"user","content":"test"}]})"),
+        response, deps);
+    CHECK(response.status == 503);
+    CHECK(nlohmann::json::parse(response.body)["error"]["code"] ==
+          "swap_failed");
+    const auto rows = ts.stats_db.recent_requests(1);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].error_code == "swap_failed");
+}
+
+TEST_CASE("Speech failures are never reported as complete audio",
+          "[routes][speech][stream][errors]") {
+    TestServer ts;
+    auto info = make_info("speech-failure");
+    info.runtime = "sherpa_onnx";
+    info.modality = "audio";
+    info.capabilities = {"audio_speech"};
+    ts.registry.register_model(info);
+    REQUIRE(ts.coordinator.load(info.name));
+    auto* backend = mock_backend(ts, info.name);
+    const auto request = json_request(
+        R"({"model":"speech-failure","input":"test","voice":"default","response_format":"pcm"})");
+
+    backend->speech_should_fail.store(true);
+    httplib::Response early;
+    handle_audio_speech(request, early, ts.make_deps());
+    CHECK(early.status == 400);
+    CHECK_FALSE(early.content_provider_);
+    CHECK(nlohmann::json::parse(early.body)["error"]["code"] ==
+          "speech_generation_failed");
+
+    backend->speech_should_fail.store(false);
+    backend->speech_chunk_count.store(1);
+    backend->speech_fail_after_chunks.store(true);
+    httplib::Response late;
+    handle_audio_speech(request, late, ts.make_deps());
+    const auto stream = drain_stream(late);
+    CHECK(stream.body.size() == 128 * 1024);
+    CHECK_FALSE(stream.done);
+    CHECK_FALSE(stream.succeeded);
+
+    const auto rows = ts.stats_db.recent_requests(2);
+    REQUIRE(rows.size() == 2);
+    CHECK(std::min(rows[0].status_code, rows[1].status_code) == 400);
+    CHECK(std::max(rows[0].status_code, rows[1].status_code) == 500);
+    CHECK_FALSE(rows[0].error_code.empty());
+    CHECK_FALSE(rows[1].error_code.empty());
+    CHECK(ts.coordinator.active_request_count() == 0);
+}
+
+TEST_CASE("Deeply nested JSON is rejected before parsing",
+          "[routes][validation][nesting]") {
+    TestServer ts;
+    ts.registry.register_model(make_info("nested-model"));
+    REQUIRE(ts.coordinator.load("nested-model"));
+    const std::string open(200000, '[');
+    const std::string close(200000, ']');
+    httplib::Response chat;
+    handle_chat_completions(json_request(
+        R"({"model":"nested-model","messages":)" + open + close + "}"),
+        chat, ts.make_deps());
+    CHECK(chat.status == 400);
+    httplib::Response responses;
+    handle_responses(json_request(
+        R"({"model":"nested-model","input":)" + open + close + "}"),
+        responses, ts.make_deps());
+    CHECK(responses.status == 400);
+    CHECK(nlohmann::json::parse(responses.body)["error"]["code"] ==
+          "invalid_request_error");
+
+    httplib::Response text;
+    handle_chat_completions(json_request(nlohmann::json{
+        {"model", "nested-model"},
+        {"messages", nlohmann::json::array({
+            {{"role", "user"}, {"content", "\"" + open}},
+        })},
+    }.dump()), text, ts.make_deps());
+    CHECK(text.status == 200);
+}
+
+TEST_CASE("Cancelled stream records its error code and tokens so far",
+          "[routes][chat][stream][cancel][observability]") {
+    TestServer ts;
+    ts.registry.register_model(make_info("partial-model"));
+    REQUIRE(ts.coordinator.load("partial-model"));
+    auto* backend = mock_backend(ts, "partial-model");
+    backend->cancel_with_progress.store(true);
+    httplib::Response response;
+    handle_chat_completions(json_request(
+        R"({"model":"partial-model","stream":true,"messages":[{"role":"user","content":"test"}]})"),
+        response, ts.make_deps());
+    REQUIRE(wait_for_count(backend->stream_deltas_emitted, 1));
+    REQUIRE(response.content_provider_resource_releaser_);
+    response.content_provider_resource_releaser_(false);
+    const auto rows = ts.stats_db.recent_requests(1);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].status_code == 499);
+    CHECK(rows[0].error_code == "cancelled");
+    CHECK(rows[0].finish_code.empty());
+    CHECK(rows[0].prompt_tokens == 20);
+    CHECK(rows[0].cached_prompt_tokens == 5);
+    CHECK(rows[0].completion_tokens == 6);
+    CHECK(rows[0].duration_ms > 0.0);
+}
+
+TEST_CASE("Generation session counts logprobs toward pending bytes",
+          "[routes][stream][backpressure][logprobs]") {
+    TestServer ts;
+    ts.registry.register_model(make_info("bytes-model"));
+    REQUIRE(ts.coordinator.load("bytes-model"));
+    auto* backend = mock_backend(ts, "bytes-model");
+    backend->stream_delta_count.store(2);
+    const auto slot = ts.coordinator.acquire_slot("bytes-model");
+    REQUIRE(slot);
+    GenerationSession session(ts.coordinator, nullptr, nullptr, nullptr, *slot,
+                              "bytes-model", "bytes-model", "", 0, 0, {});
+    InferenceRequest request;
+    request.logprobs = true;
+    session.start(request);
+    REQUIRE(wait_for_count(backend->stream_deltas_emitted, 2));
+    {
+        std::lock_guard lock(session.mtx);
+        CHECK(session.pending_bytes == std::size_t{2 * (64 * 1024 + 4)});
+    }
+    session.finish_once(false, 200, "completed");
+}
 
 TEST_CASE("Disconnected generation requests are recorded as cancellations",
           "[routes][cancel][disconnect]") {
@@ -1407,6 +1820,10 @@ TEST_CASE("Routes: GET /v1/models lists registered models", "[routes][models]") 
         });
     REQUIRE(reasoning_entry != body["data"].end());
     REQUIRE(reasoning_entry->size() == 4);
+    std::this_thread::sleep_for(std::chrono::milliseconds{1100});
+    const auto later = cli.Get("/v1/models");
+    REQUIRE(later);
+    CHECK(nlohmann::json::parse(later->body) == body);
     ts.stop();
 }
 
@@ -1765,6 +2182,13 @@ TEST_CASE("Routes: complete Chat shape validates before model resolution",
     }));
     add("tool_choice", {{"type", "function"},
                         {"function", {{"name", ""}}}});
+    add("tools", nlohmann::json::parse(R"([{"type":5}])"));
+    add("tool_choice", nlohmann::json::parse(R"({"type":1})"));
+    add("prediction", nlohmann::json::parse(R"({"type":1,"content":"x"})"));
+    auto null_logprobs = base();
+    null_logprobs["logprobs"] = nullptr;
+    null_logprobs["top_logprobs"] = 2;
+    invalid.push_back(std::move(null_logprobs));
     add("response_format",
         {{"type", "json_schema"},
          {"json_schema", {{"schema", {{"type", "object"}}}}}});
@@ -2112,6 +2536,8 @@ TEST_CASE("Routes: embeddings validate strict fields before acquisition",
         {{"model", info.name}, {"input", "one"}, {"user", 42}},
         {{"model", info.name}, {"input", "one"},
          {"encoding_format", "hex"}},
+        {{"model", info.name}, {"input", "one"},
+         {"encoding_format", nullptr}},
         {{"model", info.name}, {"input", nlohmann::json::array()}},
         {{"model", info.name},
          {"input", nlohmann::json::array({"one", 2})}},
@@ -2246,6 +2672,15 @@ TEST_CASE("Routes: reasoning effort precedence and defaults reach inference",
     REQUIRE(response);
     REQUIRE(response->status == 200);
     CHECK(model->last_request.reasoning_effort == "xhigh");
+
+    response = client.Post("/v1/chat/completions", nlohmann::json{
+        {"model", info.name},
+        {"messages", nlohmann::json::array({{{"role", "user"}, {"content", "Hello"}}})},
+        {"think", "medium"},
+    }.dump(), "application/json");
+    REQUIRE(response);
+    REQUIRE(response->status == 200);
+    CHECK(model->last_request.reasoning_effort == "medium");
     ts.stop();
 }
 
@@ -4468,15 +4903,19 @@ TEST_CASE("Routes: chat stream applies producer backpressure until disconnect",
     std::this_thread::sleep_for(std::chrono::milliseconds{50});
     CHECK(backend->stream_deltas_emitted.load() < 1000);
 
-    std::string emitted;
+    std::vector<std::string> frames;
     httplib::DataSink sink;
-    sink.write = [&emitted](const char* data, std::size_t size) {
-        emitted.append(data, size);
-        return false;
+    sink.write = [&frames](const char* data, std::size_t size) {
+        frames.emplace_back(data, size);
+        return frames.size() < 2;
     };
     sink.is_writable = [] { return true; };
     sink.done = [] {};
     REQUIRE_FALSE(response.content_provider_(0, 0, sink));
+    REQUIRE(frames.size() == 2);
+    CHECK(nlohmann::json::parse(frames[0].substr(6))["choices"][0]["delta"] ==
+          nlohmann::json{{"role", "assistant"}});
+    const std::string& emitted = frames[1];
     const auto frame_end = emitted.find("\n\n");
     REQUIRE(frame_end + 2 == emitted.size());
     const auto chunk = nlohmann::json::parse(

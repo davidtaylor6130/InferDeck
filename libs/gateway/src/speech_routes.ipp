@@ -261,8 +261,11 @@ void handle_audio_speech(const httplib::Request& req, httplib::Response& resp,
     state->observation = observation;
     state->session_key = voice_session.key();
     state->session_token = voice_session.token();
+    const auto failure = std::make_shared<foundation::Error>();
+    failure->code = foundation::ErrorCode::Internal;
+    failure->message = "speech generation failed";
     try {
-        state->worker = std::thread([state, request] {
+        state->worker = std::thread([state, request, failure] {
             try {
                 auto result = state->coordinator->synthesize(
                     state->model, state->slot, request,
@@ -307,12 +310,12 @@ void handle_audio_speech(const httplib::Request& req, httplib::Response& resp,
                         }
                     });
                 if (!result) {
-                    {
-                        std::lock_guard lock(state->mutex);
-                        state->error = result.error();
-                    }
-                    state->failed.store(!state->job->cancelled->load());
-                    if (state->job->cancelled->load()) state->aborted.store(true);
+                    *failure = result.error();
+                    const bool was_cancelled = state->job->cancelled->load() ||
+                        (failure->code == foundation::ErrorCode::Cancelled &&
+                         !state->failed.load());
+                    state->failed.store(!was_cancelled);
+                    if (was_cancelled) state->aborted.store(true);
                 } else {
                     state->duration_ms = result->duration_ms;
                     state->output_audio_seconds = result->output_audio_seconds;
@@ -339,28 +342,33 @@ void handle_audio_speech(const httplib::Request& req, httplib::Response& resp,
     }
     guard.disarm();
     voice_session.keep();
-    {
-        std::unique_lock lock(state->mutex);
-        while (state->chunks.empty() && !state->finished.load()) {
-            state->cv.wait_for(lock, std::chrono::milliseconds{100});
-            if (req.is_connection_closed()) state->aborted.store(true);
-        }
-        if (state->chunks.empty()) {
-            const auto error = state->error;
-            const bool was_cancelled = state->aborted.load() ||
-                error.code == foundation::ErrorCode::Cancelled;
-            const int status = was_cancelled ? 408 : status_for(error.code);
-            lock.unlock();
-            write_error(resp, status, "speech_generation_failed", error.message);
-            state->finish(was_cancelled ? 499 : status);
-            return;
-        }
-    }
     const std::string content_type = request.format == "wav" ? "audio/wav" :
                                      request.format == "pcm" ? "audio/pcm" :
                                      request.format == "opus" ? "audio/ogg" :
                                      request.format == "aac" ? "audio/aac" :
                                      request.format == "flac" ? "audio/flac" : "audio/mpeg";
+    {
+        std::unique_lock lock(state->mutex);
+        while (!state->cv.wait_for(lock, std::chrono::milliseconds{100}, [state] {
+            return !state->chunks.empty() || state->finished.load();
+        })) {
+            if (req.is_connection_closed()) state->aborted.store(true);
+        }
+        if (state->chunks.empty()) {
+            const bool was_cancelled =
+                state->aborted.load() || state->job->cancelled->load();
+            const bool failed = state->failed.load();
+            lock.unlock();
+            const int status = was_cancelled ? 408
+                : failed ? status_for(failure->code) : 500;
+            write_error(resp, status, "speech_generation_failed",
+                        was_cancelled || failed
+                            ? failure->message
+                            : "speech runtime returned no audio");
+            state->finish(was_cancelled ? 499 : status);
+            return;
+        }
+    }
     resp.set_chunked_content_provider(
         content_type,
         [state](std::size_t, httplib::DataSink& sink) {

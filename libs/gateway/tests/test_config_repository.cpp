@@ -183,6 +183,40 @@ TEST_CASE("ConfigRepository rolls back transformed state after reload failure",
     REQUIRE(ConfigFiles::read(files.active) == initial->active);
 }
 
+TEST_CASE("ConfigRepository refuses to store the secret mask as a credential",
+          "[config][repository][secret]") {
+    ConfigFiles files;
+    ConfigRepository repository(files.base, files.active,
+        [](const std::string&) { return Ok(); }, [] { return Ok(); });
+    const auto initial = repository.snapshot();
+    REQUIRE(initial);
+
+    const auto result = repository.write_active(
+        initial->active_revision,
+        "schema_version: 1\ncontrol:\n  token: \"__INFERDECK_SECRET__\"\n");
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == ErrorCode::InvalidArgument);
+    CHECK_FALSE(std::filesystem::exists(files.active));
+}
+
+TEST_CASE("Config masking keeps the text when a credential is empty",
+          "[config][repository][secret]") {
+    const std::string empty_token =
+        "auth:\n  token: private-token\nmodel_store:\n  hf_token:\n  root: models\n";
+    const auto masked = inferdeck::gateway::mask_config_secrets(empty_token);
+    CHECK(masked.find("private-token") == std::string::npos);
+    CHECK(masked.find("root: models") != std::string::npos);
+    CHECK(inferdeck::gateway::restore_config_secrets(masked, empty_token) == empty_token);
+
+    const std::string next_line_token = "control:\n  token:\n    private-token\n";
+    const auto masked_next_line = inferdeck::gateway::mask_config_secrets(next_line_token);
+    CHECK_FALSE(masked_next_line.empty());
+    CHECK(masked_next_line.find("private-token") == std::string::npos);
+    CHECK(inferdeck::gateway::restore_config_secrets(masked_next_line, next_line_token)
+              .find("private-token") != std::string::npos);
+}
+
 TEST_CASE("ConfigRepository restores masked secrets independently of routes",
           "[config][repository][secret]") {
     ConfigFiles files;

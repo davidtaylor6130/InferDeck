@@ -45,14 +45,25 @@ fs::path find_dashboard_static_dir() {
 }
 
 void write_dashboard_file(httplib::Response& resp, const fs::path& static_dir, const std::string& request_path) {
-    fs::path relative = request_path == "/" ? fs::path("index.html") : fs::path(request_path.substr(1));
-    std::error_code ec;
-    fs::path target = fs::weakly_canonical(static_dir / relative, ec);
-    fs::path root = fs::weakly_canonical(static_dir, ec);
-    if (ec || !inferdeck::foundation::is_path_within(root, target) ||
-        !fs::exists(target, ec) || fs::is_directory(target, ec)) {
-        target = static_dir / "index.html";
+    const std::string relative = request_path == "/" ? "index.html" : request_path.substr(1);
+    const bool asset = relative.starts_with("assets/");
+    fs::path target = static_dir / "index.html";
+    bool found = false;
+    if (inferdeck::foundation::is_plain_relative_url_path(relative)) {
+        std::error_code ec;
+        const fs::path candidate = fs::weakly_canonical(static_dir / relative, ec);
+        const fs::path root = ec ? fs::path{} : fs::weakly_canonical(static_dir, ec);
+        found = !ec && inferdeck::foundation::is_path_within(root, candidate) &&
+            fs::is_regular_file(candidate, ec);
+        if (found) target = candidate;
     }
+    if (asset && !found) {
+        resp.status = 404;
+        resp.set_header("Cache-Control", "no-store");
+        resp.set_content("asset not found", "text/plain");
+        return;
+    }
+    resp.set_header("Cache-Control", asset ? "public, max-age=31536000, immutable" : "no-cache");
     const auto body = read_file(target);
     if (body.empty()) {
         resp.status = 404;

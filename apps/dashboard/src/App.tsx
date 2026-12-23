@@ -17,11 +17,12 @@ import { DashboardAccess, useDashboardAccess } from './components/DashboardAcces
 import { FeedbackProvider, useFeedback } from './components/Feedback';
 import { ThemeSwitch } from './components/ThemeSwitch';
 import { SectionSwitch } from './components/SectionSwitch';
-import { Dot } from './components/ui';
+import { BusyMark, Dot } from './components/ui';
 import { SlidingIndicator, useSlidingIndicator } from './components/motion';
-import { COST_STORAGE_KEY } from './cost';
-import { sectionLabel } from './dashboardSections';
-import { GatewayProvider, useGateway } from './gateway';
+import { COST_STORAGE_KEY, hasLegacyPriceOverrides, type ModelCostConfig } from './cost';
+import { isDictationModel, modelNameLooksLikeDictation, sectionLabel } from './dashboardSections';
+import { GatewayProvider, useGateway, useGatewayStats } from './gateway';
+import { guardNavigation, markEntryShown } from './navigationGuard';
 import { ApiSettingsPage } from './pages/ApiSettingsPage';
 import { FutureWorkspacePage } from './pages/FutureWorkspacePage';
 import { ImagePage } from './pages/ImagePage';
@@ -35,7 +36,7 @@ import { SystemPage } from './pages/SystemPage';
 import { UsagePage } from './pages/UsagePage';
 import { VideoPage } from './pages/VideoPage';
 import { DecisionPage } from './pages/DecisionPage';
-import { NAV_ITEMS, navIdForRoute, parseRoute, routeDepth, routeTitle, sectionStep, type NavId, type Route } from './routes';
+import { NAV_ITEMS, navIdForRoute, pageKey, parseRoute, routeDepth, routeTitle, sectionStep, type NavId, type Route } from './routes';
 import { compactModel, timeAgo } from './utils';
 import { INFERDECK_VERSION } from './version';
 import logoUrl from '../../../Assets/Logo.png';
@@ -63,14 +64,15 @@ const App: React.FC = () => (
 
 const Shell: React.FC = () => {
   const [route, setRoute] = useState<Route>(currentRoute);
-  const routeKey = JSON.stringify(route);
+  const { confirm } = useFeedback();
 
   const routeRef = useRef(route);
   routeRef.current = route;
 
   useEffect(() => {
-    const onHashChange = () => {
-      const next = currentRoute();
+    markEntryShown();
+    const show = (next: Route) => {
+      markEntryShown();
       const previous = routeRef.current;
       const doc = document as Document & { startViewTransition?: (update: () => void) => unknown };
       const depthChange = routeDepth(next) - routeDepth(previous);
@@ -86,9 +88,18 @@ const Shell: React.FC = () => {
       if (doc.startViewTransition) doc.startViewTransition(update);
       else update();
     };
+    const onHashChange = (event: HashChangeEvent) => {
+      const next = currentRoute();
+      if (JSON.stringify(next) === JSON.stringify(routeRef.current)) {
+        // Another address for the page already on screen, such as #models and #models/llm.
+        markEntryShown();
+        return;
+      }
+      void guardNavigation(event.oldURL, event.newURL, confirm, () => show(next));
+    };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [confirm]);
 
   const active = navIdForRoute(route);
   const sidebar = useSlidingIndicator<HTMLElement>(active);
@@ -119,7 +130,7 @@ const Shell: React.FC = () => {
         <main id="main-scroll" className="page-viewport min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
           <HealthNotices />
           <RouteSectionSwitch route={route} />
-          <div key={routeKey} className={`mx-auto max-w-[1200px] px-4 pb-28 sm:px-6 md:pb-16 lg:px-8 ${hasSectionSwitch(route) ? '' : 'pt-6'} ${supportsViewTransitions ? '' : 'animate-page-in'}`}>
+          <div key={pageKey(route)} className={`mx-auto max-w-[1200px] px-4 pb-28 sm:px-6 md:pb-16 lg:px-8 ${hasSectionSwitch(route) ? '' : 'pt-6'} ${supportsViewTransitions ? '' : 'animate-page-in'}`}>
             <RouteView route={route} />
           </div>
         </main>
@@ -235,7 +246,8 @@ const SidebarAccount: React.FC = () => {
 };
 
 const TopBar: React.FC<{ route: Route }> = ({ route }) => {
-  const { connection, stats, swap } = useGateway();
+  const { connection, swap } = useGateway();
+  const { stats } = useGatewayStats();
   const access = useDashboardAccess();
   const [logoutError, setLogoutError] = useState('');
   const [loggingOut, setLoggingOut] = useState(false);
@@ -276,7 +288,7 @@ const TopBar: React.FC<{ route: Route }> = ({ route }) => {
         <div className="flex shrink-0 items-center gap-1">
           {swap.swapping ? (
             <span className="hidden items-center gap-2 px-2 text-xs text-queue-blue sm:inline-flex">
-              <span className="h-3 w-3 animate-spin rounded-full border-2 border-queue-blue border-t-transparent" aria-hidden="true" />
+              <BusyMark />
               Switching to {compactModel(swap.target)}
             </span>
           ) : loaded ? (
@@ -329,8 +341,10 @@ const HealthNotices: React.FC = () => {
         next.push('Server pricing is not configured. Cost estimates cannot be shared consistently across devices.');
       }
       try {
-        const local = JSON.parse(localStorage.getItem(COST_STORAGE_KEY) || '{}') as Record<string, { userEdited?: boolean }>;
-        if (Object.values(local).some(entry => entry?.userEdited)) {
+        const local = JSON.parse(localStorage.getItem(COST_STORAGE_KEY) || '{}') as Record<string, Partial<ModelCostConfig>>;
+        const isDictation = (name: string) =>
+          modelNameLooksLikeDictation(name) || isDictationModel(models.find(model => model.id === name));
+        if (hasLegacyPriceOverrides(local, isDictation)) {
           next.push('This browser has legacy local price overrides. They are ignored; move the values into each model\'s pricing settings, then clear the site data.');
         }
       } catch {
@@ -393,12 +407,13 @@ const NavLink: React.FC<{
 };
 
 const ConnectionBanner: React.FC = () => {
-  const { connection, lastUpdatedAt, refresh } = useGateway();
+  const { connection, refresh } = useGateway();
+  const { lastUpdatedAt } = useGatewayStats();
   if (connection === 'connected') return null;
   return <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-slate bg-panel-slate px-4 py-2 text-sm text-warning-amber sm:px-6 lg:px-8" role="status">
-    <span className="h-3 w-3 animate-spin rounded-full border-2 border-warning-amber border-t-transparent" aria-hidden="true" />
+    <BusyMark />
     <span>{connection === 'connecting' ? 'Connecting to InferDeck.' : 'Gateway unavailable. Reconnecting.'}</span>
-    {lastUpdatedAt && <span className="text-warning-amber/70">Data last updated {timeAgo(lastUpdatedAt)}.</span>}
+    {lastUpdatedAt && <span className="text-text-secondary">Data last updated {timeAgo(lastUpdatedAt)}.</span>}
     <button className="min-h-11 font-semibold underline-offset-2 hover:underline md:min-h-0" onClick={() => { void refresh(); }}>Retry connection</button>
   </div>;
 };

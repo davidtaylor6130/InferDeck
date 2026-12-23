@@ -116,6 +116,7 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
   const [downloads, setDownloads] = useState<StoreDownload[]>([]);
   const [installed, setInstalled] = useState<Record<string, InstalledStoreModel>>({});
   const [library, setLibrary] = useState<InstalledStoreModel[]>([]);
+  const [activityStale, setActivityStale] = useState(false);
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [error, setError] = useState('');
@@ -123,11 +124,12 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
   const searchRequest = useRef(0);
 
   const receiveActivity = useCallback((activity: Awaited<ReturnType<typeof getStoreActivity>>) => {
+    setActivityStale(false);
     setDownloads(activity.downloads);
     setInstalled(activity.installed);
     setLibrary(Array.isArray(activity.library) ? activity.library : []);
   }, []);
-  const activityFailed = useCallback(() => {}, []);
+  const activityFailed = useCallback(() => setActivityStale(true), []);
   const refresh = usePolling(getStoreActivity, receiveActivity, activityFailed, 1500);
 
   const executeSearch = useCallback(async (nextQuery: string, nextRuntime: string, nextModality: string, nextIncludeGated: boolean) => {
@@ -158,6 +160,8 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
     setIncludeGated(false);
     void executeSearch('', scope.runtime, scope.modality, false);
   }, [section, executeSearch]);
+
+  useEffect(() => { if (repo) setActiveTab('discover'); }, [repo]);
 
   const search = (nextQuery = query, nextRuntime = runtime, nextModality = modality, nextGated = includeGated) => {
     setSubmittedQuery(nextQuery.trim());
@@ -252,6 +256,7 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
       />}
 
       {error && <Notice tone="critical" role="alert">{error}</Notice>}
+      {activityStale && activeTab !== 'discover' && <Notice tone="warn" role="status">Download status is unavailable. Showing the last received data.</Notice>}
 
       {activeTab === 'discover' && (repo ? (
         <StoreProduct

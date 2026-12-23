@@ -63,6 +63,11 @@ foundation::Result<void> ConfigRepository::validate_locked(
         return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
                                      "configuration size is invalid");
     }
+    if (has_unresolved_config_secret(text)) {
+        return foundation::Err<void>(
+            foundation::ErrorCode::InvalidArgument,
+            "a masked credential has no saved value to restore; enter the real value or remove the field");
+    }
     if (!validator_) {
         return foundation::Err<void>(foundation::ErrorCode::Unavailable,
                                      "configuration validator is unavailable");
@@ -173,7 +178,7 @@ foundation::Result<ConfigCommit> ConfigRepository::write_active(
 }
 
 foundation::Result<ConfigCommit> ConfigRepository::reset_active(
-    const std::string& expected_revision) {
+    const std::string& expected_revision, ReloadPolicy reload_policy) {
     std::lock_guard lock(mutex_);
     auto current = snapshot_locked();
     if (!current) return foundation::Err<ConfigCommit>(
@@ -190,7 +195,7 @@ foundation::Result<ConfigCommit> ConfigRepository::reset_active(
     const bool removed = std::filesystem::remove(active_path_, error);
     if (error) return foundation::Err<ConfigCommit>(
         foundation::ErrorCode::IoError, error.message());
-    if (removed && reload_) {
+    if (removed && reload_ && reload_policy == ReloadPolicy::AfterCommit) {
         auto reloaded = reload_();
         if (!reloaded) {
             auto restored = write_atomic_locked(active_path_, current->active);

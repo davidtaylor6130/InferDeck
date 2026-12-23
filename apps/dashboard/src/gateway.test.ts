@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeDailyUsage } from './gateway';
+import { mergeDailyUsage, parseModelEvent } from './gateway';
 import type { MonthlyUsageRow } from './types';
 
 const row = (
@@ -27,5 +27,16 @@ describe('mergeDailyUsage', () => {
         ['2026-08-20', 'model', 30],
         ['2026-08-20', 'other', 40],
       ]);
+  });
+});
+
+describe('parseModelEvent', () => {
+  const unloaded = { state: 'unloaded', from: 'qwen', to: '', durationMs: 0, error: '' };
+  const parse = (data: unknown) => parseModelEvent(new MessageEvent('model', { data: JSON.stringify(data) }));
+
+  it('accepts an unloaded event with or without a timestamp', () => {
+    expect(parse({ ...unloaded, timestampUnixMs: 5 })?.timestampUnixMs).toBe(5);
+    expect(parse(unloaded)?.timestampUnixMs).toBeGreaterThan(0);
+    expect(parse({ ...unloaded, state: 'other' })).toBeNull();
   });
 });

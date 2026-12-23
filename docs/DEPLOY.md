@@ -58,7 +58,7 @@ cmake --build build --target inferdeck-gateway --config Release --parallel
 pnpm --filter dashboard build
 ```
 
-Activate the executable, the DLLs beside it, the complete `providers\` directory and the complete static directory from the same build. Mirror `providers\` so files from an older layout do not stay behind, and keep the Radiance engine folders in `providers\radiance\engines\`. A single runtime can later be replaced on its own by swapping its `providers\<runtime>\` folder (providers.md, Recipe B). Preserve the installation's settings and validate any configuration changes before activation.
+Activate the executable, the DLLs beside it, the complete `providers\` directory and the complete static directory from the same build, plus `data\pricing.json` and `data\model-bundles.json` from the same source revision. Mirror `providers\` so files from an older layout do not stay behind, and keep the Radiance engine folders in `providers\radiance\engines\`. A single runtime can later be replaced on its own by swapping its `providers\<runtime>\` folder (providers.md, Recipe B). Preserve the installation's settings and validate any configuration changes before activation.
 
 The gateway resolves `static` relative to its executable. Copy `apps\inferdeck-gateway\static\` to `C:\InferDeck\static\` with the matching executable and DLLs. Remove stale hashed bundles from the staged directory before the directory swap. `Testing/Test-PackagedGateway.ps1` verifies an isolated package's health endpoint and served dashboard bytes.
 
@@ -85,16 +85,20 @@ restarting the service.
 
 1. Capture the source commit, artifact hashes, service registry values, running
    service and child PIDs, configuration revision, and live endpoint behavior.
-2. Back up the active executable, complete static directory,
-   `config\gateway.yml`, StatsDb with WAL and SHM files, managed-model
+2. Back up the active executable and the DLLs beside it, the complete
+   `providers\` directory (including the Radiance engine folders), the complete
+   static directory, `data\*.json`, `config\gateway.yml`, StatsDb with WAL and SHM files, managed-model
    manifests, and service registry values into one timestamped rollback set. Do not copy a live StatsDb while a writer is active; stop the writer/service or use the SQLite backup API, and include the resulting WAL/SHM files.
 3. Validate staged configuration and open a copy of StatsDb with the new build.
 4. Stop only the verified `InferDeck` service and confirm its NSSM parent and
    gateway child exited.
-5. Replace the executable and complete static directory, then apply validated
+5. Replace the executable, the DLLs beside it, `data\pricing.json`,
+   `data\model-bundles.json` and the complete static directory. Mirror
+   `providers\`, keeping `providers\radiance\engines\`. Then apply validated
    configuration and state migrations.
-6. Start `InferDeck` and verify the service PID, gateway child, executable
-   hash, configuration revision, and static asset hashes.
+6. Start `InferDeck` and verify the service PID, gateway child, executable,
+   DLL and provider hashes, configuration revision, static asset hashes, and
+   that `GET /api/inferdeck/v1/providers` reports every runtime installed.
 
 An on-disk replacement is not a deployment until the restarted process and
 live listener prove those exact artifacts are active.
@@ -125,8 +129,8 @@ dashboard; and the absence of Python, FFmpeg, `llama-server`, proxy, or other
 runtime child processes. Verify reboot persistence through NSSM separately from
 the immediate restart.
 
-Rollback is a matched-pair operation. Stop the same verified service, restore
-the executable, complete static directory, configuration, StatsDb, and
-manifests from one rollback set, restart, and repeat health, model, dashboard,
+Rollback is a matched-set operation. Stop the same verified service, restore
+the executable, DLLs, `providers\` directory, data files, complete static
+directory, configuration, StatsDb, and manifests from one rollback set, restart, and repeat health, model, dashboard,
 request, and boot-target probes. If a file is locked or a target differs, stop
 and request owner direction.

@@ -1,11 +1,10 @@
 # Alpha V2 native runtimes
 
-InferDeck registers a runtime only when its native library is linked into the gateway build. Missing libraries therefore produce `runtime_available: false` in model discovery instead of a fake backend or a successful no-op response.
+Each runtime is a provider DLL in `providers/<runtime>/`; the gateway links none of them ([providers.md](providers.md)). A missing DLL produces `runtime_available: false` in model discovery instead of a fake backend or a successful no-op response.
 
 The adapters are validated against these upstream revisions:
 
-- stable-diffusion.cpp `b5d812008eb7082a238fc589444544b3278187ae`
-- acestep.cpp `9761469d95fc204b5468623c68a1a2203e50b1f9`
+- stable-diffusion.cpp and acestep.cpp at their submodule pins (`git submodule status`)
 - whisper.cpp `080bbbe85230f624f0b52127f1ae1218247989f9`
 - sherpa-onnx `v1.13.2` for Supertonic 3 and Parakeet TDT support
 
@@ -28,8 +27,8 @@ cmake --build build --target inferdeck-gateway --config Release -j
 ```
 
 The sherpa-onnx prefix must contain `include/sherpa-onnx/c-api/c-api.h`,
-`lib/sherpa-onnx-c-api.lib`, and the matching runtime DLLs. InferDeck copies the
-DLLs beside the gateway and native test executable. The active speech models
+`lib/sherpa-onnx-c-api.lib`, and the matching runtime DLLs. The build copies the
+DLLs into `providers/sherpa_onnx/` and beside the native test executable. The active speech models
 are Whisper `base.en` and Parakeet TDT 0.6B v3 INT8 for transcription, plus
 Supertonic 3 for speech. Parakeet and Supertonic run in-process on CPU with four
 bounded worker threads and declare zero VRAM. Whisper also runs in-process via

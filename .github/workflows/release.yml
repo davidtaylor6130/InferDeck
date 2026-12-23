@@ -11,11 +11,12 @@ on:
         type: boolean
         default: true
 
+permissions:
+  contents: read
+
 jobs:
   build-windows:
     runs-on: windows-2025
-    permissions:
-      contents: write
 
     steps:
       - name: Checkout
@@ -81,14 +82,16 @@ jobs:
       - name: Build dashboard
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           pnpm install --frozen-lockfile
           pnpm --filter dashboard test
           pnpm test:openai-contract
           python -m pip install --disable-pip-version-check -r Testing/requirements-openai-contract.txt
           python -m unittest -v Testing.openai_sdk_contract_test
           pnpm --filter dashboard build
-          git diff --exit-code -- apps/inferdeck-gateway/static
-          if ($LASTEXITCODE -ne 0) {
+          $changed = git status --porcelain -- apps/inferdeck-gateway/static
+          if ($LASTEXITCODE -ne 0 -or $changed) {
+            $changed
             throw 'Committed dashboard assets do not match this release. Rebuild and commit the static directory before tagging.'
           }
 
@@ -143,7 +146,7 @@ jobs:
           New-Item -ItemType Directory -Path dist\config\templates, dist\data -Force | Out-Null
           Copy-Item config\gateway.yml dist\config\
           Copy-Item config\templates\* dist\config\templates\
-          Copy-Item data\pricing.json dist\data\
+          Copy-Item data\pricing.json, data\model-bundles.json dist\data\
 
           # Only the vcpkg DLLs the exe imports sit beside it. Every runtime is a
           # provider DLL in its own folder, providers\<runtime>\, with the
@@ -173,12 +176,14 @@ jobs:
           Write-Host "=== dist contents ==="
           Get-ChildItem dist -Recurse | Select-Object FullName
 
-      - name: Sign executable
+      - name: Sign executable and provider DLLs
         shell: pwsh
         env:
           SIGNING_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
           SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
-        run: .\scripts\Sign-ReleaseArtifacts.ps1 -Executable dist\inferdeck-gateway.exe -CertificateBase64 $env:SIGNING_CERTIFICATE_BASE64 -CertificatePassword $env:SIGNING_CERTIFICATE_PASSWORD
+        run: |
+          $binaries = @('dist\inferdeck-gateway.exe') + @(Get-ChildItem dist\providers -Recurse -Filter *.provider.dll).FullName
+          .\scripts\Sign-ReleaseArtifacts.ps1 -Executable $binaries -CertificateBase64 $env:SIGNING_CERTIFICATE_BASE64 -CertificatePassword $env:SIGNING_CERTIFICATE_PASSWORD
 
       - name: Verify packaged executable loads
         shell: pwsh
@@ -225,11 +230,24 @@ jobs:
             ${{ env.INFERDECK_ARCHIVE }}
             release-metadata/*
 
+  publish:
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/') && github.event.inputs.dry_run != 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: InferDeck-Windows
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/') && github.event.inputs.dry_run != 'true'
         uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631 # v2.2.2
         with:
           files: |
-            ${{ env.INFERDECK_ARCHIVE }}
+            InferDeck-*-Windows.zip
             release-metadata/*
+          fail_on_unmatched_files: true
           generate_release_notes: true

@@ -64,7 +64,7 @@
             if (existing == pricing.end()) pricing.push_back(std::move(value));
             else *existing = std::move(value);
         }
-        resp.set_content(pricing.dump(), "application/json");
+        write_json(resp, 200, pricing);
     }));
 
     server.Get(R"(^/api/inferdeck/v1/logs$)", wrap([deps](const httplib::Request& req,
@@ -80,7 +80,7 @@
         for (const auto& item : lines) {
             logs.push_back({{"message", item}});
         }
-        resp.set_content(nlohmann::json{{"logs", logs}}.dump(), "application/json");
+        write_json(resp, 200, {{"logs", std::move(logs)}});
     }));
 
     server.Get(R"(^/api/inferdeck/v1/events/stream$)", wrap([deps](const httplib::Request& req,

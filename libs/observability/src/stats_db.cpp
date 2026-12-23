@@ -17,6 +17,8 @@ namespace inferdeck::observability {
 namespace {
 
 constexpr int current_schema_version = 5;
+constexpr std::chrono::milliseconds slow_dashboard_scan{50};
+constexpr int dashboard_scan_interval = 20;
 
 void throw_on_error(int rc, sqlite3* db, const char* what) {
   if (rc != SQLITE_OK && rc != SQLITE_DONE && rc != SQLITE_ROW) {
@@ -267,11 +269,12 @@ void StatsDb::finish_write(int result, const char* operation)
 {
   if (result == SQLITE_DONE)
   {
-    dashboard_cache_.reset();
+    dashboard_dirty_ = true;
     return;
   }
   const int primary = result & 0xff;
-  const bool transient = primary == SQLITE_BUSY || primary == SQLITE_LOCKED;
+  const bool transient = primary == SQLITE_BUSY || primary == SQLITE_LOCKED ||
+      primary == SQLITE_FULL || primary == SQLITE_IOERR;
   foundation::LOG_WARN("stats_write_failed", "operation={} code={} transient={} error={}",
                        operation, result, transient, sqlite3_errmsg(reinterpret_cast<sqlite3*>(db_)));
   if (!transient)
@@ -286,8 +289,17 @@ std::shared_ptr<const DashboardStatsSnapshot> StatsDb::dashboard_snapshot() cons
   std::lock_guard lk(mtx_);
   if (!healthy_) return std::make_shared<const DashboardStatsSnapshot>();
   const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-  if (dashboard_cache_ && now < dashboard_cache_expires_) return dashboard_cache_;
   sqlite3* db = reinterpret_cast<sqlite3*>(db_);
+  if (dashboard_cache_ && now < dashboard_cache_expires_)
+  {
+    if (!dashboard_dirty_) return dashboard_cache_;
+    if (now < dashboard_aggregates_valid_until_)
+    {
+      std::shared_ptr<DashboardStatsSnapshot> refreshed = std::make_shared<DashboardStatsSnapshot>(*dashboard_cache_);
+      refreshed->recent = recent_requests_locked(500, {}, {});
+      return refreshed;
+    }
+  }
   throw_on_error(sqlite3_exec(db, "BEGIN;", nullptr, nullptr, nullptr), db, "begin dashboard snapshot");
   try
   {
@@ -303,6 +315,9 @@ std::shared_ptr<const DashboardStatsSnapshot> StatsDb::dashboard_snapshot() cons
     throw_on_error(sqlite3_exec(db, "COMMIT;", nullptr, nullptr, nullptr), db, "commit dashboard snapshot");
     dashboard_cache_ = std::move(snapshot);
     dashboard_cache_expires_ = now + std::chrono::seconds(30);
+    dashboard_dirty_ = false;
+    const std::chrono::steady_clock::duration scan = std::chrono::steady_clock::now() - now;
+    dashboard_aggregates_valid_until_ = scan < slow_dashboard_scan ? now : now + scan * dashboard_scan_interval;
     return dashboard_cache_;
   }
   catch (...)
@@ -607,7 +622,9 @@ LifetimeTotals StatsDb::lifetime_totals() const {
   sqlite3_stmt* stmt = nullptr;
   const char* request_sql =
     "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), "
-    "COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(duration_ms), 0.0) "
+    "COALESCE(SUM(completion_tokens), 0), "
+    "COALESCE(SUM(CASE WHEN modality NOT IN ('', 'text') THEN 0.0 "
+    "WHEN generation_duration_ms > 0 THEN generation_duration_ms ELSE duration_ms END), 0.0) "
     "FROM requests;";
   if (sqlite3_prepare_v2(reinterpret_cast<sqlite3*>(db_), request_sql, -1,
                          &stmt, nullptr) == SQLITE_OK &&

@@ -47,7 +47,7 @@ const RANGE_PHRASE: Record<TokenRange, string> = {
 };
 
 type LlmUsageRow = UsageRow & { totalTokens: number; cost: number };
-const rate = (value: number | undefined) => (value ? value.toFixed(1) : '—');
+const rate = (value: number | undefined) => (value ? value.toFixed(1) : 'N/A');
 const LLM_COLUMNS: UsageColumn<LlmUsageRow>[] = [
   { key: 'requests', label: 'Requests', value: row => row.requests, render: row => <>{row.requests.toLocaleString()} <span className="text-text-muted">({row.successfulRequests.toLocaleString()} ok)</span></> },
   { key: 'prompt', label: 'Prompt', value: row => row.promptTokens, render: row => formatTokenCount(row.promptTokens) },
@@ -261,7 +261,7 @@ const LlmUsagePage: React.FC = () => {
                     <td className="py-2 pr-4 text-right text-text-secondary">{row.requests.toLocaleString()}</td>
                     <td className="py-2 pr-4 text-right text-text-secondary">{formatTokenCount(row.promptTokens)}</td>
                     <td className="py-2 pr-4 text-right text-text-secondary">{formatTokenCount(row.completionTokens)}</td>
-                    <td className="py-2 pr-3 text-right text-text-muted">{row.lastTimestampUnixMs ? new Date(row.lastTimestampUnixMs).toLocaleDateString() : '—'}</td>
+                    <td className="py-2 pr-3 text-right text-text-muted">{row.lastTimestampUnixMs ? new Date(row.lastTimestampUnixMs).toLocaleDateString() : 'N/A'}</td>
                   </tr>
                 ))}
               </tbody>
