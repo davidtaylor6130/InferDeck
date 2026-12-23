@@ -23,10 +23,12 @@ New-Item -Path $scratchKey | Out-Null
 try {
     Set-ItemProperty -LiteralPath $scratchKey -Name Application -Value 'node.exe'
     & {
-        function Set-Acl { }
+        function Set-Acl { param($Path, $AclObject) $script:appliedAcl = $AclObject }
         . ([scriptblock]::Create($definition.Extent.Text))
         Set-ServiceEnvironment $scratchKey @('A=1', 'B=2')
     }
+    $rules = @($script:appliedAcl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
+    if ($rules.Count -ne 2 -or @($rules | Where-Object { $_.InheritanceFlags -ne 'ContainerInherit' }).Count) { throw 'Set-ServiceEnvironment locks NSSM out of the AppExit subkey.' }
     $saved = Get-ItemProperty -LiteralPath $scratchKey
     if ($saved.Application -ne 'node.exe') { throw 'Set-ServiceEnvironment wiped the existing service settings.' }
     if (($saved.AppEnvironmentExtra -join ';') -ne 'A=1;B=2') { throw 'Set-ServiceEnvironment did not write the environment.' }

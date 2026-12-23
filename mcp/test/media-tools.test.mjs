@@ -67,6 +67,8 @@ test('rejects unbounded or invalid generation input before request', async () =>
   // 137 s of 48 kHz stereo WAV exceeds the 25 MiB retrieval limit.
   await assert.rejects(server.tools.get('generate_music')({ model: 'ace', prompt: 'x', duration: 137 }));
   await assert.rejects(server.tools.get('generate_video')({ model: 'ltx-2.3', prompt: 'x', width: 32 }));
+  await assert.rejects(server.tools.get('generate_image')({ prompt: 'x', n: 3, size: '2048x2048' }), /8 megapixels/);
+  await assert.rejects(server.tools.get('generate_image')({ prompt: 'x', n: 9 }), /8 megapixels/);
   assert.equal(called, false);
 });
 

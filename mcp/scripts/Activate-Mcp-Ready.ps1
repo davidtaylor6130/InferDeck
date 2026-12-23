@@ -96,7 +96,7 @@ try {
     $acl.SetAccessRuleProtection($true,$false)
     foreach($sid in @('S-1-5-18','S-1-5-32-544')) {
       $identity=New-Object System.Security.Principal.SecurityIdentifier($sid)
-      $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($identity,'FullControl','Allow')))
+      $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($identity,'FullControl','ContainerInherit','None','Allow')))
     }
     if(!(Test-Path -LiteralPath $registry)){New-Item -Path $registry | Out-Null}
     Set-Acl -Path $registry -AclObject $acl

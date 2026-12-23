@@ -144,13 +144,13 @@ function Set-ServiceEnvironment {
     param([string]$Key, [string[]]$Environment)
 
     if (!(Test-Path -LiteralPath $Key)) { New-Item -Path $Key | Out-Null }
-    # Get-Acl and Set-Acl reject -LiteralPath for registry keys.
+    # Get-Acl and Set-Acl reject -LiteralPath for registry keys. The rules are inherited so NSSM keeps access to its AppExit subkey.
     $acl = Get-Acl -Path $Key
     $acl.SetAccessRuleProtection($true, $false)
     $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
     foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
         $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
-        $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($identity, 'FullControl', 'Allow')))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($identity, 'FullControl', 'ContainerInherit', 'None', 'Allow')))
     }
     Set-Acl -Path $Key -AclObject $acl
     New-ItemProperty -LiteralPath $Key -Name AppEnvironmentExtra -PropertyType MultiString -Value $Environment -Force | Out-Null

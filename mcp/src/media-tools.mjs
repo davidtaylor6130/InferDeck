@@ -5,6 +5,10 @@ const MAX_OUTPUT_BYTES = 25 * 1024 * 1024;
 // Music is returned as 48 kHz stereo 16-bit WAV (192,000 bytes a second), so longer tracks cannot be returned.
 const MAX_MUSIC_SECONDS = Math.floor((MAX_OUTPUT_BYTES - 44) / 192_000);
 
+// Images come back together as base64, which must fit the client's 32 MiB response limit.
+const MAX_IMAGE_PIXELS = 8 * 1024 * 1024;
+const DEFAULT_IMAGE_SIZE = '1024x1024';
+
 const toolText = (value, extraContent = []) => ({
   content: [{ type: 'text', text: JSON.stringify(value, null, 2) }, ...extraContent],
   structuredContent: value,
@@ -15,7 +19,10 @@ const imageInput = z.object({
   model: z.string().min(1).max(256).optional(),
   n: z.number().int().min(1).max(10).optional(),
   size: z.string().regex(/^\d{3,4}x\d{3,4}$/).optional(),
-}).strict();
+}).strict().refine(({ n = 1, size = DEFAULT_IMAGE_SIZE }) => {
+  const [width, height] = size.split('x').map(Number);
+  return n * width * height <= MAX_IMAGE_PIXELS;
+}, { message: 'n x width x height must be at most 8 megapixels, or the images cannot be returned. Request fewer or smaller images.' });
 
 const musicInput = z.object({
   model: z.string().min(1).max(256),
