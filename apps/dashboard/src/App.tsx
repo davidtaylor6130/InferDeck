@@ -90,7 +90,11 @@ const Shell: React.FC = () => {
     };
     const onHashChange = (event: HashChangeEvent) => {
       const next = currentRoute();
-      if (JSON.stringify(next) === JSON.stringify(routeRef.current)) return;
+      if (JSON.stringify(next) === JSON.stringify(routeRef.current)) {
+        // Another address for the page already on screen, such as #models and #models/llm.
+        markEntryShown();
+        return;
+      }
       void guardNavigation(event.oldURL, event.newURL, confirm, () => show(next));
     };
     window.addEventListener('hashchange', onHashChange);
