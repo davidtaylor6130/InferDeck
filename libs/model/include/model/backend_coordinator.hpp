@@ -266,7 +266,8 @@ private:
     void grow_slots(const std::string& name, const std::function<bool()>& cancelled);
     void record_request_cost(const std::string& name, const foundation::Result<InferenceResult>& result);
     int estimated_vram_locked() const;
-    int available_vram_locked() const;
+    /// <summary>Free memory now, or what would be free if the models in `unloaded` were gone.</summary>
+    int available_vram_locked(const std::unordered_set<std::string>& unloaded = {}) const;
     bool live_vram_observation_fresh_locked() const;
     bool live_vram_observation_usable_locked() const;
     void invalidate_vram_observation_locked();
