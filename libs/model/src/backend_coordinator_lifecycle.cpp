@@ -117,7 +117,7 @@ foundation::Result<void> BackendCoordinator::load_with_lock_deadline(
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (instance->estimate_vram_mb(instance->n_slots()) > 0) {
-                invalidate_vram_observation_locked();
+                invalidate_vram_observation_locked(instance->info());
                 ++resource_generation_;
             }
         }
@@ -137,7 +137,7 @@ foundation::Result<void> BackendCoordinator::load_with_lock_deadline(
         reduced_lenders_.erase(name);
         restore_wanted_.erase(name);
         if (instance->estimate_vram_mb(instance->n_slots()) > 0) {
-            invalidate_vram_observation_locked();
+            invalidate_vram_observation_locked(instance->info());
             ++resource_generation_;
         }
     }
@@ -250,7 +250,8 @@ foundation::Result<void> BackendCoordinator::unload_with_control(
     int used_before_unload = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        used_before_unload = observed_vram_used_mb_;
+        const GpuPool* gpu = info ? gpu_locked(*info) : nullptr;
+        used_before_unload = gpu ? gpu->used_mb : 0;
     }
     auto r = instance ? instance->unload(control) : foundation::Ok();
 
@@ -275,33 +276,35 @@ foundation::Result<void> BackendCoordinator::unload_with_control(
             }
             std::erase_if(context_borrowers_, [](const auto& entry) { return entry.second.empty(); });
         }
-        if (r && released_vram > 0) {
-            invalidate_vram_observation_locked();
+        if (r && info && released_vram > 0) {
+            invalidate_vram_observation_locked(*info);
             ++resource_generation_;
         }
     }
     cv_.notify_all();
     if (r && released_vram > 0) {
         std::unique_lock<std::mutex> lock(mutex_);
-        if (observed_vram_total_mb_ > 0 && used_before_unload > 0) {
+        const GpuPool* gpu = info ? gpu_locked(*info) : nullptr;
+        if (gpu && gpu->total_mb > 0 && used_before_unload > 0) {
             const int released_target = used_before_unload - released_vram / 2;
             const auto deadline = std::min(control.deadline, clock::now() + std::chrono::seconds{30});
-            auto last_sample = observed_vram_at_;
+            auto last_sample = gpu->sampled_at;
             int last_used = -1;
             int stable_samples = 0;
             bool settled = false;
             while (!settled && !shutting_down_.load() && clock::now() < deadline) {
                 cv_.wait_for(lock, std::chrono::milliseconds{250});
-                if (!live_vram_observation_fresh_locked() || observed_vram_at_ == last_sample) continue;
-                last_sample = observed_vram_at_;
-                stable_samples = last_used >= 0 && std::abs(last_used - observed_vram_used_mb_) < 256
+                gpu = gpu_locked(*info);
+                if (!live_vram_observation_fresh_locked(gpu) || gpu->sampled_at == last_sample) continue;
+                last_sample = gpu->sampled_at;
+                stable_samples = last_used >= 0 && std::abs(last_used - gpu->used_mb) < 256
                     ? stable_samples + 1 : 0;
                 settled = stable_samples >= 1 &&
-                    (observed_vram_used_mb_ <= released_target || stable_samples >= 3);
-                last_used = observed_vram_used_mb_;
+                    (gpu->used_mb <= released_target || stable_samples >= 3);
+                last_used = gpu->used_mb;
             }
             foundation::LOG_INFO("gpu_release_settled", "model={} settled={} used_before_mb={} used_now_mb={}",
-                                 name, settled, used_before_unload, observed_vram_used_mb_);
+                                 name, settled, used_before_unload, gpu ? gpu->used_mb : 0);
         }
     }
     return r;

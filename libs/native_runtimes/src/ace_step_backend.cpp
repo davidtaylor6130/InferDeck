@@ -1,7 +1,9 @@
 #include "model/fixed_backend.hpp"
+#include "model/gpu_device.hpp"
 #include "model/imodel.hpp"
 
 #include "audio-io.h"
+#include "backend.h"
 #include "model-store.h"
 #include "pipeline-synth.h"
 
@@ -138,6 +140,9 @@ public:
             }
         }
         try {
+            const auto device = model::find_gpu(info_.device);
+            if (!device) return foundation::Err<void>(device.error().code, device.error().message);
+            g_backend_device = *device ? ggml_backend_dev_name(*device) : nullptr;
             store_ = store_create(EVICT_NEVER);
             if (!store_) {
                 return foundation::Err<void>(

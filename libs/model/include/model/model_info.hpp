@@ -90,6 +90,8 @@ struct ModelInfo {
     std::string modality{"text"};
     ModelRole role{ModelRole::Conversation};
     ModelCompute compute{ModelCompute::VulkanGpu};
+    /// <summary>Part of the graphics card's name; empty means the card with the most memory.</summary>
+    std::string device{};
     ResidencyPolicy residency{ResidencyPolicy::Managed};
     std::string admission_pool{"conversation"};
     int concurrency_limit{0};

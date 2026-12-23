@@ -22,6 +22,7 @@
 #include "gguf.h"
 #include "llama.h"
 #include "model/fixed_backend.hpp"
+#include "model/gpu_device.hpp"
 #include "model/imodel.hpp"
 #include "mtmd-helper.h"
 #include "mtmd.h"
@@ -315,6 +316,14 @@ private:
 
         llama_model_params model_params = llama_model_default_params();
         model_params.n_gpu_layers = info_.vram_required_mb > 0 ? 999 : 0;
+        std::array<ggml_backend_dev_t, 2> devices{};
+        if (info_.vram_required_mb > 0)
+        {
+            const auto device = model::find_gpu(info_.device);
+            if (!device) return Err<void>(device.error().code, device.error().message);
+            devices[0] = *device;
+        }
+        if (devices[0]) model_params.devices = devices.data();
         model_.reset(llama_model_load_from_file(backbone.c_str(), model_params));
         if (!model_) return Err<void>(ErrorCode::Unavailable, "zonos3 failed to load the backbone: " + backbone);
         if (llama_model_n_embd(model_.get()) != static_cast<int>(speaker_row_.size()) ||
@@ -335,6 +344,7 @@ private:
 
         mtmd_context_params projector_params = mtmd_context_params_default();
         projector_params.use_gpu = info_.vram_required_mb > 0;
+        projector_params.device = devices[0];
         projector_.reset(mtmd_init_from_file(projector.c_str(), model_.get(), projector_params));
         if (!projector_) return Err<void>(ErrorCode::Unavailable, "zonos3 failed to load the projector: " + projector);
         if (mtmd_gen_audio_get_info(projector_.get()).type != MTMD_GEN_AUDIO_TYPE_ZONOS3)

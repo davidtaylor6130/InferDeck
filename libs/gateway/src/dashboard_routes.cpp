@@ -144,7 +144,15 @@ nlohmann::json gpu_hardware_json(const observability::GpuStats& gpu) {
         gpu_json["memoryTotal"] = nullptr;
         gpu_json["vramTotal"] = nullptr;
     }
+    nlohmann::json cards = nlohmann::json::array();
+    for (const auto& card : gpu.cards) {
+        cards.push_back({{"name", card.name},
+                         {"utilization", card.utilization_pct},
+                         {"vramUsed", card.vram_mb * 1024.0 * 1024.0},
+                         {"vramTotal", card.vram_total_mb * 1024.0 * 1024.0}});
+    }
     return {
+        {"gpus", std::move(cards)},
         {"available", gpu.available},
         {"provider", gpu.provider},
         {"reason", gpu.reason},
@@ -285,6 +293,7 @@ nlohmann::json dashboard_model_entry(
         {"modality", info.modality},
         {"role", model::to_string(info.role)},
         {"compute", model::to_string(info.compute)},
+        {"device", info.device},
         {"residency_policy", model::to_string(info.residency)},
         {"admission_pool", info.admission_pool},
         {"concurrency_limit", resident ? resident->concurrency_limit : info.concurrency_limit},

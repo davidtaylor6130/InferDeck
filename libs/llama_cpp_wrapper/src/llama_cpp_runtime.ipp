@@ -42,6 +42,8 @@ llama_model_params LlamaCppModel::model_params() const {
   if (info_.compute == inferdeck::model::ModelCompute::Cpu) {
     static ggml_backend_dev_t aCpuDevices[] = {nullptr};
     parameters.devices = aCpuDevices;
+  } else if (gpu_devices_[0]) {
+    parameters.devices = const_cast<ggml_backend_dev_t*>(gpu_devices_.data());
   }
   return parameters;
 }
@@ -91,6 +93,7 @@ common_params LlamaCppModel::block_draft_params(
   params.speculative.types = {cfg_.speculative_type == "dflash"
       ? COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH : COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2};
   params.speculative.draft.mparams.path = resolved_draft_path_.string();
+  if (gpu_devices_[0]) params.speculative.draft.devices = {gpu_devices_[0], nullptr};
   params.speculative.draft.n_max = speculative_draft_tokens();
   params.speculative.draft.n_gpu_layers = cfg_.n_gpu_layers.value_or(-1);
   params.speculative.draft.cache_type_k = cache_type_from_string(cfg_.cache_type_k);
@@ -235,6 +238,12 @@ Result<void> LlamaCppModel::load(
         make_error(ErrorCode::NotFound, "mmproj not found: " + resolved_mmproj_path_.string()));
   }
 
+  llama_backend_init();
+  if (info_.compute != inferdeck::model::ModelCompute::Cpu) {
+    const auto device = inferdeck::model::find_gpu(info_.device);
+    if (!device) return Result<void>(std::unexpect, make_error(device.error().code, device.error().message));
+    gpu_devices_[0] = *device;
+  }
   llama_model_params mparams = model_params();
   mparams.progress_callback = [](float, void* user_data) {
     const auto* lifecycle = static_cast<
@@ -244,14 +253,14 @@ Result<void> LlamaCppModel::load(
   mparams.progress_callback_user_data =
       const_cast<inferdeck::model::LifecycleControl*>(&control);
 
-  llama_backend_init();
   const char* sys_info = llama_print_system_info();
   if (sys_info) {
     LOG_INFO("llama_system_info", "{}", sys_info);
   }
   LOG_INFO("llama_model_load_config",
-           "model={} path={} use_mmap={} use_mlock={} n_gpu_layers={} n_ctx={} n_slots={} n_batch={} n_ubatch={} flash_attn={} kv_offload={} op_offload={} cache_type_k={} cache_type_v={} mtp_enabled={} speculative_type={} draft_model={} mtp_draft_tokens={} mtp_max_active_requests={} swa_full={}",
+           "model={} device={} path={} use_mmap={} use_mlock={} n_gpu_layers={} n_ctx={} n_slots={} n_batch={} n_ubatch={} flash_attn={} kv_offload={} op_offload={} cache_type_k={} cache_type_v={} mtp_enabled={} speculative_type={} draft_model={} mtp_draft_tokens={} mtp_max_active_requests={} swa_full={}",
            info_.name,
+           gpu_devices_[0] ? ggml_backend_dev_description(gpu_devices_[0]) : "default",
            resolved_gguf_path_.string(),
            cfg_.use_mmap,
            cfg_.use_mlock,
@@ -339,6 +348,7 @@ Result<void> LlamaCppModel::load(
   if (info_.has_vision) {
     auto mtmd_params = mtmd_context_params_default();
     mtmd_params.use_gpu = info_.compute != inferdeck::model::ModelCompute::Cpu;
+    mtmd_params.device = gpu_devices_[0];
     mtmd_params.n_threads = cfg_.n_threads;
     mtmd_params.flash_attn_type = flash_attn_from_string(cfg_.flash_attn);
     mtmd_ = mtmd_init_from_file(

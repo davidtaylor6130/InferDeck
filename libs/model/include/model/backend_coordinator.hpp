@@ -44,6 +44,14 @@ struct QueueInfo {
     std::int64_t remaining_ms{0};
 };
 
+/// <summary>One graphics card's memory as Windows reports it. Negative use means unknown.</summary>
+struct GpuMemory {
+    std::string name;
+    int used_mb{-1};
+    int total_mb{0};
+    int process_committed_mb{0};
+};
+
 struct ResidencyInfo {
     std::string name;
     std::string runtime;
@@ -107,6 +115,9 @@ public:
     void update_vram_observation(
         int used_mb, int total_mb, int process_committed_mb = 0,
         std::chrono::steady_clock::time_point sampled_at = std::chrono::steady_clock::now());
+    /// <summary>Records every card, largest first. Models without a device setting count against the first.</summary>
+    void update_gpu_memory(const std::vector<GpuMemory>& gpus,
+                           std::chrono::steady_clock::time_point sampled_at);
     [[nodiscard]] int vram_budget_mb() const;
     [[nodiscard]] int vram_available_mb() const;
     [[nodiscard]] std::string last_resource_decision() const;
@@ -265,11 +276,24 @@ private:
     bool yields_for_growth_locked(const std::string& name, time_point now) const;
     void grow_slots(const std::string& name, const std::function<bool()>& cancelled);
     void record_request_cost(const std::string& name, const foundation::Result<InferenceResult>& result);
-    int estimated_vram_locked() const;
-    int available_vram_locked() const;
-    bool live_vram_observation_fresh_locked() const;
-    bool live_vram_observation_usable_locked() const;
-    void invalidate_vram_observation_locked();
+    /// <summary>Memory accounting for one card. The first card's budget is configured; others use their full size.</summary>
+    struct GpuPool {
+        std::string name{};
+        int budget_mb{0};
+        int used_mb{0};
+        int total_mb{0};
+        time_point sampled_at{};
+        time_point invalidated_at{};
+    };
+    /// <summary>The card a model is counted on, or null when its device setting matches no card.</summary>
+    const GpuPool* gpu_locked(const ModelInfo& info) const;
+    const GpuPool* gpu_locked(const std::string& name) const;
+    bool observe_gpu_locked(GpuPool& gpu, const GpuMemory& memory, time_point sampled_at);
+    int estimated_vram_locked(const GpuPool* gpu) const;
+    int available_vram_locked(const GpuPool* gpu) const;
+    bool live_vram_observation_fresh_locked(const GpuPool* gpu) const;
+    bool live_vram_observation_usable_locked(const GpuPool* gpu) const;
+    void invalidate_vram_observation_locked(const ModelInfo& info);
     void select_primary_locked();
 
     mutable std::mutex mutex_;
@@ -289,12 +313,8 @@ private:
     std::unordered_map<std::string, std::unordered_set<std::string>> context_borrowers_;
     std::unordered_set<std::string> reduced_lenders_;
     std::unordered_set<std::string> restore_wanted_;
-    int vram_budget_mb_{0};
+    std::vector<GpuPool> gpus_{1};
     int vram_safety_margin_mb_{k_default_vram_safety_margin_mb};
-    int observed_vram_used_mb_{0};
-    int observed_vram_total_mb_{0};
-    time_point observed_vram_at_{};
-    time_point vram_invalidated_at_{};
     std::string last_resource_decision_{};
     std::condition_variable cv_;
     std::deque<SlotWaiter> waiters_;

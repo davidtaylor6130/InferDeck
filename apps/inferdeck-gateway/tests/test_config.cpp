@@ -228,6 +228,16 @@ model_registry:
     REQUIRE(result);
 }
 
+TEST_CASE("Gateway configuration rejects a device for runtimes that cannot use one", "[config][gpu]") {
+    const auto config = [](const std::string& runtime, const std::string& extra) {
+        return "server:\n  port: 11434\ndefault_model: voice\nmodel_registry:\n  - name: voice\n    runtime: " + runtime +
+            "\n    modality: audio_speech\n    n_slots: 1\n    device: \"RTX 2060\"\n" + extra;
+    };
+    const auto rejected = validate_config_text(config("windows_sapi", ""));
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().message.find("device cannot be set") != std::string::npos);
+}
+
 TEST_CASE("Gateway configuration decodes explicit model resource metadata",
           "[config][resources]") {
     const auto path = std::filesystem::temp_directory_path() /

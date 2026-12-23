@@ -237,13 +237,14 @@ int run_gateway(const fs::path& config_path) {
                 coordinator.set_vram_budget(static_cast<int>(g.vram_total_mb),
                                             cfg.vram_safety_margin_mb);
             }
-            if (g.available && g.vram_total_mb > 0.0 && g.vram_usage_valid) {
-                coordinator.update_vram_observation(
-                    static_cast<int>(std::ceil(g.vram_mb)),
-                    static_cast<int>(g.vram_total_mb),
-                    static_cast<int>(std::ceil(g.process_vram_mb)),
-                    g.sampled_at);
+            std::vector<model::GpuMemory> gpu_memory;
+            for (const auto& card : g.cards) {
+                gpu_memory.push_back({card.name,
+                                      card.vram_usage_valid ? static_cast<int>(std::ceil(card.vram_mb)) : -1,
+                                      static_cast<int>(card.vram_total_mb),
+                                      static_cast<int>(std::ceil(card.process_vram_mb))});
             }
+            coordinator.update_gpu_memory(gpu_memory, g.sampled_at);
             if (events.subscriber_count() > 0) {
                 const auto swap = swap_tracker.snapshot();
                 events.publish("stats", nlohmann::json{

@@ -2,6 +2,7 @@
 
 #include "native_runtimes/diffusion_runtime_lock.hpp"
 #include "native_runtimes/ltx_video_encoder.hpp"
+#include "model/gpu_device.hpp"
 
 #include <stable-diffusion.h>
 
@@ -122,6 +123,8 @@ foundation::Result<void> LTXVideoBackend::load() {
         return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
                                      "LTX video model artifacts are incomplete");
     }
+    const auto backend = model::vulkan_backend_for(backend_, info_.device);
+    if (!backend) return foundation::Err<void>(backend.error().code, backend.error().message);
     install_diffusion_logging();
     sd_ctx_params_t params;
     sd_ctx_params_init(&params);
@@ -132,7 +135,7 @@ foundation::Result<void> LTXVideoBackend::load() {
     params.embeddings_connectors_path = embeddings_connectors_path_.c_str();
     params.vae_path = vae_path_.c_str();
     params.audio_vae_path = audio_vae_path_.empty() ? nullptr : audio_vae_path_.c_str();
-    params.backend = backend_.c_str();
+    params.backend = backend->c_str();
     params.max_vram = max_vram_.empty() ? nullptr : max_vram_.c_str();
     params.n_threads = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
     params.enable_mmap = true;

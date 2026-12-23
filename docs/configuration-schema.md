@@ -112,6 +112,30 @@ On this GPU a target verification batch of five or more tokens costs about
 twice a four-token batch, so `draft_tokens: 3` is fastest here even though the
 drafter's upstream recommendation is 7. Measure before raising it.
 
+## Choosing a graphics card
+
+A model runs on the card with the most memory unless it sets `device` to part
+of another card's name, ignoring case:
+
+```yaml
+  - name: jev-style-2b
+    runtime: jev_style
+    device: "RTX 2060"
+```
+
+`GET /api/inferdeck/v1/status` lists the card names under `hardware.gpus`. A
+model is never spread over several cards. Each card has its own memory
+accounting, so loading a model on one card never shrinks or unloads a model on
+another. `gateway.vram_budget_mb` applies to the largest card; the others use
+their full size. `vram_safety_margin_mb` is kept free on every card. Loading
+fails with a clear error when no fitted card matches.
+
+`device` works with `llama_cpp`, `jev_style`, `zonos3`,
+`stable_diffusion_cpp`, `ltx_video_cpp`, `ace_step_cpp` and `whisper_cpp`. It is
+rejected for `radiance`, `sherpa_onnx`, `windows_sapi` and CPU models. In an
+image or video `backend` setting, a Vulkan device number is replaced by the
+chosen card; set `device` instead.
+
 ## Co-residency and alias fallbacks
 
 When a request needs a model that does not fit beside the resident ones, the

@@ -22,6 +22,7 @@
 #include "llama-ext.h"
 #include "llama.h"
 #include "model/fixed_backend.hpp"
+#include "model/gpu_device.hpp"
 
 namespace inferdeck::decision_runtime {
 
@@ -157,6 +158,10 @@ public:
         }
         llama_model_params model_params = llama_model_default_params();
         model_params.n_gpu_layers = info_.n_gpu_layers.value_or(999);
+        const auto device = model::find_gpu(info_.device);
+        if (!device) return foundation::Err<void>(device.error().code, device.error().message);
+        ggml_backend_dev_t devices[] = {*device, nullptr};
+        if (*device) model_params.devices = devices;
         model_ = llama_model_load_from_file(info_.gguf_path.c_str(), model_params);
         if (!model_)
         {

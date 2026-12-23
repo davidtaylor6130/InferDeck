@@ -1,4 +1,5 @@
 #include "model/fixed_backend.hpp"
+#include "model/gpu_device.hpp"
 #include "model/imodel.hpp"
 
 #include <whisper.h>
@@ -102,6 +103,18 @@ bool should_abort(void* data) {
     return state->cancelled.load();
 }
 
+/// <summary>whisper.cpp selects a card by its position among the GPU devices.</summary>
+int gpu_index(ggml_backend_dev_t wanted) {
+    int position = 0;
+    for (std::size_t index = 0; index < ggml_backend_dev_count(); ++index) {
+        ggml_backend_dev_t device = ggml_backend_dev_get(index);
+        if (device == wanted) return position;
+        const enum ggml_backend_dev_type type = ggml_backend_dev_type(device);
+        if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) ++position;
+    }
+    return 0;
+}
+
 class WhisperBackend final : public model::FixedBackend, public model::ITranscriptionBackend {
 public:
     explicit WhisperBackend(model::ModelInfo info)
@@ -134,6 +147,11 @@ public:
         auto params = whisper_context_default_params();
         params.use_gpu = provider_ != "cpu";
         params.flash_attn = params.use_gpu;
+        if (params.use_gpu) {
+            const auto device = model::find_gpu(info_.device);
+            if (!device) return foundation::Err<void>(device.error().code, device.error().message);
+            params.gpu_device = gpu_index(*device);
+        }
         context_ = whisper_init_from_file_with_params(model_path_.c_str(), params);
         if (!context_ && provider_ == "auto") {
             params.use_gpu = false;

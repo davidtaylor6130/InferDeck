@@ -2,6 +2,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include "model/backend_coordinator.hpp"
+#include "model/gpu_name.hpp"
 #include "model/imodel.hpp"
 #include "model/model_registry.hpp"
 
@@ -1858,6 +1859,98 @@ TEST_CASE("BackendCoordinator: a slow model shrinks instead of unloading the fir
     CHECK_FALSE(coordinator.is_loaded("old"));
     CHECK(coordinator.is_loaded("chat"));
     CHECK(coordinator.get_backend("chat")->n_slots() == 3);
+}
+
+TEST_CASE("Graphics card names match by part, and Vulkan backends are pinned to one card", "[model][gpu]") {
+    CHECK(gpu_name_matches("NVIDIA GeForce RTX 2060 SUPER", "rtx 2060"));
+    CHECK_FALSE(gpu_name_matches("AMD Radeon AI PRO R9700", "2060"));
+    CHECK_FALSE(gpu_name_matches("AMD Radeon AI PRO R9700", ""));
+    CHECK(pin_vulkan_backend("vulkan", "Vulkan1") == "Vulkan1");
+    CHECK(pin_vulkan_backend("diffusion=vulkan0,te=cpu", "Vulkan1") == "diffusion=Vulkan1,te=cpu");
+    CHECK(pin_vulkan_backend("cpu", "Vulkan1") == "cpu");
+}
+
+TEST_CASE("BackendCoordinator: a model on a second card does not disturb the first",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        return backend;
+    });
+    const auto add = [&reg](const char* name, int vram_mb, const char* device) {
+        auto info = make_info(name);
+        info.vram_required_mb = vram_mb;
+        info.device = device;
+        reg.register_model(info);
+    };
+    add("chat", 27000, "");
+    add("decision", 3800, "2060");
+    add("speech", 2000, "RTX 2060");
+    add("large", 5000, "2060");
+    add("other", 6000, "");
+    add("missing", 1000, "RTX 9999");
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(32000, 1000);
+    const auto report = [&coordinator](int first_used, int second_used) {
+        coordinator.update_gpu_memory({{"AMD Radeon AI PRO R9700", first_used, 32000},
+                                       {"NVIDIA GeForce RTX 2060 SUPER", second_used, 8000}},
+                                      std::chrono::steady_clock::now());
+    };
+    report(-1, -1);
+
+    REQUIRE(coordinator.swap_to("chat"));
+    REQUIRE(coordinator.swap_to("decision"));
+    REQUIRE(coordinator.swap_to("speech"));
+    CHECK(coordinator.get_loaded_models() == std::vector<std::string>{"chat", "decision", "speech"});
+
+    SECTION("a full second card frees only its own models") {
+        REQUIRE(coordinator.swap_to("large"));
+        CHECK(coordinator.is_loaded("chat"));
+        CHECK_FALSE(coordinator.is_loaded("decision"));
+    }
+    SECTION("a full first card frees only its own models") {
+        REQUIRE(coordinator.swap_to("other"));
+        CHECK_FALSE(coordinator.is_loaded("chat"));
+        CHECK(coordinator.is_loaded("decision"));
+        CHECK(coordinator.is_loaded("speech"));
+    }
+    SECTION("measured use is applied to its own card") {
+        report(27500, 7900);
+        CHECK(coordinator.vram_available_mb() == 32000 - 27500 - 500);
+    }
+    SECTION("a request waiting for one card does not hold up the other") {
+        const auto chat_lease = coordinator.acquire_slot("chat");
+        REQUIRE(chat_lease);
+        Result<int> blocked = Err<int>(ErrorCode::Internal, "not completed");
+        std::jthread waiter([&] {
+            AcquireSlotOptions options;
+            options.timeout = std::chrono::seconds{5};
+            options.priority = 100;
+            options.prepare = [&] { return coordinator.swap_to("other"); };
+            blocked = coordinator.acquire_slot("other", options);
+        });
+        for (int attempt = 0; attempt < 500 &&
+             coordinator.last_resource_decision().find("waiting for active residency") == std::string::npos; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+        AcquireSlotOptions options;
+        options.timeout = std::chrono::milliseconds{500};
+        const auto decision_lease = coordinator.acquire_slot("decision", options);
+        CHECK(decision_lease);
+        CHECK(coordinator.queued_request_count() == 1);
+        REQUIRE(coordinator.release_slot("chat", *chat_lease));
+        waiter.join();
+        CHECK(blocked);
+        CHECK(coordinator.is_loaded("decision"));
+    }
+    SECTION("a card that is not fitted is an error, not a fallback") {
+        const auto result = coordinator.swap_to("missing");
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == ErrorCode::Unavailable);
+        CHECK(result.error().message.find("RTX 9999") != std::string::npos);
+        CHECK(coordinator.is_loaded("chat"));
+    }
 }
 
 TEST_CASE("BackendCoordinator: shrinks once and grows back only when waiting costs more",

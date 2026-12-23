@@ -192,6 +192,7 @@ inline GatewayConfig decode_config(const YAML::Node& root) {
                     m["eviction_eligible"].as<bool>();
                 info.resource_metadata_explicit = true;
             }
+            if (m["device"]) info.device = m["device"].as<std::string>();
             info.vram_required_mb =
                 m["vram_required_mb"] ? m["vram_required_mb"].as<int>() : 0;
             info.vram_fixed_mb = m["vram_fixed_mb"] ? m["vram_fixed_mb"].as<int>() : 0;

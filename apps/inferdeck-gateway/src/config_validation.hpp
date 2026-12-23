@@ -335,6 +335,14 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
                     return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
                         "request_queue_timeout_seconds must be between 1 and 1800: " + name);
                 }
+                if (entry["device"] && !entry["device"].as<std::string>().empty()) {
+                    constexpr std::array fixed_device_runtimes{"radiance", "sherpa_onnx", "windows_sapi"};
+                    if (std::ranges::contains(fixed_device_runtimes, runtime) ||
+                        (entry["compute"] && entry["compute"].as<std::string>() == "cpu")) {
+                        return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
+                            "device cannot be set for a " + runtime + " or CPU model: " + name);
+                    }
+                }
                 const std::array resource_keys{
                     "role", "compute", "residency", "admission_pool",
                     "concurrency_limit", "memory_required_mb",
