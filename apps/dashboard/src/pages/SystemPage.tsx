@@ -3,7 +3,8 @@ import { ChevronRightIcon } from '@heroicons/react/20/solid';
 import { getLogs } from '../api';
 import { Badge, Button, Dot, EmptyState, GroupHeader, Meter, Notice, SectionTitle } from '../components/ui';
 import { modalityLabel, modelsForSection, sectionLabel, type DashboardSection } from '../dashboardSections';
-import { useGateway } from '../gateway';
+import { useGateway, useGatewayStats } from '../gateway';
+import type { ConnectionState, Tone } from '../types';
 import {
   clamp,
   compactModel,
@@ -83,8 +84,16 @@ const Fact: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   </div>
 );
 
+/** The page summary. Without a live gateway there is nothing to call healthy. */
+export function healthHeadline(connection: ConnectionState, hasStatus: boolean, problems: string[]): { text: string; tone: Tone } {
+  if (connection === 'offline' || connection === 'reconnecting') return { text: 'Gateway unavailable. These readings may be out of date.', tone: 'critical' };
+  if (connection === 'connecting' || !hasStatus) return { text: 'Checking health.', tone: 'idle' };
+  return problems.length ? { text: `${problems.join('. ')}.`, tone: 'warn' } : { text: 'Everything looks healthy.', tone: 'good' };
+}
+
 export const SystemPage: React.FC<{ section?: DashboardSection }> = ({ section = 'llm' }) => {
-  const { stats, status, models } = useGateway();
+  const { connection, status, models } = useGateway();
+  const { stats } = useGatewayStats();
   const gpu = stats?.gpu;
   const memory = status?.hardware?.memory;
   const cpu = status?.hardware?.cpu;
@@ -102,13 +111,14 @@ export const SystemPage: React.FC<{ section?: DashboardSection }> = ({ section =
     usesGpu && (temperature === 'warn' || temperature === 'critical') && gpu ? `The GPU is running hot at ${Math.round(gpu.temperatureC)}°C` : '',
     memoryPercent != null && threshold(memoryPercent) === 'critical' ? `System RAM is ${Math.round(memoryPercent)}% full` : '',
   ].filter(Boolean);
+  const headline = healthHeadline(connection, status !== null, problems);
 
   return (
     <div className="space-y-8">
       <header>
-        <p className="flex items-center gap-2 text-sm text-text-muted"><Dot tone={problems.length ? 'warn' : 'good'} /> {label} health</p>
+        <p className="flex items-center gap-2 text-sm text-text-muted"><Dot tone={headline.tone} /> {label} health</p>
         <h1 className="mt-2 text-2xl font-semibold text-text-primary sm:text-[28px] sm:leading-9">
-          {problems.length ? problems.join('. ') + '.' : 'Everything looks healthy.'}
+          {headline.text}
         </h1>
         <p className="mt-1 text-sm text-text-muted">
           {scopedModels.length - unavailable} of {scopedModels.length} {label} runtime{scopedModels.length === 1 ? '' : 's'} available. Gateway warnings, the full log and configuration recovery are further down.

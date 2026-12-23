@@ -43,8 +43,9 @@ const ICON_TONE: Partial<Record<Tone, string>> = {
 
 export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [pending, setPending] = useState<(ConfirmOptions & { resolve: (value: boolean) => void; closing?: boolean }) | null>(null);
+  const [pending, setPending] = useState<(ConfirmOptions & { id: number; closing?: boolean }) | null>(null);
   const nextId = useRef(1);
+  const answer = useRef<((value: boolean) => void) | null>(null);
 
   const dismiss = useCallback((id: number) => {
     setToasts(current => current.map(item => (item.id === id ? { ...item, leaving: true } : item)));
@@ -58,15 +59,19 @@ export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [dismiss]);
 
   const confirm = useCallback<FeedbackValue['confirm']>(options => new Promise(resolve => {
-    setPending({ ...options, resolve });
+    // A question replaced by a newer one counts as declined, so nobody waits on it forever.
+    answer.current?.(false);
+    answer.current = resolve;
+    setPending({ ...options, id: nextId.current++ });
   }), []);
 
-  const settle = (value: boolean) => {
-    if (!pending || pending.closing) return;
-    pending.resolve(value);
-    setPending({ ...pending, closing: true });
-    window.setTimeout(() => setPending(null), 180);
-  };
+  const settle = useCallback((value: boolean) => {
+    if (!answer.current) return;
+    answer.current(value);
+    answer.current = null;
+    setPending(current => current && { ...current, closing: true });
+    window.setTimeout(() => setPending(current => (current?.closing ? null : current)), 180);
+  }, []);
 
   const value = useMemo(() => ({ toast, confirm }), [toast, confirm]);
 
@@ -90,7 +95,7 @@ export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           );
         })}
       </div>
-      {pending && <ConfirmSheet options={pending} closing={Boolean(pending.closing)} onSettle={settle} />}
+      {pending && <ConfirmSheet key={pending.id} options={pending} closing={Boolean(pending.closing)} onSettle={settle} />}
     </FeedbackContext.Provider>
   );
 };
@@ -100,11 +105,21 @@ const ConfirmSheet: React.FC<{ options: ConfirmOptions; closing: boolean; onSett
   const cancelRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
     (options.destructive ? cancelRef : confirmRef).current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onSettle(false); };
+    return () => { if (document.activeElement === document.body) previous?.focus?.(); };
+  }, [options.destructive]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onSettle(false);
+      if (event.key !== 'Tab') return;
+      event.preventDefault();
+      (document.activeElement === cancelRef.current ? confirmRef : cancelRef).current?.focus();
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [options.destructive, onSettle]);
+  }, [onSettle]);
 
   return (
     <div

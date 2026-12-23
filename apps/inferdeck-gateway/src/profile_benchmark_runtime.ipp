@@ -22,6 +22,19 @@ std::string normalized_answer(std::string text) {
     return normalized;
 }
 
+bool contains_answer(const std::string& output, const std::string& reference) {
+    const auto is_digit = [](char value) { return std::isdigit(static_cast<unsigned char>(value)) != 0; };
+    if (reference.empty()) return false;
+    for (std::size_t at = output.find(reference); at != std::string::npos; at = output.find(reference, at + 1)) {
+        const std::size_t end = at + reference.size();
+        const bool splits_number =
+            (at > 0 && is_digit(reference.front()) && is_digit(output[at - 1])) ||
+            (end < output.size() && is_digit(reference.back()) && is_digit(output[end]));
+        if (!splits_number) return true;
+    }
+    return false;
+}
+
 foundation::Result<inferdeck::gateway::ProfileBenchmarkTrialMetrics>
 run_profile_benchmark_trial(
     const inferdeck::gateway::GatewayConfig& cfg,
@@ -158,8 +171,7 @@ run_profile_benchmark_trial(
         if (output == reference) {
             score = 1.0;
             ++measured.quality_passes;
-        } else if (!reference.empty() &&
-                   output.find(reference) != std::string::npos) {
+        } else if (contains_answer(output, reference)) {
             score = 0.75;
             ++measured.quality_passes;
         }

@@ -141,7 +141,8 @@ public:
         const std::string& key, const std::string& model) const;
 
     foundation::Result<RequestDemand> estimate_request_demand(
-        const std::string& name, const InferenceRequest& req) const;
+        const std::string& name, const InferenceRequest& req,
+        const LifecycleControl& control = {}) const;
     foundation::Result<void> prepare_request_capacity(
         const std::string& name, const RequestDemand& demand,
         const LifecycleControl& control);
@@ -181,11 +182,10 @@ public:
         const std::string& name, int slot_id, const TranscriptionRequest& request,
         const std::function<bool(int)>& progress = {});
 
-    void drain_active(std::chrono::milliseconds timeout = std::chrono::milliseconds{30000});
     int active_request_count() const;
     int active_request_count(const std::string& name) const;
 
-    bool swap_in_progress() const noexcept { return swap_in_progress_.load(); }
+    bool swap_in_progress() const noexcept { return swaps_in_progress_.load() > 0; }
     void request_swap_cancel(const std::string& target = {});
     void request_shutdown();
     bool shutting_down() const noexcept { return shutting_down_.load(); }
@@ -328,7 +328,7 @@ private:
     std::uint64_t next_priority_session_token_{1};
     mutable std::recursive_mutex swap_mutex_;
     std::recursive_mutex sidecar_mutex_;
-    std::atomic<bool> swap_in_progress_{false};
+    std::atomic<int> swaps_in_progress_{0};
     std::atomic<bool> swap_cancel_{false};
     std::mutex swap_tokens_mutex_;
     std::optional<std::pair<std::string, time_point>> pending_cancel_;

@@ -6,8 +6,8 @@ MCP access to InferDeck discovery and optional shared operator-scoped media tool
 
 ```powershell
 Set-Location mcp
-pnpm install --ignore-workspace
-pnpm test
+npm ci
+npm test
 ```
 
 ## Environment
@@ -27,7 +27,7 @@ $env:MCP_BIND_HOST = '127.0.0.1'
 $env:MCP_PORT = '11436'
 $env:MCP_ALLOWED_HOSTS = 'localhost,127.0.0.1,[::1]'
 $env:MCP_ALLOWED_ORIGINS = 'localhost,127.0.0.1,[::1]'
-pnpm start
+npm start
 ```
 
 `MCP_BEARER_TOKEN` is the shared token required for every MCP request. `INFERDECK_CONTROL_TOKEN` is needed when authenticated remote control-read routes are used. `MCP_ENABLE_MEDIA=true` enables media tools. `MCP_GATEWAY_TIMEOUT_MS` defaults to 30000 ms for discovery and ordinary gateway calls. `MCP_GENERATION_TIMEOUT_MS` defaults to 300000 ms and must be an integer from 1 to 1800000; it controls synchronous media generation calls.
@@ -64,7 +64,7 @@ The result's `steps` tell the agent to make a backup, run `opencode models infer
 
 Without `current_config` the tool returns a complete config for a machine that has none. Do not use it to replace an existing file.
 
-`GrabOpenCodeConfig` discovers `GET /api/inferdeck/v1/models` and generates model entries from returned metadata. It uses `context_size` and `has_vision`, excludes models without chat capabilities, and selects defaults only for exact chat-capable aliases `normal` and `small-model`.
+`GrabOpenCodeConfig` discovers `GET /api/inferdeck/v1/models` and generates model entries from returned metadata. It uses `context_size` and `has_vision`, excludes models without chat capabilities, and selects defaults only for chat-capable aliases named `normal` and `small-model`, ignoring case.
 
 Output budgets default to 16384 for normal models and 8192 for `utility`, `compact-coder`, and `small-model`. Each emitted budget is capped at `floor(context_size / 2)` to leave prompt room. The tool warns when OpenCode versions differ on the custom compaction and tool-output fields.
 
@@ -74,5 +74,5 @@ The generated config uses direct `mcp.NAME` entries for InferDeck and searxng on
 
 Media uses shared operator scope and bearer-token authentication. With `MCP_ENABLE_MEDIA=true`, tools are `generate_image`, `generate_music`, `synthesize_speech`, `decide`, `generate_video`, `list_media_jobs`, `get_media_output`, and `cancel_media_job`. Video calls check live model capabilities before generation; without a configured video model they return an availability error. See [LTX-2.3.md](LTX-2.3.md) for setup.
 
-Generation is synchronous. Set `MCP_GENERATION_TIMEOUT_MS` high enough for the operation and keep the OpenCode/client call timeout aligned. Music accepts up to 600 seconds of requested duration. Stored output retrieval is capped at 25 MiB.
+Generation is synchronous. Set `MCP_GENERATION_TIMEOUT_MS` high enough for the operation and keep the OpenCode/client call timeout aligned. Stored output retrieval is capped at 25 MiB, so music is limited to 136 seconds here (the gateway itself accepts up to 600). `generate_image` accepts up to 8 megapixels in total, such as eight 1024x1024 images. Video width and height start at 64.
 

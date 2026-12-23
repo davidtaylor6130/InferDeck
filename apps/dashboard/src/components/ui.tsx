@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { EllipsisHorizontalIcon } from '@heroicons/react/20/solid';
 import type { Tone } from '../types';
 import { clamp, toneBg, toneHex, toneLabel, toneText } from '../utils';
 import { SlidingIndicator, useSlidingIndicator } from './motion';
@@ -108,8 +109,9 @@ export function buttonPalette(tone: ButtonTone): string {
 
 export const buttonBase = 'inline-flex min-h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-8';
 
-export const Spinner: React.FC<{ className?: string }> = ({ className = 'h-3.5 w-3.5' }) => (
-  <span className={`inline-block shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent ${className}`} aria-hidden="true" />
+/** Marks work in progress. It fades in once and stays still, because endless spinners keep the GPU repainting. */
+export const BusyMark: React.FC = () => (
+  <EllipsisHorizontalIcon className="h-4 w-4 shrink-0 animate-fade-in" aria-hidden="true" />
 );
 
 export const Button: React.FC<{
@@ -130,7 +132,7 @@ export const Button: React.FC<{
     title={title}
     className={`${buttonBase} ${buttonPalette(tone)} ${className}`}
   >
-    {loading && <Spinner />}
+    {loading && <BusyMark />}
     {children}
   </button>
 );
@@ -175,6 +177,43 @@ export const Switch: React.FC<{
   </button>
 );
 
+/** The number typed so far, or null while the field is empty or half typed. */
+export function parseNumberInput(text: string): number | null {
+  const value = Number(text);
+  return text.trim() === '' || !Number.isFinite(value) ? null : value;
+}
+
+/** Number field that can be cleared while typing. An empty field keeps the last value and shows it again on blur. */
+export const NumberInput: React.FC<Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange' | 'onBlur'> & {
+  value: number;
+  onChange: (value: number) => void;
+}> = ({ value, onChange, ...rest }) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      required
+      {...rest}
+      type="number"
+      value={draft ?? value}
+      onChange={event => {
+        setDraft(event.target.value);
+        const next = parseNumberInput(event.target.value);
+        if (next !== null) onChange(next);
+      }}
+      onBlur={() => setDraft(null)}
+    />
+  );
+};
+
+/** Which tab an arrow, Home or End key moves to, or null for any other key. */
+export function nextTabIndex(key: string, index: number, count: number): number | null {
+  if (key === 'ArrowRight') return (index + 1) % count;
+  if (key === 'ArrowLeft') return (index - 1 + count) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return null;
+}
+
 export const Segmented: React.FC<{
   items: Array<{ id: string; label: string; count?: number }>;
   value: string;
@@ -183,9 +222,17 @@ export const Segmented: React.FC<{
   className?: string;
 }> = ({ items, value, onChange, className = '', ...rest }) => {
   const { container, box, animated, ready } = useSlidingIndicator<HTMLDivElement>(value);
+  // Arrow keys move focus only. Enter or Space selects, because some tabs navigate to another page.
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'));
+    const next = nextTabIndex(event.key, tabs.indexOf(event.target as HTMLElement), tabs.length);
+    if (next === null) return;
+    event.preventDefault();
+    tabs[next]?.focus();
+  };
   return (
     <div className={`max-w-full overflow-x-auto ${className}`}>
-      <div ref={container} role="tablist" aria-label={rest['aria-label']} className="relative inline-flex gap-0.5 rounded-lg bg-elevated-slate p-0.5">
+      <div ref={container} role="tablist" aria-label={rest['aria-label']} onKeyDown={onKeyDown} className="relative inline-flex gap-0.5 rounded-lg bg-elevated-slate p-0.5">
         <SlidingIndicator box={box} animated={animated} />
         {items.map(item => {
           const active = item.id === value;
@@ -195,6 +242,7 @@ export const Segmented: React.FC<{
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               data-active={active}
               onClick={() => onChange(item.id)}
               className={`relative flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm font-medium sm:min-h-7 ${

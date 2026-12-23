@@ -15,7 +15,8 @@ param(
     [securestring]$ControlToken,
     [securestring]$McpToken,
     [int]$GenerationTimeoutMs = 300000,
-    [switch]$EnableMedia
+    [switch]$EnableMedia,
+    [string]$GatewayServiceKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\InferDeck\Parameters'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -138,6 +139,23 @@ function Invoke-Nssm {
     }
 }
 
+# NSSM has already written the service settings under this key, so it is never recreated.
+function Set-ServiceEnvironment {
+    param([string]$Key, [string[]]$Environment)
+
+    if (!(Test-Path -LiteralPath $Key)) { New-Item -Path $Key | Out-Null }
+    # Get-Acl and Set-Acl reject -LiteralPath for registry keys. The rules are inherited so NSSM keeps access to its AppExit subkey.
+    $acl = Get-Acl -Path $Key
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+        $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule($identity, 'FullControl', 'ContainerInherit', 'None', 'Allow')))
+    }
+    Set-Acl -Path $Key -AclObject $acl
+    New-ItemProperty -LiteralPath $Key -Name AppEnvironmentExtra -PropertyType MultiString -Value $Environment -Force | Out-Null
+}
+
 if ($Install -and $ValidateOnly) { throw 'Choose -Install or -ValidateOnly, not both.' }
 if (!$Install -and !$ValidateOnly) { $ValidateOnly = $true }
 if ($ServiceName -ne 'InferDeckMcp') { throw 'The service name is fixed at InferDeckMcp.' }
@@ -180,7 +198,7 @@ $occupied = @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinu
 if ($occupied.Count -gt 0) {
     throw "MCP port $Port is occupied; no process was stopped."
 }
-if (!(Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\InferDeck\Parameters')) {
+if (!(Test-Path -LiteralPath $GatewayServiceKey)) {
     throw 'Existing InferDeck service registry target was not found.'
 }
 
@@ -212,15 +230,6 @@ try {
     Invoke-Nssm $nssm @('set', $ServiceName, 'Start', 'SERVICE_AUTO_START')
     Invoke-Nssm $nssm @('set', $ServiceName, 'AppExit', 'Default', 'Restart')
 
-    $serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
-    New-Item -Path $serviceKey -Force | Out-Null
-    $acl = Get-Acl -LiteralPath $serviceKey
-    $acl.SetAccessRuleProtection($true, $false)
-    $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
-    $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule('S-1-5-18', 'FullControl', 'Allow')))
-    $acl.AddAccessRule((New-Object System.Security.AccessControl.RegistryAccessRule('S-1-5-32-544', 'FullControl', 'Allow')))
-    Set-Acl -LiteralPath $serviceKey -AclObject $acl
-
     $environment = @(
         "INFERDECK_URL=$GatewayUrl",
         "INFERDECK_API_KEY=$apiText",
@@ -233,7 +242,7 @@ try {
         "MCP_ENABLE_MEDIA=$($EnableMedia.ToString().ToLowerInvariant())",
         "MCP_GENERATION_TIMEOUT_MS=$GenerationTimeoutMs"
     )
-    New-ItemProperty -Path $serviceKey -Name AppEnvironmentExtra -PropertyType MultiString -Value $environment -Force | Out-Null
+    Set-ServiceEnvironment "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters" $environment
     Write-Output "Installed $ServiceName as Automatic and left it stopped. No firewall rule was created."
 } catch {
     if ($createdService) {

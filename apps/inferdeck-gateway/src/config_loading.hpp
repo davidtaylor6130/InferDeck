@@ -45,10 +45,11 @@ struct ConfigLoadSelection {
 };
 
 inline ConfigLoadSelection load_config_with_active(
-    const std::filesystem::path& base_path) {
+    const std::filesystem::path& base_path, const std::string& active_rejection = {}) {
     ConfigLoadSelection selection;
     selection.active_path = active_config_path_for(base_path);
-    if (std::filesystem::exists(selection.active_path)) {
+    selection.fallback_reason = active_rejection;
+    if (active_rejection.empty() && std::filesystem::exists(selection.active_path)) {
         try {
             selection.config = load_config(selection.active_path);
             selection.loaded_path = selection.active_path;

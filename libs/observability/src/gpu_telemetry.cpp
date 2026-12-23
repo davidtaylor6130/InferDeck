@@ -174,11 +174,9 @@ std::optional<DxgiAdapter> read_dxgi_adapter() {
     if (FAILED(status) || !adapter) break;
     DXGI_ADAPTER_DESC1 desc{};
     if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
-        desc.DedicatedVideoMemory > 0) {
+        desc.DedicatedVideoMemory > (best ? best->dedicated_bytes : 0)) {
       best = DxgiAdapter{narrow(desc.Description), static_cast<std::uint64_t>(desc.DedicatedVideoMemory), {}};
       adapter->QueryInterface(IID_PPV_ARGS(best->adapter.GetAddressOf()));
-      adapter->Release();
-      break;
     }
     adapter->Release();
   }

@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { generateMusic } from '../api';
-import { Badge, Button, GroupList, Notice, PageHeader } from '../components/ui';
+import { Badge, BusyMark, Button, GroupList, Notice, NumberInput, PageHeader } from '../components/ui';
+import { preferredModel } from '../dashboardSections';
 import { useGateway } from '../gateway';
+import { LEAVE_GENERATION, useLeaveGuard } from '../navigationGuard';
 import type { ModelInfo } from '../types';
 import { MediaJobsPanel } from './MediaJobsPanel';
 
@@ -26,11 +28,7 @@ function readiness(model: ModelInfo | undefined): {
 export const MusicPage: React.FC = () => {
   const { connection, models } = useGateway();
   const generators = useMemo(() => musicModels(models), [models]);
-  const [model, setModel] = useState(() =>
-    generators.find(entry => entry.runtime_available !== false)?.id ??
-    generators[0]?.id ??
-    '',
-  );
+  const [model, setModel] = useState(() => preferredModel(generators));
   const [prompt, setPrompt] = useState('');
   const [lyrics, setLyrics] = useState('');
   const [duration, setDuration] = useState(10);
@@ -45,13 +43,10 @@ export const MusicPage: React.FC = () => {
 
   useEffect(() => {
     if (generators.some(entry => entry.id === model)) return;
-    setModel(
-      generators.find(entry => entry.runtime_available !== false)?.id ??
-      generators[0]?.id ??
-      '',
-    );
+    setModel(preferredModel(generators));
   }, [generators, model]);
 
+  useLeaveGuard(running, LEAVE_GENERATION);
   useEffect(
     () => () => controller.current?.abort(),
     [],
@@ -192,7 +187,7 @@ export const MusicPage: React.FC = () => {
                 disabled={!canGenerate}
                 className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-queue-blue px-5 text-sm font-semibold text-on-accent hover:bg-queue-blue/90 disabled:opacity-40"
               >
-                {running && <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-on-accent border-t-transparent" aria-hidden="true" />}
+                {running && <BusyMark />}
                 {running ? 'Generating music…' : 'Generate music'}
               </button>
             </div>
@@ -206,15 +201,15 @@ export const MusicPage: React.FC = () => {
             <GroupList className="mt-2">
               <label className="flex min-h-11 items-center justify-between gap-4 px-3 py-2">
                 <span><span className="block text-base">Seed</span><span className="block text-xs text-text-muted">-1 chooses a random seed</span></span>
-                <input type="number" min={-1} max={4_294_967_295} step={1} value={seed} onChange={event => setSeed(Number(event.target.value))} className={fieldClass} />
+                <NumberInput min={-1} max={4_294_967_295} step={1} value={seed} onChange={setSeed} className={fieldClass} />
               </label>
               <label className="flex min-h-11 items-center justify-between gap-4 px-3 py-2">
                 <span><span className="block text-base">Steps</span><span className="block text-xs text-text-muted">0 uses the runtime default</span></span>
-                <input type="number" min={0} max={100} step={1} value={steps} onChange={event => setSteps(Number(event.target.value))} className={fieldClass} />
+                <NumberInput min={0} max={100} step={1} value={steps} onChange={setSteps} className={fieldClass} />
               </label>
               <label className="flex min-h-11 items-center justify-between gap-4 px-3 py-2">
                 <span><span className="block text-base">Guidance scale</span><span className="block text-xs text-text-muted">0 uses the runtime default</span></span>
-                <input type="number" min={0} max={50} step={0.1} value={guidanceScale} onChange={event => setGuidanceScale(Number(event.target.value))} className={fieldClass} />
+                <NumberInput min={0} max={50} step={0.1} value={guidanceScale} onChange={setGuidanceScale} className={fieldClass} />
               </label>
             </GroupList>
           </details>

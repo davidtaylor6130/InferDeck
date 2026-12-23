@@ -113,7 +113,7 @@ Result<std::uint64_t> ModelStore::enqueue(std::vector<StoreFile> artifacts,
     return Ok(id);
 }
 
-Result<void> ModelStore::start(std::uint64_t id) {
+Result<void> ModelStore::start(std::uint64_t id, bool resuming) {
     reap_completed_workers();
     std::thread previous;
     std::shared_ptr<std::atomic<bool>> done;
@@ -121,7 +121,9 @@ Result<void> ModelStore::start(std::uint64_t id) {
         std::lock_guard lock(mutex_);
         auto job = downloads_.find(id);
         if (job == downloads_.end()) return Err<void>(ErrorCode::NotFound, "download not found");
-        if (job->second.state == "downloading") return Err<void>(ErrorCode::AlreadyExists, "download is already running");
+        if (resuming && job->second.state != "cancelled" && job->second.state != "failed") {
+            return Err<void>(ErrorCode::InvalidArgument, "only cancelled or failed downloads can resume");
+        }
         const auto active = std::count_if(
             downloads_.begin(), downloads_.end(), [id](const auto& entry) {
                 return entry.first != id &&
@@ -458,17 +460,27 @@ void ModelStore::run_bundle(
             }
             const auto url = "https://huggingface.co/" + artifact.repo + "/resolve/" +
                              encode(artifact.revision) + "/" + encode_path(artifact.name);
-            const auto downloaded = transport_->download(
-                url, token_, partial, offset,
-                [this, id, cancelled, completed_bytes, expected = artifact.size](std::uint64_t bytes) {
-                    if (bytes > expected) return false;
-                    std::lock_guard lock(mutex_);
-                    downloads_.at(id).bytes_downloaded = completed_bytes + bytes;
-                    return !cancelled->load();
-                });
+            Result<void> downloaded = Ok();
+            if (offset < artifact.size) {
+                downloaded = transport_->download(
+                    url, token_, partial, offset,
+                    [this, id, cancelled, completed_bytes, expected = artifact.size](std::uint64_t bytes) {
+                        if (bytes > expected) return false;
+                        std::lock_guard lock(mutex_);
+                        downloads_.at(id).bytes_downloaded = completed_bytes + bytes;
+                        return !cancelled->load();
+                    });
+            }
             if (!downloaded) {
                 finish_job(id, cancelled->load() ? "cancelled" : "failed",
                            cancelled->load() ? "cancelled" : downloaded.error().message);
+                return;
+            }
+            const auto received = local_file_size(partial);
+            if (received < artifact.size) {
+                finish_job(id, "failed", "bundle artifact download is incomplete; resume to continue: " +
+                                             artifact.name + " (" + std::to_string(received) +
+                                             " of " + std::to_string(artifact.size) + " bytes)");
                 return;
             }
             const auto checksum = sha256_file(partial, cancelled);
@@ -476,11 +488,15 @@ void ModelStore::run_bundle(
                 finish_job(id, "cancelled", checksum.error().message);
                 return;
             }
-            if (local_file_size(partial) != artifact.size || !checksum ||
+            if (received != artifact.size || !checksum ||
                 (!unhashed && lower(*checksum) != lower(artifact.sha256))) {
-                std::filesystem::remove_all(staging, error);
+                std::filesystem::remove(partial, error);
+                // remove() only deletes empty folders, so verified files stay for the next attempt.
+                for (auto folder = target.parent_path();
+                     foundation::is_path_within(staging, folder) && std::filesystem::remove(folder, error);
+                     folder = folder.parent_path()) {}
                 finish_job(id, "failed", "bundle artifact failed size or checksum validation: " +
-                                             artifact.name + " (" + std::to_string(local_file_size(partial)) +
+                                             artifact.name + " (" + std::to_string(received) +
                                              " of " + std::to_string(artifact.size) + " bytes)");
                 return;
             }
@@ -615,14 +631,5 @@ Result<void> ModelStore::cancel(std::uint64_t id) {
 }
 
 Result<void> ModelStore::resume(std::uint64_t id) {
-    reap_completed_workers();
-    {
-        std::lock_guard lock(mutex_);
-        const auto job = downloads_.find(id);
-        if (job == downloads_.end()) return Err<void>(ErrorCode::NotFound, "download not found");
-        if (job->second.state != "cancelled" && job->second.state != "failed") {
-            return Err<void>(ErrorCode::InvalidArgument, "only cancelled or failed downloads can resume");
-        }
-    }
-    return start(id);
+    return start(id, true);
 }

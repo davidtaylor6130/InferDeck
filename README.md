@@ -11,7 +11,7 @@
 [![Dashboard](https://img.shields.io/badge/dashboard-React%2019%20%2B%20SSE-61DAFB?logo=react&logoColor=black)](#live-dashboard)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**A single C++23 executable that runs LLMs in-process via [llama.cpp](https://github.com/ggml-org/llama.cpp),
+**A native C++23 gateway that runs models in-process (LLMs via [llama.cpp](https://github.com/ggml-org/llama.cpp)),
 exposes an OpenAI-compatible API on `:11434`, and serves a live React dashboard on the same port.**
 
 [Features](#features) · [Architecture](#architecture) · [Quick start](#quick-start) · [API](#api-surface) · [Roadmap](#roadmap) · [Docs](#documentation)
@@ -45,17 +45,18 @@ over. It proved the idea, but it was awkward to operate reliably. InferDeck is
 the deliberate replacement: **one process** where every model is managed from
 the dashboard and overlapping requests are **queued and scheduled, not
 rejected**. It is built to run unattended on a single-GPU workstation and
-serve coding agents (opencode, Open WebUI, Claude-style clients) around the
+serve coding agents (opencode, Open WebUI, Universal Agent Manager) around the
 clock.
 
-It links `llama.dll` and drives the llama.cpp C API directly, with no
-`llama-server.exe` subprocess, proxying, or orphan processes. It wraps this
+The gateway loads each runtime as a provider DLL inside its own process, and the
+llama.cpp provider drives the C API directly, with no `llama-server.exe`
+subprocess, proxying, or orphan processes. It wraps this
 with the operational layer that raw llama.cpp doesn't have: hot model swapping,
 KV-cache reuse across agent turns, request history, cost tracking, and a
 real-time dashboard.
 
 The long-term goal is **your own AI datacentre at home, on one machine**:
-text, speech, images, music and eventually video, available through one local
+text, speech, images, music and video, available through one local
 service, API and dashboard. One GPU shares the work within its memory limits;
 model quality, context size and waiting time are practical tradeoffs. Supported
 workloads run locally without a cloud inference dependency.
@@ -171,14 +172,14 @@ recorded token usage or pricing.
   ────────────▶                      streaming sanitizer, SwapTracker, auth, CORS   │
               │  libs/model          ModelRegistry + BackendCoordinator (slots,     │
               │                      drain-on-swap, priority/ageing queue)           │
-              │  libs/llama_cpp_wrapper  LlamaCppModel: template/tokenize/decode/   │
-              │                      sample, LCP prompt-cache reuse                 │
+              │  libs/provider       provider C ABI, loader and adapter             │
               │  libs/observability  GPU telemetry (PDH/DXGI), Metrics,             │
               │                      SQLite StatsDb                                 │
               │  libs/foundation     logging, Result/Error, EventBus                │
               └──────────────────────────────┬───────────────────────────────────────┘
-                                             │ links
-                                      llama.cpp (Vulkan)
+                                             │ loads, in-process
+                   providers/<runtime>/<runtime>.provider.dll
+          llama_cpp (LCP prompt-cache reuse), stable_diffusion_cpp, whisper_cpp, ...
 ```
 
 **Request flow:** route handler parses the OpenAI body → `BackendCoordinator`
@@ -196,8 +197,9 @@ apps/inferdeck-gateway/    exe entry: config, dependency wiring, routes, static 
 apps/dashboard/            React dashboard (built output is committed and served by the exe)
 apps/benchmark-runner/     inferdeck-bench sampler-optimisation harness
 apps/hardware-adlx-helper/ standalone ADLX probe experiment; not launched by the gateway
-libs/                      gateway, model, llama_cpp_wrapper, observability, optimize, foundation
-config/                    gateway.yml, per-model sampler profiles
+libs/                      gateway, model, provider (and runtimes/), llama_cpp_wrapper, observability, optimize, foundation
+mcp/                       optional MCP server for agents
+config/                    gateway.yml and corrected chat templates
 tests/                     Catch2 integration and parity suites, plus request fixtures
 Testing/                   manual streaming, overflow, compaction, and cache-reuse harnesses
 docs/                      API reference, architecture notes, deploy guide
@@ -227,8 +229,8 @@ git submodule update --init --recursive
 ### Prerequisites
 
 - Windows 10/11 x64, a Vulkan-capable GPU
-- Visual Studio 2022 (MSVC, C++23), CMake ≥ 3.27, Vulkan SDK, and vcpkg
-  with `VCPKG_ROOT` set
+- Visual Studio 2022 (MSVC, C++23), CMake ≥ 3.27, Vulkan SDK 1.4.309.0, and
+  vcpkg with `VCPKG_ROOT` set
 - Node.js 22 + pnpm 9 (dashboard only)
 
 ### Build from source
@@ -431,12 +433,12 @@ capabilities listed below. No delivery dates or new platform support are implied
 | --- | --- | --- |
 | 0. Stabilise sustained load | Baseline and fix Qwen3.8-27B parallel serving on Windows/AMD using the test matrix above. Investigate context/slot budgets, cache rebuilds, prefill fairness and MTP transitions. | Pass the steady-load and burst/recovery checks with recorded capacity and agreed latency budgets before expanding workload intake. |
 | 1. Explain performance | Add a request inspector with queue, load/swap, prompt-processing and generation timings. Show cached tokens, truncation and MTP fallback reasons. Improve the UX around the recent scheduling, caching and statistics fixes. | A slow request can be traced from the dashboard to recorded timings and a concrete cause. Unavailable measurements are labelled; request content is excluded from diagnostics by default. |
-| 2. Connect clients and agents | Extend aliases, keys and priorities with guided setup for OpenCode, Open WebUI and Universal Agent Manager. Add an optional MCP generation adapter as described below. | Verify authentication, streaming and tool calls from a separate client machine. Agents can submit permitted media jobs, follow progress, cancel and retrieve their outputs without administrative credentials. |
+| 2. Connect clients and agents | Extend aliases, keys and priorities with guided setup for OpenCode, Open WebUI and Universal Agent Manager, building on the [MCP server](mcp/README.md). | Verify authentication, streaming and tool calls from a separate client machine. Agents can submit permitted media jobs, follow progress, cancel and retrieve their outputs without administrative credentials. |
 | 3. Tune real workloads | Extend measured optimisation with representative coding, conversation and tool-use workloads. Compare first-token latency, p95 response time, prompt/generation throughput, quality and RAM/VRAM. | Compare baseline and candidate on identical workloads on Windows/AMD. Show the evidence before applying a profile, retain the previous configuration and reject regressions against the selected workload's limits. |
 | 4. Share one GPU predictably | Add Interactive, Throughput and Background policies using the existing queue, priorities and background leases. Add bounded session-cache retention with visible memory budgets and expiry. | A mixed coding, voice and media run follows the selected policy without starvation or unbounded memory growth. Explain waits and eviction; cancel only at supported runtime boundaries. |
 | 5. Plan model capacity | Extend the model store with a hardware fit planner for combinations of models, context sizes and slots. Include verification/finalisation stages in download progress and explain shared-artifact removal restrictions. | Distinguish estimated from measured fit, validate a proposed configuration with an isolated load check and provide a usable alternative when it exceeds available capacity. |
 | 6. Operate and update safely | Show running, installed and available versions. Add a guided Windows update and rollback flow for matching executable/dashboard artifacts and compatible configuration/state. | Verify the selected service after restart and reboot. A failed activation offers a tested rollback; the dashboard reports the build actually serving requests. |
-| 7. Develop media workflows | Extend existing image/music generation and history with reusable presets, duplicate-and-edit, comparisons and model-version provenance. Then add a native video runtime using the same job lifecycle. | Existing media jobs remain browsable and reproducible where the runtime permits. Video requires real Windows/AMD generation, bounded memory, progress, cancellation and playable output before being advertised. |
+| 7. Develop media workflows | Extend existing image/music generation and history with reusable presets, duplicate-and-edit, comparisons and model-version provenance. Apply the same to video. | Existing media jobs remain browsable and reproducible where the runtime permits. |
 | 8. Broaden installation | Build supported macOS and Linux/Docker packages, hardware-aware onboarding and a first-result flow for each supported capability. | Each platform passes clean-install, restart, API and real-model checks on its own supported hardware/backend combinations. The UI clearly identifies unavailable capabilities and required model downloads. |
 
 Sustained-load stability comes first. Request diagnostics and workload
@@ -447,26 +449,12 @@ path.
 
 ### MCP generation tools
 
-Plan an optional, separately named **InferDeck MCP adapter** for agents to
-create media through the existing native runtimes. It consumes supported
-InferDeck APIs and remains outside Core, following the
-[protocol boundary](docs/adr/0001-openai-core-boundary.md). Core keeps ownership
-of jobs, scheduling, model residency, cancellation and output storage.
-
-Start with capability discovery, image/music job submission, job status,
-cancellation and output retrieval. Advertise video generation only after a
-working video runtime is available. Use Streamable HTTP for remote clients;
-[Open WebUI supports this transport](https://docs.openwebui.com/features/extensibility/mcp/).
-Verify Universal Agent Manager's actual client integration separately.
-
-Long jobs should return a job identifier promptly and offer status/result tools.
-Use optional [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview)
-only when negotiated with a client that supports them. Define reconnect,
-retention and interrupted-job behaviour explicitly. Add caller-scoped job APIs
-where needed: generation clients can access only their authorised jobs and
-artifacts, with bounded requests and outputs. They must not receive the
-administrative token, arbitrary filesystem access or untrusted queue priorities.
-The UX should identify which agent started a job and explain waits and failures.
+The optional [InferDeck MCP server](mcp/README.md) lets agents discover models,
+generate images, music, speech and video, answer decisions, and list, fetch and
+cancel media jobs. It runs as its own Node process outside Core, following the
+[protocol boundary](docs/adr/0001-openai-core-boundary.md). Media tools are off
+by default and share one operator trust domain. Generation is synchronous;
+caller-scoped job access and asynchronous job status are not built yet.
 
 ### Alternative-engine research
 
@@ -547,8 +535,8 @@ live activation are separate steps, verified against the running artifacts.
   real-model Windows/Vulkan validation. The dashboard includes prompt, lyrics,
   duration, seed, advanced controls, playback, download, and persisted attempt
   history. Model weights remain a separate MIT licensed download.
-- [ ] **Video generation** as local open-model pipelines mature, using
-  long-running jobs with progress streamed over the existing SSE channel.
+- [x] **Video generation** (`/api/inferdeck/v1/video/generations`, LTX-2.3).
+  Needs separately downloaded model files; see [setup](mcp/LTX-2.3.md).
 - [x] **Managed GGUF quantisation API.** The in-process llama.cpp path supports
   Q4_K_M, Q5_K_M, Q6_K, and Q8_0 output, refuses requantisation and loaded
   sources, stages output without overwrite, and records one background job.
@@ -606,7 +594,8 @@ Suggestions and issues are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and contributors - In-process LLM inference engine (llama.cpp/Vulkan runtime), MIT license
 - [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) by Lee Jet and contributors - Image generation backend, MIT license
-- [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) - STT/TTS backend, MIT license
+- [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) - Music generation backend, MIT license
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) - Speech backends
 
 The parity gate exists precisely because matching upstream quality is the bar.
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -12,26 +13,25 @@ namespace {
 
 constexpr double minimum_vram_reserve_mb = 2048.0;
 
-double cache_memory_factor(const std::string& type) {
-    if (type == "q4_0") return 0.5;
-    if (type == "q8_0") return 1.0;
-    if (type == "f16") return 2.0;
-    throw std::invalid_argument("unsupported KV cache precision: " + type);
+struct CacheTraits {
+    double memory;
+    double quality;
+    double speed;
+};
+
+const CacheTraits& cache_traits(const std::string& type) {
+    static const std::map<std::string, CacheTraits> traits{
+        {"q4_0", {0.5, 0.94, 1.0}},    {"iq4_nl", {0.5, 0.945, 1.0}}, {"q4_1", {0.56, 0.945, 0.99}},
+        {"q5_0", {0.65, 0.96, 0.97}},  {"q5_1", {0.7, 0.965, 0.96}},  {"q8_0", {1.0, 0.985, 0.93}},
+        {"bf16", {2.0, 1.0, 0.82}},    {"f16", {2.0, 1.0, 0.82}},     {"f32", {4.0, 1.0, 0.7}}};
+    const auto found = traits.find(type);
+    if (found == traits.end()) throw std::invalid_argument("unsupported KV cache precision: " + type);
+    return found->second;
 }
 
-double cache_quality(const std::string& type) {
-    if (type == "q4_0") return 0.94;
-    if (type == "q8_0") return 0.985;
-    if (type == "f16") return 1.0;
-    throw std::invalid_argument("unsupported KV cache precision: " + type);
-}
-
-double cache_speed(const std::string& type) {
-    if (type == "q4_0") return 1.0;
-    if (type == "q8_0") return 0.93;
-    if (type == "f16") return 0.82;
-    throw std::invalid_argument("unsupported KV cache precision: " + type);
-}
+double cache_memory_factor(const std::string& type) { return cache_traits(type).memory; }
+double cache_quality(const std::string& type) { return cache_traits(type).quality; }
+double cache_speed(const std::string& type) { return cache_traits(type).speed; }
 
 template <typename Value>
 void add_unique(std::vector<Value>& values, Value value) {

@@ -2,7 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { getJobs, getStatus, isAuthenticationError } from '../api';
 import { useDashboardAccess } from '../components/DashboardAccess';
 import { Badge, Button, Dot, EmptyState, GroupHeader, GroupList, Notice, PageHeader, Readout, StatTile } from '../components/ui';
-import { useGateway } from '../gateway';
+import { useGateway, useGatewayStats } from '../gateway';
 import type { JobRecord, StatusPayload, Tone } from '../types';
 import { usePolling } from '../usePolling';
 import { formatDuration, timeAgo } from '../utils';
@@ -70,7 +70,8 @@ export const RequestDetails: React.FC<{ job: JobRecord }> = ({ job }) => {
 };
 
 export const RequestsPage: React.FC = () => {
-  const { stats, connection } = useGateway();
+  const { connection } = useGateway();
+  const { stats } = useGatewayStats();
   const access = useDashboardAccess();
   const [snapshot, setSnapshot] = useState<{ jobs: JobRecord[]; status: StatusPayload } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);

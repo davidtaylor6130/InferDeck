@@ -126,6 +126,15 @@ export function loadCostConfig(defaults: CostDefaults, fallback: ModelCostConfig
   }
 }
 
+/** True when token prices from before server-side pricing are still stored. Dictation prices are edited per browser on purpose. */
+export function hasLegacyPriceOverrides(
+  saved: Record<string, Partial<ModelCostConfig>>,
+  isDictation: (model: string) => boolean,
+): boolean {
+  return Object.entries(saved).some(([model, entry]) =>
+    entry?.userEdited && (entry.billingUnit ?? 'tokens') === 'tokens' && !isDictation(model));
+}
+
 export function saveCostConfig(config: Record<string, ModelCostConfig>) {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(COST_STORAGE_KEY, JSON.stringify(config));
@@ -481,24 +490,29 @@ function selectPersistedRows(
 }
 
 function fixedHourBuckets(hours: number): TokenBucket[] {
-  const now = new Date();
-  const currentHour = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours());
+  const currentHour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
   return Array.from({ length: hours }, (_, index) => {
-    const start = new Date(currentHour.getTime() - (hours - 1 - index) * 3_600_000);
+    const start = new Date(currentHour - (hours - 1 - index) * 3_600_000);
     const end = new Date(start.getTime() + 3_600_000);
     return {
-      key: `${dateKey(start)}T${String(start.getHours()).padStart(2, '0')}`,
-      label: `${String(start.getHours()).padStart(2, '0')}:00`,
+      key: start.toISOString().slice(0, 13),
+      label: `${String(start.getHours()).padStart(2, '0')}:${String(start.getMinutes()).padStart(2, '0')}`,
       start,
       end,
     };
   });
 }
 
+/** The server groups usage by UTC month, day and hour, so bucket keys are UTC. */
 function bucketStartDate(bucket: string): Date {
   const [datePart, hourPart] = bucket.split('T');
   const [year, month, day] = datePart.split('-').map(Number);
-  return new Date(year, (month || 1) - 1, day || 1, Number(hourPart || 0));
+  return new Date(Date.UTC(year, (month || 1) - 1, day || 1, Number(hourPart || 0)));
+}
+
+/** Chart label for a server bucket. Hours are shown in local time, days and months stay as sent. */
+export function bucketLabel(bucket: string): string {
+  return bucket.includes('T') ? compactDateLabel(bucketStartDate(bucket), bucket) : bucket;
 }
 
 function fixedDayBuckets(days: number, spanDays = 1): TokenBucket[] {
@@ -510,7 +524,7 @@ function fixedDayBuckets(days: number, spanDays = 1): TokenBucket[] {
     const end = addDays(start, spanDays);
     return {
       key: `${dateKey(start)}:${spanDays}`,
-      label: spanDays === 1 ? start.toLocaleString([], { weekday: 'short' }) : start.toLocaleString([], { month: 'short', day: 'numeric' }),
+      label: spanDays === 1 ? start.toLocaleString([], { weekday: 'short', timeZone: 'UTC' }) : compactDateLabel(start),
       start,
       end: index === bucketCount - 1 ? addDays(now, 1) : end,
     };
@@ -518,8 +532,7 @@ function fixedDayBuckets(days: number, spanDays = 1): TokenBucket[] {
 }
 
 function fixedMonthBuckets(months: number): TokenBucket[] {
-  const now = new Date();
-  const current = new Date(now.getFullYear(), now.getMonth(), 1);
+  const current = bucketStartDate(monthKey(new Date()));
   return Array.from({ length: months }, (_, index) => {
     const start = addMonths(current, -(months - 1 - index));
     return {
@@ -585,21 +598,16 @@ function findTokenBucket(buckets: TokenBucket[], date: Date): TokenBucket | unde
 
 function monthLabel(key: string): string {
   const [year, month] = key.split('-').map(Number);
-  const date = new Date(year, (month || 1) - 1, 1);
-  return `${date.toLocaleString([], { month: 'short' })} ${year}`;
+  const date = new Date(Date.UTC(year, (month || 1) - 1, 1));
+  return `${date.toLocaleString([], { month: 'short', timeZone: 'UTC' })} ${year}`;
 }
 
 function monthKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  return date.toISOString().slice(0, 7);
 }
 
 function dateKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
-function monthStart(key: string): Date {
-  const [year, month] = key.split('-').map(Number);
-  return new Date(year, (month || 1) - 1, 1);
+  return date.toISOString().slice(0, 10);
 }
 
 function compactDateLabel(date: Date, sourceBucket = ''): string {
@@ -607,21 +615,19 @@ function compactDateLabel(date: Date, sourceBucket = ''): string {
     return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit' });
   }
   if (/^\d{4}-\d{2}$/.test(sourceBucket)) return monthLabel(monthKey(date));
-  return date.toLocaleString([], { month: 'short', day: 'numeric' });
+  return date.toLocaleString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
 function startOfDay(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return bucketStartDate(dateKey(date));
 }
 
 function addDays(date: Date, days: number): Date {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
+  return new Date(date.getTime() + days * 86_400_000);
 }
 
 function addMonths(date: Date, months: number): Date {
   const next = new Date(date);
-  next.setMonth(next.getMonth() + months);
+  next.setUTCMonth(next.getUTCMonth() + months);
   return next;
 }

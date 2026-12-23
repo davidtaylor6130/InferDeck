@@ -44,7 +44,8 @@ public:
     foundation::Result<ConfigCommit> write_active(
         const std::string& expected_revision, const std::string& text);
     foundation::Result<ConfigCommit> reset_active(
-        const std::string& expected_revision);
+        const std::string& expected_revision,
+        ReloadPolicy reload_policy = ReloadPolicy::AfterCommit);
     foundation::Result<ConfigCommit> transact_active(
         const std::string& expected_revision, ActiveTransform transform,
         Rollback rollback,

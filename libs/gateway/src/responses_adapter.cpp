@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <tuple>
 #include <unordered_set>
+#include <utility>
 
 namespace inferdeck::gateway {
 
@@ -85,28 +87,30 @@ foundation::Result<void> parse_tools(
                 foundation::ErrorCode::InvalidArgument,
                 "function tool requires string name");
         }
-        if (tool.contains("description") &&
-            !tool["description"].is_string()) {
+        const auto present = [&tool](const char* field) { return tool.contains(field) && !tool[field].is_null(); };
+        if (present("description") && !tool["description"].is_string()) {
             return foundation::Err<void>(
                 foundation::ErrorCode::InvalidArgument,
                 "function tool description must be a string");
         }
-        if (tool.contains("parameters") &&
-            !tool["parameters"].is_object()) {
+        if (present("parameters") && !tool["parameters"].is_object()) {
             return foundation::Err<void>(
                 foundation::ErrorCode::InvalidArgument,
                 "function tool parameters must be an object");
         }
-        if (tool.contains("strict") && !tool["strict"].is_boolean()) {
+        if (present("strict") && !tool["strict"].is_boolean()) {
             return foundation::Err<void>(
                 foundation::ErrorCode::InvalidArgument,
                 "function tool strict must be a boolean");
         }
         inference::FunctionTool parsed;
         parsed.name = tool["name"].get<std::string>();
-        parsed.description = tool.value("description", std::string{});
-        parsed.parameters_schema =
-            tool.value("parameters", nlohmann::json::object()).dump();
+        if (present("description")) {
+            parsed.description = tool["description"].get<std::string>();
+        }
+        if (present("parameters")) {
+            parsed.parameters_schema = tool["parameters"].dump();
+        }
         request.tools.push_back(std::move(parsed));
     }
     return foundation::Ok();
@@ -677,8 +681,9 @@ foundation::Result<ParsedResponsesRequest> parse_openai_responses_request(
                 inference::MessageRole::User, input.get<std::string>());
         } else if (input.is_array() && !input.empty()) {
             std::optional<std::string> unsupported_input_type;
+            std::string reasoning;
             for (const auto& item : input) {
-                auto result = parse_input_item(request, item,
+                auto result = parse_input_item(request, item, reasoning,
                                                unsupported_input_type);
                 if (!result) return invalid(result.error().message, "input");
             }

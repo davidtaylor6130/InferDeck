@@ -34,6 +34,12 @@ export function modelsForSection(models: ModelInfo[], section: DashboardSection)
   return models.filter(model => modelBelongsToSection(model, section));
 }
 
+/** The model a generation page starts on: the personal default, else the first that can run. */
+export function preferredModel(models: ModelInfo[]): string {
+  const runnable = models.filter(model => model.runtime_available !== false);
+  return (runnable.find(model => model.personal_default) ?? runnable[0] ?? models[0])?.id ?? '';
+}
+
 export function modelIdsForSection(models: ModelInfo[], section: DashboardSection): Set<string> {
   return new Set(modelsForSection(models, section).map(model => model.id));
 }

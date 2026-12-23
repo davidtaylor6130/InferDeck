@@ -22,9 +22,51 @@ foundation::Result<void> append_message(
     return foundation::Ok();
 }
 
+foundation::Result<void> parse_reasoning_item(
+    const nlohmann::json& item, std::string& reasoning) {
+    static const std::unordered_set<std::string> fields{
+        "type", "id", "summary", "content", "encrypted_content", "status",
+    };
+    auto allowed = require_fields(item, fields, "reasoning");
+    if (!allowed) return allowed;
+    for (const auto field : {"id", "status"}) {
+        if (item.contains(field) && !item[field].is_null() &&
+            !item[field].is_string()) {
+            return foundation::Err<void>(
+                foundation::ErrorCode::InvalidArgument,
+                std::string("reasoning ") + field + " must be a string");
+        }
+    }
+    std::string summary;
+    std::string content;
+    for (const auto& [field, part_type, text] :
+         {std::tuple{"summary", "summary_text", &summary},
+          std::tuple{"content", "reasoning_text", &content}}) {
+        if (!item.contains(field) || item[field].is_null()) continue;
+        if (!item[field].is_array()) {
+            return foundation::Err<void>(
+                foundation::ErrorCode::InvalidArgument,
+                std::string("reasoning ") + field + " must be an array");
+        }
+        for (const auto& part : item[field]) {
+            if (!part.is_object() || !part.contains("type") ||
+                part["type"] != part_type || !part.contains("text") ||
+                !part["text"].is_string()) {
+                return foundation::Err<void>(
+                    foundation::ErrorCode::InvalidArgument,
+                    std::string("reasoning ") + field + " entries require type " +
+                        part_type + " and string text");
+            }
+            *text += part["text"].get_ref<const std::string&>();
+        }
+    }
+    reasoning += content.empty() ? summary : content;
+    return foundation::Ok();
+}
+
 foundation::Result<void> parse_input_item(
     model::InferenceRequest& request, const nlohmann::json& item,
-    std::optional<std::string>& unsupported_type) {
+    std::string& reasoning, std::optional<std::string>& unsupported_type) {
     if (!item.is_object()) {
         return foundation::Err<void>(
             foundation::ErrorCode::InvalidArgument,
@@ -69,7 +111,21 @@ foundation::Result<void> parse_input_item(
         message.erase("type");
         message.erase("id");
         message.erase("status");
-        return append_message(request, message);
+        auto appended = append_message(request, message);
+        if (appended && role == "assistant") {
+            request.messages.back().reasoning = std::move(reasoning);
+        }
+        reasoning.clear();
+        return appended;
+    }
+    if (type == "reasoning") {
+        auto parsed = parse_reasoning_item(item, reasoning);
+        if (parsed && !unsupported_type &&
+            item.contains("encrypted_content") &&
+            !item["encrypted_content"].is_null()) {
+            unsupported_type = "reasoning with encrypted_content";
+        }
+        return parsed;
     }
     if (type == "function_call") {
         static const std::unordered_set<std::string> fields{
@@ -99,6 +155,7 @@ foundation::Result<void> parse_input_item(
         inference::Message message;
         message.role = inference::MessageRole::Assistant;
         message.content.emplace_back(inference::TextContent{});
+        message.reasoning = std::exchange(reasoning, {});
         message.tool_calls.push_back(inference::FunctionCall{
             std::move(call_id),
             item["name"].get<std::string>(),
@@ -107,6 +164,7 @@ foundation::Result<void> parse_input_item(
         request.messages.push_back(std::move(message));
         return foundation::Ok();
     }
+    reasoning.clear();
     if (type == "function_call_output") {
         static const std::unordered_set<std::string> fields{
             "type", "call_id", "output", "id", "status",
@@ -135,7 +193,7 @@ foundation::Result<void> parse_input_item(
         "image_generation_call", "item_reference", "local_shell_call",
         "local_shell_call_output", "mcp_approval_request",
         "mcp_approval_response", "mcp_call", "mcp_list_tools", "program",
-        "program_output", "reasoning", "shell_call", "shell_call_output",
+        "program_output", "shell_call", "shell_call_output",
         "tool_search_call", "tool_search_output", "web_search_call",
     };
     if (official_service_items.contains(type)) {

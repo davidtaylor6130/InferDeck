@@ -162,3 +162,14 @@ test('adds the provider when it is missing and leaves another default alone', as
 test('refuses to empty a config when no chat model is live', async () => {
   await assert.rejects(update({ model: 'inferdeck/normal' }, { models: [] }), /no usable chat models/);
 });
+
+test('matches the shipped alias names regardless of case', async () => {
+  const tool = toolFor({ models: [
+    { id: 'Normal', alias: true, capabilities: ['chat_completions'], context_size: 65536 },
+    { id: 'Small-Model', alias: true, capabilities: ['chat_completions'], context_size: 65536 },
+  ] });
+  const value = JSON.parse((await tool.invoke({})).content[0].text);
+  assert.equal(value.config.model, 'inferdeck/Normal');
+  assert.equal(value.config.small_model, 'inferdeck/Small-Model');
+  assert.equal(value.config.provider.inferdeck.models['Small-Model'].limit.output, 8192);
+});

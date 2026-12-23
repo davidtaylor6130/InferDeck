@@ -106,8 +106,63 @@ RegistrySection find_registry_section(const std::string& text) {
 }
 
 /// <summary>
+/// Start of the comment lines that trail a registry entry, or its end when the
+/// entry ends with a setting. Comments between two settings are part of the entry.
+/// </summary>
+std::size_t trailing_comment_start(const std::string& text, std::size_t begin, std::size_t end) {
+    std::size_t comment_start = end;
+    std::size_t line_start = begin;
+    while (line_start < end) {
+        const auto newline = text.find('\n', line_start);
+        const auto line_end = newline == std::string::npos ? end : newline;
+        const auto line = std::string_view{text}.substr(line_start, line_end - line_start);
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first != std::string_view::npos) {
+            if (line[first] != '#') comment_start = end;
+            else if (comment_start == end) comment_start = line_start;
+        }
+        if (newline == std::string::npos) break;
+        line_start = newline + 1;
+    }
+    return comment_start;
+}
+
+/// <summary>
+/// True when updated parses to the same configuration as original without the
+/// first model_registry entry of that name.
+/// </summary>
+bool only_registry_entry_removed(
+    const std::string& original, const std::string& updated, const std::string& name) {
+    const auto settings = [&name](const std::string& text, bool skip_entry) {
+        std::vector<std::string> parts;
+        const auto root = YAML::Load(text);
+        for (const auto& field : root) {
+            const auto key = field.first.as<std::string>();
+            if (key != "model_registry") {
+                parts.push_back(key + ": " + YAML::Dump(field.second));
+                continue;
+            }
+            for (const auto& entry : field.second) {
+                if (skip_entry && entry["name"] && entry["name"].as<std::string>() == name) {
+                    skip_entry = false;
+                    continue;
+                }
+                parts.push_back(YAML::Dump(entry));
+            }
+        }
+        return parts;
+    };
+    try {
+        return settings(original, true) == settings(updated, false);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+/// <summary>
 /// Removes the named model_registry entry and leaves every other line untouched.
-/// A comment line that follows the entry stays, as it belongs to the next one.
+/// Comment lines that trail the entry stay, as they belong to the next one. Fails
+/// when the edit would change any other setting.
 /// </summary>
 foundation::Result<std::string> remove_model_registry_entry(
     const std::string& text, const std::string& name) {
@@ -138,23 +193,13 @@ foundation::Result<std::string> remove_model_registry_entry(
             const auto entry = parsed["model_registry"];
             if (entry && entry.IsSequence() && entry.size() == 1 &&
                 entry[0]["name"] && entry[0]["name"].as<std::string>() == name) {
-                auto removal_end = end;
-                auto comment_start = begin;
-                while (comment_start < end) {
-                    const auto newline = text.find('\n', comment_start);
-                    const auto line_end = newline == std::string::npos ? end : newline;
-                    const auto line = std::string_view{text}.substr(
-                        comment_start, line_end - comment_start);
-                    const auto first = line.find_first_not_of(' ');
-                    if (comment_start > begin && first != std::string_view::npos && line[first] == '#') {
-                        removal_end = comment_start;
-                        break;
-                    }
-                    if (newline == std::string::npos || newline >= end) break;
-                    comment_start = newline + 1;
-                }
                 std::string updated = text;
-                updated.erase(begin, removal_end - begin);
+                updated.erase(begin, trailing_comment_start(text, begin, end) - begin);
+                if (!only_registry_entry_removed(text, updated, name)) {
+                    return foundation::Err<std::string>(
+                        foundation::ErrorCode::ParseError,
+                        "removing " + name + " would change other settings; edit the configuration by hand");
+                }
                 return foundation::Ok(std::move(updated));
             }
         } catch (const std::exception&) {

@@ -11,9 +11,10 @@ gateway to switch engines.
 ## Status
 
 The engine is upstream [Radiance](https://codeberg.org/StillDeadcode/radiance)
-2.5.0 (`e96d7d3f0`) merged with the Windows port from
-[Brilliance](https://github.com/adamczhang/Brilliance) 0.3.4 (`006a333`). Both are
-Apache-2.0. It ran Qwen4-35B-A3B on one R9700 on 2026-12-04 (see below). Not carried over from Brilliance:
+2.9.0 (`acd90986`) through the Windows port
+[Brilliance](https://github.com/adamczhang/Brilliance) 0.4.5 (`6481d945`). Both are
+Apache-2.0; `runtimes/radiance_2.9.0/README.md` names the commit InferDeck uses.
+The earlier 2.5.0 engine ran Qwen4-35B-A3B on one R9700 on 2026-12-04 (see below). Not carried over from Brilliance:
 Hy4-flash and its changes to multi-card transfers, both of which need two or more
 cards.
 

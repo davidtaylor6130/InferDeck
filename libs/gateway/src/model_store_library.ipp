@@ -96,8 +96,10 @@ Result<void> ModelStore::retire(const std::string& model_name, bool archive_arti
         (void)save_manifest();
         return unregistered;
     }
+    std::string failure;
     if (archive_artifact) {
-        std::filesystem::rename(path, archived_path, error);
+        const auto moved = move_artifact(path, archived_path);
+        if (!moved) failure = moved.error().message;
     } else if (std::filesystem::is_directory(path, error)) {
         if (std::filesystem::remove_all(path, error) == 0 && !error) {
             error = std::make_error_code(std::errc::io_error);
@@ -105,14 +107,15 @@ Result<void> ModelStore::retire(const std::string& model_name, bool archive_arti
     } else if (!std::filesystem::remove(path, error) || error) {
         if (!error) error = std::make_error_code(std::errc::io_error);
     }
-    if (error) {
+    if (error) failure = error.message();
+    if (!failure.empty()) {
         if (info) coordinator_.registry().register_model(*info);
         {
             std::lock_guard lock(mutex_);
             installed_[model_name] = entry;
         }
         (void)save_manifest();
-        return Err<void>(ErrorCode::IoError, error.message());
+        return Err<void>(ErrorCode::IoError, failure);
     }
     return Ok();
 }
@@ -289,51 +292,81 @@ nlohmann::json ModelStore::library() const {
 }
 
 void ModelStore::load_manifest() {
-    std::ifstream input(root_ / "installed.json", std::ios::binary);
-    if (!input) return;
-    try {
-        nlohmann::json manifest;
-        input >> manifest;
-        if (!manifest.is_object()) return;
-        std::error_code error;
-        const auto root = std::filesystem::weakly_canonical(root_, error);
-        for (auto item = manifest.begin(); item != manifest.end(); ++item) {
-            const auto path = std::filesystem::weakly_canonical(item.value().value("path", ""), error);
-            const bool path_exists = std::filesystem::is_regular_file(path, error) ||
-                                     std::filesystem::is_directory(path, error);
-            if (error || !path_exists || !foundation::is_path_within(root, path)) continue;
-            model::ModelInfo info;
-            info.name = item.key();
-            info.family = item.value().value("family", "");
-            info.runtime = item.value().value("runtime", "llama_cpp");
-            info.modality = item.value().value("modality", "text");
-            info.capabilities = item.value().value("capabilities", capabilities_for(info.runtime, info.modality));
-            if (std::filesystem::is_regular_file(path, error)) info.gguf_path = path.string();
-            if (item.value().contains("artifacts") && item.value()["artifacts"].is_object()) {
-                for (auto artifact = item.value()["artifacts"].begin();
-                     artifact != item.value()["artifacts"].end(); ++artifact) {
-                    const auto artifact_path = std::filesystem::weakly_canonical(
-                        artifact.value().get<std::string>(), error);
-                    if (!error && std::filesystem::is_regular_file(artifact_path, error) &&
-                        foundation::is_path_within(path, artifact_path)) {
-                        info.artifacts[artifact.key()] = artifact_path.string();
-                    }
-                }
-            }
-            if (std::filesystem::is_directory(path, error) && info.artifacts.empty()) continue;
-            apply_bundle_paths(info);
-            if (item.value().contains("settings") && item.value()["settings"].is_object()) {
-                for (const auto& [key, value] : item.value()["settings"].items()) {
-                    if (value.is_string()) info.artifacts.try_emplace(key, value.get<std::string>());
-                }
-            }
-            info.vram_required_mb = item.value().value("vramRequiredMb", 0);
-            if (!coordinator_.registry().has(info.name)) coordinator_.registry().register_model(info);
-            installed_[item.key()] = item.value();
-        }
-    } catch (...) {
-        installed_ = nlohmann::json::object();
+    const auto manifest_path = root_ / "installed.json";
+    nlohmann::json manifest;
+    {
+        std::ifstream input(manifest_path, std::ios::binary);
+        if (!input) return;
+        manifest = nlohmann::json::parse(input, nullptr, false);
     }
+    if (!manifest.is_object()) {
+        // The next install writes a new manifest, so keep the unreadable one.
+        const auto backup = root_ / "installed.json.invalid";
+        std::error_code copy_error;
+        std::filesystem::copy_file(manifest_path, backup,
+                                   std::filesystem::copy_options::overwrite_existing, copy_error);
+        foundation::LOG_ERROR("model_store_manifest_invalid", "path={} backup={} backup_error={}",
+                              manifest_path.string(), backup.string(),
+                              copy_error ? copy_error.message() : std::string{});
+        return;
+    }
+    std::error_code error;
+    const auto root = std::filesystem::weakly_canonical(root_, error);
+    for (const auto& item : manifest.items()) {
+        std::string problem;
+        try {
+            const auto loaded = load_manifest_entry(root, item.key(), item.value());
+            if (loaded) continue;
+            problem = loaded.error().message;
+        } catch (const std::exception& exception) {
+            problem = exception.what();
+        }
+        foundation::LOG_WARN("model_store_entry_skipped", "model={} error={}", item.key(), problem);
+        unloaded_entries_[item.key()] = item.value();
+    }
+}
+
+Result<void> ModelStore::load_manifest_entry(const std::filesystem::path& root,
+                                             const std::string& name,
+                                             const nlohmann::json& entry) {
+    std::error_code error;
+    const auto path = std::filesystem::weakly_canonical(entry.value("path", ""), error);
+    const bool path_exists = std::filesystem::is_regular_file(path, error) ||
+                             std::filesystem::is_directory(path, error);
+    if (error || !path_exists) return Err<void>(ErrorCode::NotFound, "installed artifact is missing");
+    if (!foundation::is_path_within(root, path)) {
+        return Err<void>(ErrorCode::InvalidArgument, "installed artifact is outside the model store");
+    }
+    model::ModelInfo info;
+    info.name = name;
+    info.family = entry.value("family", "");
+    info.runtime = entry.value("runtime", "llama_cpp");
+    info.modality = entry.value("modality", "text");
+    info.capabilities = entry.value("capabilities", capabilities_for(info.runtime, info.modality));
+    if (std::filesystem::is_regular_file(path, error)) info.gguf_path = path.string();
+    if (entry.contains("artifacts") && entry["artifacts"].is_object()) {
+        for (const auto& artifact : entry["artifacts"].items()) {
+            const auto artifact_path = std::filesystem::weakly_canonical(
+                artifact.value().get<std::string>(), error);
+            if (!error && std::filesystem::is_regular_file(artifact_path, error) &&
+                foundation::is_path_within(path, artifact_path)) {
+                info.artifacts[artifact.key()] = artifact_path.string();
+            }
+        }
+    }
+    if (std::filesystem::is_directory(path, error) && info.artifacts.empty()) {
+        return Err<void>(ErrorCode::NotFound, "installed bundle has no artifacts");
+    }
+    apply_bundle_paths(info);
+    if (entry.contains("settings") && entry["settings"].is_object()) {
+        for (const auto& [key, value] : entry["settings"].items()) {
+            if (value.is_string()) info.artifacts.try_emplace(key, value.get<std::string>());
+        }
+    }
+    info.vram_required_mb = entry.value("vramRequiredMb", 0);
+    if (!coordinator_.registry().has(info.name)) coordinator_.registry().register_model(info);
+    installed_[name] = entry;
+    return Ok();
 }
 
 Result<void> ModelStore::save_manifest() {
@@ -341,7 +374,9 @@ Result<void> ModelStore::save_manifest() {
     nlohmann::json snapshot;
     {
         std::lock_guard lock(mutex_);
+        for (const auto& item : installed_.items()) unloaded_entries_.erase(item.key());
         snapshot = installed_;
+        snapshot.update(unloaded_entries_);
     }
     const auto temporary = root_ / "installed.json.tmp";
     const auto destination = root_ / "installed.json";

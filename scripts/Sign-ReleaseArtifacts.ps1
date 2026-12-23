@@ -1,5 +1,5 @@
 param(
-    [string]$Executable,
+    [string[]]$Executable,
     [string]$Manifest,
     [string]$CertificateBase64,
     [string]$CertificatePassword
@@ -22,7 +22,7 @@ try {
     if (!$certificate.HasPrivateKey) { throw 'Signing certificate has no private key' }
 
     if ($Executable) {
-        $resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
+        $resolvedExecutable = @((Resolve-Path -LiteralPath $Executable).Path)
         $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Filter signtool.exe -Recurse |
             Where-Object FullName -Match '\\x64\\signtool\.exe$' |
             Sort-Object FullName -Descending |

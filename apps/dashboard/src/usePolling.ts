@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { useDashboardAccess } from './components/DashboardAccess';
 import { createPoller } from './poller';
 
 export function usePolling<T>(
@@ -8,8 +9,10 @@ export function usePolling<T>(
   intervalMs: number,
   refreshKey: string | number = '',
 ) {
+  const signedIn = useDashboardAccess()?.signedIn ?? true;
   const poller = useRef<ReturnType<typeof createPoller<T>> | null>(null);
   useEffect(() => {
+    if (!signedIn) return;
     const current = createPoller(load, receive, failed, intervalMs);
     poller.current = current;
     const visibilityChanged = () => current.setPaused(document.hidden);
@@ -21,6 +24,6 @@ export function usePolling<T>(
       current.stop();
       if (poller.current === current) poller.current = null;
     };
-  }, [load, receive, failed, intervalMs, refreshKey]);
+  }, [load, receive, failed, intervalMs, refreshKey, signedIn]);
   return useCallback(() => poller.current?.refresh() ?? Promise.resolve(), []);
 }

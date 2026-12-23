@@ -39,7 +39,7 @@ fields. A zero-result search is part of pre-deployment evidence.
 
 ### Verified host inventory (2026-08-21)
 
-- OpenCode uses the InferDeck provider at `http://100.95.44.9:11434/v1`
+- OpenCode uses the InferDeck provider at `http://HOST:11434/v1`
   and therefore needs no route migration.
 - The deployed dashboard still polls legacy `/api/status`, `/api/pricing`,
   `/v1/health`, and `/v1/models`; deploying the matched 0.8 static directory
@@ -77,7 +77,6 @@ are represented in server configuration.
 
 ## Acceptance and rollback
 
-Run every probe in the complete verification matrix in `overhall_plan.md`.
 Confirm strict route manifests, both official SDKs, stream and non-stream Chat
 and Responses, media formats, control rejection, request correlation, metrics,
 StatsDb, dashboard assets, and the absence of runtime child processes.

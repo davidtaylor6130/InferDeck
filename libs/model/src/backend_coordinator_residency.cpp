@@ -1,4 +1,5 @@
 #include "model/backend_coordinator.hpp"
+#include "model_roles.hpp"
 #include "foundation/logging.hpp"
 
 #include <algorithm>
@@ -15,21 +16,8 @@ namespace inferdeck::model {
 
 namespace {
 
-bool is_primary_model(const ModelInfo& info) {
-    return info.role == ModelRole::Conversation;
-}
-
-bool is_priority_media_model(const ModelInfo& info) {
-    return info.role == ModelRole::Media &&
-        (info.supports("audio_speech") ||
-         info.supports("audio_transcription"));
-}
-
-bool is_independent_sidecar(const ModelInfo& info) {
-    return !is_primary_model(info) && info.compute == ModelCompute::Cpu;
-}
-
 constexpr auto live_vram_observation_ttl = std::chrono::seconds{3};
+constexpr int eviction_estimate_error_divisor = 8;
 
 }
 bool BackendCoordinator::is_loaded(const std::string& name) const {
@@ -326,6 +314,13 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
                                  last_resource_decision_);
             return foundation::Ok();
         }
+        const int maximum_available = std::max(0, vram_budget_mb_ - vram_safety_margin_mb_);
+        if (vram_budget_mb_ > 0 && required > maximum_available) {
+            last_resource_decision_ = "insufficient VRAM for " + name;
+            return foundation::Err<void>(foundation::ErrorCode::OutOfMemory,
+                "insufficient VRAM for " + name + ": required_mb=" + std::to_string(required) +
+                " available_mb=" + std::to_string(maximum_available));
+        }
     }
 
     std::unordered_set<std::string> reclaim_attempts;
@@ -488,22 +483,28 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
         }
         std::string candidate;
         int candidate_vram = 0;
+        std::int64_t evictable = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (available_vram_locked() >= required) return foundation::Ok();
+            const int available_now = available_vram_locked();
+            if (available_now >= required) return foundation::Ok();
             for (const auto& [loaded_name, backend] : instances_) {
                 const auto active = active_requests_by_model_.find(loaded_name);
                 const int estimated = backend && backend->is_loaded()
                     ? backend->estimate_vram_mb(backend->n_slots()) : 0;
-                if (loaded_name != name && backend && backend->is_loaded() &&
-                    estimated > candidate_vram &&
+                if (loaded_name != name && backend && backend->is_loaded() && estimated > 0 &&
                     backend->info().eviction_eligible &&
                     backend->info().residency != ResidencyPolicy::Always &&
                     (active == active_requests_by_model_.end() || active->second == 0)) {
-                    candidate = loaded_name;
-                    candidate_vram = estimated;
+                    evictable += estimated;
+                    if (estimated > candidate_vram) {
+                        candidate = loaded_name;
+                        candidate_vram = estimated;
+                    }
                 }
             }
+            const std::int64_t estimate_error = evictable / eviction_estimate_error_divisor;
+            if (available_now + evictable + estimate_error < required) candidate.clear();
         }
         if (candidate.empty()) break;
         priority_allowed = require_priority_session_allows(name);

@@ -36,6 +36,12 @@ foundation::Result<void> require_fields(
     return foundation::Ok();
 }
 
+std::string type_of(const nlohmann::json& value) {
+    return value.is_object() && value.contains("type") &&
+            value["type"].is_string()
+        ? value["type"].get<std::string>() : std::string{};
+}
+
 #include "openai_content_parser.ipp"
 
 foundation::Result<model::InferenceRequest> parse_openai_chat_request(
@@ -51,8 +57,9 @@ foundation::Result<model::InferenceRequest> parse_openai_chat_request(
     if (body["messages"].empty()) {
         return invalid("messages must not be empty", "messages");
     }
-    if (body.contains("max_tokens") &&
-        body.contains("max_completion_tokens")) {
+    if (body.contains("max_tokens") && !body["max_tokens"].is_null() &&
+        body.contains("max_completion_tokens") &&
+        !body["max_completion_tokens"].is_null()) {
         return invalid(
             "max_tokens and max_completion_tokens are mutually exclusive",
             "max_tokens");
@@ -156,7 +163,8 @@ foundation::Result<model::InferenceRequest> parse_openai_chat_request(
             return invalid("top_logprobs must be between 0 and 20",
                            "top_logprobs");
         }
-        if (!body.value("logprobs", false)) {
+        if (!body.contains("logprobs") || !body["logprobs"].is_boolean() ||
+            !body["logprobs"].get<bool>()) {
             return invalid("top_logprobs requires logprobs to be true",
                            "top_logprobs");
         }
@@ -296,7 +304,7 @@ foundation::Result<model::InferenceRequest> parse_openai_chat_request(
         }
         auto checked = require_fields(prediction, fields, "prediction");
         if (!checked) return invalid(checked.error().message, "prediction");
-        if (prediction.value("type", "") != "content" ||
+        if (type_of(prediction) != "content" ||
             !prediction.contains("content") ||
             !(prediction["content"].is_string() ||
               prediction["content"].is_array())) {
@@ -430,7 +438,7 @@ foundation::Result<model::InferenceRequest> parse_openai_chat_request(
             return invalid("tools must be an array", "tools");
         }
         for (const auto& item : body["tools"]) {
-            if (item.is_object() && item.value("type", "") == "custom") {
+            if (type_of(item) == "custom") {
                 static const std::unordered_set<std::string> tool_fields{
                     "type", "custom",
                 };
@@ -467,7 +475,7 @@ foundation::Result<model::InferenceRequest> parse_openai_chat_request(
             static const std::unordered_set<std::string> tool_fields{
                 "type", "function",
             };
-            if (!item.is_object() || item.value("type", "") != "function" ||
+            if (type_of(item) != "function" ||
                 !item.contains("function") || !item["function"].is_object()) {
                 return invalid("tools entries must be function tools", "tools");
             }
@@ -499,6 +507,7 @@ foundation::Result<model::InferenceRequest> parse_openai_chat_request(
                                "tools");
             }
             if (function.contains("strict") &&
+                !function["strict"].is_null() &&
                 !function["strict"].is_boolean()) {
                 return invalid("function tool strict must be a boolean",
                                "tools");
@@ -580,8 +589,7 @@ foundation::Result<model::InferenceRequest> parse_openai_chat_request(
                 deprecated ? "function_call must be auto, none, or a function"
                            : "tool_choice string is unsupported",
                 deprecated ? "function_call" : "tool_choice");
-        } else if (!deprecated && choice.is_object() &&
-                   choice.value("type", "") == "function" &&
+        } else if (!deprecated && type_of(choice) == "function" &&
                    choice.contains("function") && choice["function"].is_object() &&
                    choice["function"].contains("name") &&
                    choice["function"]["name"].is_string()) {
@@ -620,8 +628,7 @@ foundation::Result<model::InferenceRequest> parse_openai_chat_request(
             request.tool_choice.kind = inference::ToolChoiceKind::Function;
             request.tool_choice.function_name =
                 choice["name"].get<std::string>();
-        } else if (!deprecated && choice.is_object() &&
-                   choice.value("type", "") == "custom" &&
+        } else if (!deprecated && type_of(choice) == "custom" &&
                    choice.contains("custom") &&
                    choice["custom"].is_object() &&
                    choice["custom"].contains("name") &&
@@ -644,8 +651,7 @@ foundation::Result<model::InferenceRequest> parse_openai_chat_request(
             if (!fields) {
                 return invalid(fields.error().message, "tool_choice");
             }
-        } else if (!deprecated && choice.is_object() &&
-                   choice.value("type", "") == "allowed_tools" &&
+        } else if (!deprecated && type_of(choice) == "allowed_tools" &&
                    choice.contains("allowed_tools") &&
                    choice["allowed_tools"].is_object()) {
             const auto& allowed = choice["allowed_tools"];

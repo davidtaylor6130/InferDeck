@@ -17,6 +17,12 @@ TEST_CASE("Gateway configuration rejects a missing explicit file", "[config]") {
     CHECK_THROWS_AS(load_config(missing), std::runtime_error);
 }
 
+TEST_CASE("Validation rejects every value the loader would reject", "[config]") {
+    CHECK_FALSE(validate_config_text("schema_version: 1\ngateway:\n  auto_swap: banana\n"));
+    CHECK_FALSE(validate_config_text("schema_version: 1\ngateway:\n  use_mmap: 7x\n"));
+    CHECK(validate_config_text("schema_version: 1\ngateway:\n  auto_swap: false\n"));
+}
+
 TEST_CASE("Configuration schema rejects unknown keys with precise paths",
           "[config][schema][unknown-key]") {
     const auto top_level = validate_config_text(

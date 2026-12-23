@@ -21,7 +21,8 @@ export default defineConfig({
     },
     port: 3000,
     strictPort: true,
-    host: '0.0.0.0',
+    // Loopback only: the proxy reaches the gateway from 127.0.0.1, which it trusts without a token.
+    host: '127.0.0.1',
   },
   build: {
     outDir: '../inferdeck-gateway/static',

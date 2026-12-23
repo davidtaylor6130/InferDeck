@@ -1,7 +1,7 @@
     server.Get(R"(^/api/inferdeck/v1/status$)", wrap([deps](const httplib::Request& req,
                                                httplib::Response& resp) {
         (void)req;
-        resp.set_content(build_dashboard_status(deps).dump(), "application/json");
+        write_json(resp, 200, build_dashboard_status(deps));
     }));
     server.Get(R"(^/api/inferdeck/v1/models$)", wrap([deps](const httplib::Request& req,
                                                httplib::Response& resp) {
@@ -31,9 +31,8 @@
             ? req.get_param_value("protocol_profile") : std::string{};
         const auto endpoint = req.has_param("endpoint")
             ? req.get_param_value("endpoint") : std::string{};
-        resp.set_content(build_dashboard_jobs(
-            *deps.gw.stats_db, limit, protocol_profile, endpoint).dump(),
-            "application/json");
+        write_json(resp, 200, build_dashboard_jobs(
+            *deps.gw.stats_db, limit, protocol_profile, endpoint));
     }));
 
     server.Post(R"(^/api/inferdeck/v1/models/load$)", wrap([deps](const httplib::Request& req,
@@ -79,7 +78,9 @@
                 {"to", ""},
                 {"durationMs", 0.0},
                 {"error", ""},
-            }.dump());
+                {"timestampUnixMs", std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count()},
+            }.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
         }
         write_json(resp, 200, {{"ok", true}, {"status", "stopped"},
                                {"model", requested_model},

@@ -44,12 +44,12 @@ export const ModelDetailPage: React.FC<{ id: string; tab?: ModelTab }> = ({ id, 
   const loading = swap.swapping && swap.target === model.id;
   const busy = model.active_requests ?? slotted.length;
 
-  const run = async (action: () => Promise<string | null>, success: string) => {
+  const run = async (action: () => Promise<string | null>, success?: string) => {
     setPending(true);
     setError('');
     const failure = await action();
     if (failure) setError(failure);
-    else toast(success, { tone: 'info' });
+    else if (success) toast(success, { tone: 'info' });
     setPending(false);
   };
 
@@ -90,7 +90,7 @@ export const ModelDetailPage: React.FC<{ id: string; tab?: ModelTab }> = ({ id, 
               <a href={modelHref(model.id, 'optimize')} title="Benchmark safe profiles and recommend faster settings" className="inline-flex min-h-10 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-text-secondary hover:bg-elevated-slate hover:text-text-primary sm:min-h-8">Auto-optimize</a>
             )}
             {model.loaded
-              ? <Button disabled={pending} loading={pending && model.loaded} onClick={() => { void run(() => unload(model.id), `${model.id} unloaded`); }}>Unload</Button>
+              ? <Button disabled={pending} loading={pending && model.loaded} onClick={() => { void run(() => unload(model.id)); }}>Unload</Button>
               : <Button tone="blue" disabled={pending || swap.swapping} loading={pending || loading} onClick={() => { void run(() => swapTo(model.id), `Loading ${model.id}`); }}>{loading ? 'Loading' : 'Load now'}</Button>}
           </div>
         )}

@@ -159,6 +159,8 @@ export class InferDeckClient {
     }
 
     let serializedBody;
+    // The gateway answers 415 to any POST without a JSON content type.
+    if (body === undefined && normalizedMethod === 'POST') body = {};
     if (body !== undefined) {
       if (body === null || typeof body !== 'object' || body instanceof Uint8Array || Buffer.isBuffer(body)) {
         throw new Error('InferDeck request body must be a JSON object or array');
@@ -175,7 +177,7 @@ export class InferDeckClient {
 
     const headers = kind === 'data' ? this.#dataHeaders : this.#controlHeaders;
     const generation = normalizedMethod === 'POST'
-      && (path === '/v1/audio/speech' || path.endsWith('/generations'));
+      && (path === '/v1/audio/speech' || path === '/v1/decisions' || path.endsWith('/generations'));
     const controller = new AbortController();
     let timedOut = false;
     const abortFromCaller = () => controller.abort();

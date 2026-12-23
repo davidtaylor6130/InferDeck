@@ -1,4 +1,5 @@
 #include "model/backend_coordinator.hpp"
+#include "model_roles.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -12,18 +13,17 @@ namespace inferdeck::model {
 
 namespace {
 
-bool is_primary_model(const ModelInfo& info) {
-    return info.role == ModelRole::Conversation;
-}
-
-bool is_priority_media_model(const ModelInfo& info) {
-    return info.role == ModelRole::Media &&
-        (info.supports("audio_speech") ||
-         info.supports("audio_transcription"));
-}
-
-bool is_independent_sidecar(const ModelInfo& info) {
-    return !is_primary_model(info) && info.compute == ModelCompute::Cpu;
+template <typename Callback>
+auto run_callback(const Callback& callback) -> decltype(callback()) {
+    using Value = typename decltype(callback())::value_type;
+    try {
+        return callback();
+    } catch (const std::exception& error) {
+        return foundation::Err<Value>(foundation::ErrorCode::Internal,
+                                      std::string("queue callback failed: ") + error.what());
+    } catch (...) {
+        return foundation::Err<Value>(foundation::ErrorCode::Internal, "queue callback failed");
+    }
 }
 
 }
@@ -100,7 +100,7 @@ foundation::Result<int> BackendCoordinator::acquire_slot(
              (!waiters_.empty() && waiter->id == waiters_.front().id))) {
             waiter->preparing = true;
             lock.unlock();
-            auto demand = opts.demand();
+            auto demand = run_callback([&] { return opts.demand(); });
             lock.lock();
             waiter = std::find_if(waiters_.begin(), waiters_.end(),
                 [waiter_id](const SlotWaiter& item) { return item.id == waiter_id; });
@@ -167,7 +167,7 @@ foundation::Result<int> BackendCoordinator::acquire_slot(
             const auto generation_before = resource_generation_;
             const LifecycleControl control{deadline, opts.cancelled};
             lock.unlock();
-            auto prepared = opts.prepare_capacity(demand, control);
+            auto prepared = run_callback([&] { return opts.prepare_capacity(demand, control); });
             lock.lock();
             waiter = std::find_if(waiters_.begin(), waiters_.end(),
                 [waiter_id](const SlotWaiter& item) { return item.id == waiter_id; });
@@ -212,7 +212,7 @@ foundation::Result<int> BackendCoordinator::acquire_slot(
                     load_waiter->prepared = false;
                     const auto generation_before = resource_generation_;
                     lock.unlock();
-                    auto prepared = opts.prepare();
+                    auto prepared = run_callback([&] { return opts.prepare(); });
                     lock.lock();
                     load_waiter = std::find_if(waiters_.begin(), waiters_.end(),
                         [waiter_id](const SlotWaiter& item) { return item.id == waiter_id; });

@@ -1,8 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "foundation/event_bus.hpp"
 #include "foundation/result.hpp"
 #include "gateway/dashboard_routes.hpp"
 #include "gateway/config_repository.hpp"
+#include "gateway/media_routes.hpp"
+#include "gateway/model_store.hpp"
 #include "observability/metrics.hpp"
 #include "observability/stats_db.hpp"
 #include "gateway/profile_benchmark_scheduler.hpp"
@@ -82,6 +85,7 @@ struct ConfigRouteServer {
     inferdeck::observability::Metrics metrics;
     inferdeck::observability::StatsDb stats_db{":memory:"};
     std::atomic<ComputeResource> maintenance_resource{ComputeResource::None};
+    inferdeck::foundation::EventBus events;
     std::atomic<int> benchmark_delay_ms{0};
     ProfileBenchmarkTrialRunner benchmark_runner =
         [this](const inferdeck::model::ModelInfo& info,
@@ -162,7 +166,9 @@ struct ConfigRouteServer {
     std::shared_ptr<ConfigRepository> config_repository;
 
     explicit ConfigRouteServer(const TempConfig& config,
-                               std::string pricing_file = {}) {
+                               std::string pricing_file = {},
+                               std::string log_file = {},
+                               inferdeck::gateway::ModelStore* model_store = nullptr) {
         config_repository = std::make_shared<ConfigRepository>(
             config.base, config.active,
             [this](const std::string& text) { return validate(text); },
@@ -176,22 +182,20 @@ struct ConfigRouteServer {
         gateway_deps.metrics = &metrics;
         gateway_deps.stats_db = &stats_db;
         gateway_deps.api_keys = api_keys;
+        gateway_deps.events = &events;
         DashboardDeps deps{
             gateway_deps,
             gpu,
-            {},
+            std::move(log_file),
             std::move(pricing_file),
-            config.base.string(),
-            config.active.string(),
             "running-before-save",
             false,
             {},
-            [this](const std::string& text) { return validate(text); },
             [this] {
                 reloads.fetch_add(1);
                 return Ok();
             },
-            nullptr,
+            model_store,
             [] { return std::int64_t{3600}; },
             &profile_benchmark,
             nullptr,
@@ -199,6 +203,7 @@ struct ConfigRouteServer {
         };
         RouteWrapper direct = [](httplib::Server::Handler handler) { return handler; };
         inferdeck::gateway::register_dashboard_routes(server, deps, direct);
+        server.new_task_queue = [] { return new httplib::ThreadPool(32); };
         port = server.bind_to_any_port("127.0.0.1");
         REQUIRE(port > 0);
         thread = std::thread([this] { server.listen_after_bind(); });
@@ -1161,12 +1166,19 @@ TEST_CASE("Unloading an alias with fallbacks unloads its resident candidate",
     REQUIRE(routes.registry.set_alias(tiered));
     REQUIRE(routes.coordinator.load("large-target"));
 
+    const auto subscription = routes.events.subscribe();
     auto client = routes.client();
     const auto unloaded = client.Post(
         "/api/inferdeck/v1/models/unload", R"({"model":"everyday"})", "application/json");
     REQUIRE(unloaded);
     CHECK(unloaded->status == 200);
     CHECK_FALSE(routes.coordinator.is_loaded("large-target"));
+    const auto event = subscription->wait_for(std::chrono::seconds{2});
+    REQUIRE(event);
+    CHECK(event->name == "model");
+    const auto payload = nlohmann::json::parse(event->data);
+    CHECK(payload["state"] == "unloaded");
+    CHECK(payload.value("timestampUnixMs", std::int64_t{0}) > 0);
 }
 
 TEST_CASE("Configured external models can be unregistered without rewriting unrelated config",
@@ -1246,6 +1258,260 @@ TEST_CASE("Unregister finds models in a registry list written at column 0",
     REQUIRE(active["model_registry"].size() == 1);
     CHECK(active["model_registry"][0]["name"].as<std::string>() == "keep-model");
     CHECK(active["observability"]["telemetry_poll_ms"].as<int>() == 1000);
+}
+
+TEST_CASE("Unregister removes a whole entry that has comments between its settings",
+          "[gateway][dashboard][models]") {
+    const std::string before =
+        "model_registry:\n"
+        "  - name: \"qwen3.8-27b\"\n"
+        "    gguf_path: \"E:/models/Qwen3.8-27B.gguf\"\n"
+        "    sampling:\n"
+        "      temperature: 1.0\n"
+        "\n";
+    const std::string entry =
+        "  - name: \"qwen3.6-35b-a3b\"\n"
+        "    family: \"qwen3.6\"\n"
+        "    gguf_path: \"C:/models/Qwen3.6-35B-A3B-Q4_K_M.gguf\"\n"
+        "    has_vision: false\n"
+        "    # Corrected Qwen3.6 chat template: avoids the \"No user query found in messages.\"\n"
+        "    # crash during multi-step tool calling (e.g. OpenCode). See config/templates/.\n"
+        "    chat_template_path: \"C:/Inferdeck/config/templates/qwen3.6-fixed.jinja\"\n"
+        "    # Qwen3 thinking/reasoning sweet spot (Qwen team).\n"
+        "    sampling:\n"
+        "      temperature: 0.6\n"
+        "      dry_penalty_last_n: 2048\n"
+        "    reasoning:\n"
+        "      supported: true\n"
+        "      efforts: [low, medium, high]\n"
+        "\n";
+    const std::string after =
+        "  # Tuned for tool calling.\n"
+        "  - name: \"ornith-1.5-35b-a3b\"\n"
+        "    gguf_path: \"F:/models/Ornith-1.5-35B-Q4_K_M.gguf\"\n";
+    TempConfig config;
+    TempConfig::write(config.base, before + entry + after);
+    ConfigRouteServer routes(config);
+    inferdeck::model::ModelInfo model;
+    model.name = "qwen3.6-35b-a3b";
+    routes.registry.register_model(model);
+
+    auto client = routes.client();
+    const auto current = nlohmann::json::parse(client.Get("/api/inferdeck/v1/config")->body);
+    const auto removed = client.Post(
+        "/api/inferdeck/v1/model-store/unregister",
+        nlohmann::json{{"model", model.name}, {"revision", current["activeRevision"]}}.dump(),
+        "application/json");
+    REQUIRE(removed);
+    CHECK(removed->status == 200);
+    CHECK(TempConfig::read(config.active) == before + after);
+}
+
+TEST_CASE("Unregister refuses an edit that would break another model",
+          "[gateway][dashboard][models]") {
+    TempConfig config;
+    TempConfig::write(config.base,
+        "model_registry:\n"
+        "  - name: external-model\n"
+        "    sampling: &shared\n"
+        "      temperature: 0.6\n"
+        "  - name: keep-model\n"
+        "    sampling: *shared\n");
+    ConfigRouteServer routes(config);
+    inferdeck::model::ModelInfo external;
+    external.name = "external-model";
+    routes.registry.register_model(external);
+
+    auto client = routes.client();
+    const auto current = nlohmann::json::parse(client.Get("/api/inferdeck/v1/config")->body);
+    const auto refused = client.Post(
+        "/api/inferdeck/v1/model-store/unregister",
+        nlohmann::json{{"model", external.name}, {"revision", current["activeRevision"]}}.dump(),
+        "application/json");
+    REQUIRE(refused);
+    CHECK(refused->status == 500);
+    CHECK_FALSE(fs::exists(config.active));
+    CHECK(routes.registry.has("external-model"));
+}
+
+TEST_CASE("Model changes are refused while quantization runs",
+          "[gateway][dashboard][models]") {
+    TempConfig config;
+    TempConfig::write(config.base,
+        "model_registry:\n  - name: external-model\n    gguf_path: C:/models/external.gguf\n");
+    ModelRegistry store_registry;
+    BackendCoordinator store_coordinator{store_registry};
+    inferdeck::gateway::ModelStore store(config.root / "store", "", store_coordinator);
+    ConfigRouteServer routes(config, {}, {}, &store);
+    inferdeck::model::ModelInfo external;
+    external.name = "external-model";
+    routes.registry.register_model(external);
+    auto client = routes.client();
+    const auto current = nlohmann::json::parse(client.Get("/api/inferdeck/v1/config")->body);
+    const std::string body =
+        nlohmann::json{{"model", external.name}, {"revision", current["activeRevision"]}}.dump();
+
+    routes.maintenance_resource.store(ComputeResource::Cpu);
+    for (const std::string action : {"remove", "archive", "configure", "unregister"}) {
+        INFO(action);
+        const auto refused = client.Post(
+            "/api/inferdeck/v1/model-store/" + action, body, "application/json");
+        REQUIRE(refused);
+        CHECK(refused->status == 409);
+    }
+    routes.maintenance_resource.store(ComputeResource::None);
+    CHECK(routes.reloads.load() == 0);
+    CHECK_FALSE(fs::exists(config.active));
+    CHECK(routes.registry.has("external-model"));
+}
+
+TEST_CASE("A refused model delete leaves no active profile and no reload",
+          "[gateway][dashboard][models]") {
+    TempConfig config;
+    const auto store_root = config.root / "store";
+    fs::create_directories(store_root);
+    const auto artifact = store_root / "shared.gguf";
+    TempConfig::write(artifact, "test");
+    nlohmann::json manifest = nlohmann::json::object();
+    for (const std::string name : {"first-copy", "second-copy"}) {
+        manifest[name] = {{"path", artifact.string()}, {"runtime", "llama_cpp"}};
+    }
+    TempConfig::write(store_root / "installed.json", manifest.dump());
+    const std::string original =
+        "model_registry:\n"
+        "  - name: first-copy\n"
+        "    gguf_path: shared.gguf\n"
+        "  - name: other-model\n"
+        "    gguf_path: other.gguf\n";
+    TempConfig::write(config.base, original);
+    bool had_active = false;
+    SECTION("without an active profile") {}
+    SECTION("with an active profile") {
+        had_active = true;
+        TempConfig::write(config.active, original);
+    }
+    ModelRegistry store_registry;
+    BackendCoordinator store_coordinator{store_registry};
+    inferdeck::gateway::ModelStore store(store_root, "", store_coordinator);
+    ConfigRouteServer routes(config, {}, {}, &store);
+    auto client = routes.client();
+
+    const auto refused = client.Post("/api/inferdeck/v1/model-store/remove",
+                                     R"({"model":"first-copy"})", "application/json");
+    REQUIRE(refused);
+    CHECK(refused->status == 409);
+    CHECK(routes.reloads.load() == 0);
+    CHECK(fs::exists(artifact));
+    CHECK(fs::exists(config.active) == had_active);
+    if (had_active) CHECK(TempConfig::read(config.active) == original);
+}
+
+TEST_CASE("Log API returns lines that contain invalid UTF-8",
+          "[gateway][dashboard][logs]") {
+    TempConfig config;
+    const auto log_file = config.root / "gateway.log";
+    TempConfig::write(log_file, "first line\npath=/\xff\xfe\n");
+    ConfigRouteServer routes(config, {}, log_file.string());
+    auto client = routes.client();
+
+    const auto response = client.Get("/api/inferdeck/v1/logs");
+    REQUIRE(response);
+    REQUIRE(response->status == 200);
+    const auto logs = nlohmann::json::parse(response->body)["logs"];
+    REQUIRE(logs.size() == 2);
+    CHECK(logs[0]["message"] == "first line");
+}
+
+TEST_CASE("Event streams are capped well below the worker pool",
+          "[gateway][dashboard][sse]") {
+    constexpr std::size_t stream_limit = 8;
+    TempConfig config;
+    ConfigRouteServer routes(config);
+    std::vector<std::thread> streams;
+    for (std::size_t index = 0; index < stream_limit; ++index) {
+        streams.emplace_back([&routes] {
+            auto client = routes.client();
+            (void)client.Get("/api/inferdeck/v1/events/stream",
+                             [](const char*, std::size_t) { return true; });
+        });
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (routes.events.subscriber_count() < stream_limit &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    const auto opened = routes.events.subscriber_count();
+    auto client = routes.client();
+    client.set_max_timeout(3000);
+    const auto refused = client.Get("/api/inferdeck/v1/events/stream");
+    routes.events.close_all();
+    for (auto& stream : streams) stream.join();
+    CHECK(opened == stream_limit);
+    REQUIRE(refused);
+    CHECK(refused->status == 503);
+}
+
+TEST_CASE("Voice jobs never push generated media out of the history",
+          "[gateway][media-history]") {
+    TempConfig config;
+    struct HistoryReset {
+        ~HistoryReset() { (void)inferdeck::gateway::configure_media_history({}); }
+    } reset;
+    TempConfig::write(config.root / "image-1-1.png", "png");
+    nlohmann::json jobs = nlohmann::json::array();
+    jobs.push_back({{"id", 1}, {"modality", "image"}, {"state", "completed"},
+                    {"outputs", nlohmann::json::array({
+                        {{"filename", "image-1-1.png"}, {"content_type", "image/png"}}})}});
+    for (int id = 2; id <= 151; ++id) {
+        jobs.push_back({{"id", id}, {"state", "completed"},
+                        {"modality", id % 2 == 0 ? "audio_transcription" : "audio_speech"}});
+    }
+    TempConfig::write(config.root / "history.json",
+                      nlohmann::json{{"version", 1}, {"jobs", jobs}}.dump());
+
+    REQUIRE(inferdeck::gateway::configure_media_history(config.root));
+
+    CHECK(fs::exists(config.root / "image-1-1.png"));
+    CHECK(inferdeck::gateway::media_job_output(1, 0));
+    const auto kept = inferdeck::gateway::media_jobs();
+    REQUIRE(kept.size() == 101);
+    CHECK(kept.front()["id"] == 151);
+    CHECK(kept.back()["id"] == 1);
+}
+
+TEST_CASE("Media history saves a long prompt cut inside a UTF-8 character",
+          "[gateway][media-history]") {
+    TempConfig config;
+    struct HistoryReset {
+        ~HistoryReset() { (void)inferdeck::gateway::configure_media_history({}); }
+    } reset;
+    REQUIRE(inferdeck::gateway::configure_media_history(config.root));
+    ModelRegistry registry;
+    BackendCoordinator coordinator{registry};
+    inferdeck::observability::Metrics metrics;
+    inferdeck::observability::StatsDb stats_db{":memory:"};
+    GatewayDeps deps{coordinator, "15", true, {}, 15000, &metrics, &stats_db,
+                     nullptr, nullptr, nullptr};
+    inferdeck::model::ModelInfo info;
+    info.name = "video-model";
+    info.capabilities = {"video_generation"};
+    registry.register_model(info);
+
+    std::string prompt(508, 'a');
+    prompt += "\xe2\x82\xac";
+    prompt += std::string(20, 'b');
+    httplib::Request request;
+    request.method = "POST";
+    request.path = "/api/inferdeck/v1/video/generations";
+    request.set_header("Content-Type", "application/json");
+    request.body = nlohmann::json{{"model", info.name}, {"prompt", prompt}}.dump();
+    request.is_connection_closed = [] { return true; };
+    httplib::Response response;
+    inferdeck::gateway::handle_video_generations(request, response, deps);
+
+    const auto saved = nlohmann::json::parse(TempConfig::read(config.root / "history.json"));
+    REQUIRE(saved["jobs"].size() == 1);
+    CHECK(saved["jobs"][0]["prompt"] == std::string(508, 'a') + "...");
 }
 
 TEST_CASE("Scheduled optimization starts once while the gateway is idle",

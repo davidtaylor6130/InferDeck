@@ -3,7 +3,7 @@ import { ChevronRightIcon } from '@heroicons/react/20/solid';
 import { getJobs, getStatus, getPricing } from '../api';
 import { UsageLineChart, UsageRangeTabs } from '../components/UsageCharts';
 import { clientName, SlotStrip, SlotTable } from '../components/SlotGrid';
-import { Badge, Button, Dot, EmptyState, Meter, ProgressBar, Readout, SectionTitle, Sparkline, StatTile } from '../components/ui';
+import { Badge, Button, Dot, EmptyState, Meter, NumberInput, ProgressBar, Readout, SectionTitle, Sparkline, StatTile } from '../components/ui';
 import { modalityLabel } from '../dashboardSections';
 import { modelHref } from '../routes';
 import { stagger } from '../components/motion';
@@ -21,7 +21,7 @@ import {
   type ModelCostConfig,
   type TokenRange,
 } from '../cost';
-import { mergeDailyUsage, useGateway } from '../gateway';
+import { mergeDailyUsage, useGateway, useGatewayStats } from '../gateway';
 import {
   SUBSCRIPTION_SAVINGS_CHANGED_EVENT,
   calculateSavings,
@@ -51,7 +51,8 @@ export function overviewStatus(current: StatusPayload | null, live: StatusPayloa
 }
 
 export const OverviewPage: React.FC = () => {
-  const { stats, statsHistory, status: gatewayStatus, models: gatewayModels, swap, activity, cancelSwap } = useGateway();
+  const { stats, statsHistory } = useGatewayStats();
+  const { status: gatewayStatus, models: gatewayModels, swap, activity, cancelSwap } = useGateway();
   const [liveStatus, setLiveStatus] = useState<StatusPayload | null>(null);
   const status = overviewStatus(gatewayStatus, liveStatus);
   const models = liveStatus?.models ?? gatewayModels;
@@ -368,13 +369,12 @@ export const OverviewPage: React.FC = () => {
           {status && !status.queue.liveRequests && <p role="status" className="text-xs text-warning-amber">This gateway needs the matching dashboard telemetry build.</p>}
           <label className="flex max-w-sm items-center justify-between gap-3 text-sm text-text-secondary">
             Break-even target (USD)
-            <input
+            <NumberInput
               className="tabular h-8 w-28 px-2 text-right text-sm"
-              type="number"
               min="0"
               step="1"
               value={portfolio.breakEvenTarget}
-              onChange={event => persistBreakEvenTarget(Number(event.target.value) || 0)}
+              onChange={persistBreakEvenTarget}
             />
           </label>
           <p className="text-xs text-text-muted">{formatCurrency(totalSaved)} saved so far: {formatCurrency(savings.subscriptionCents / 100)} from cancelled subscriptions, API-equivalent value {savings.includedApiCosts ? 'included' : 'excluded'}.</p>

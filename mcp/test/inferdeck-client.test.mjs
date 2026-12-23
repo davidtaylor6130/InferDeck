@@ -132,3 +132,22 @@ test('rejects oversized request bodies and redirects without following them', as
   });
   await assert.rejects(normal.getHealth(), /redirects are not allowed/);
 });
+
+test('sends a JSON content type on body-less posts and gives decisions the generation timeout', async () => {
+  const calls = [];
+  const client = new InferDeckClient({
+    baseUrl: 'http://127.0.0.1:11434', apiKey: 'idk_data', controlToken: 'idk_control', mediaOperatorOptIn: true,
+    timeoutMs: 5, generationTimeoutMs: 10_000,
+    fetchImpl: async (url, options) => {
+      calls.push(options);
+      await new Promise((resolve) => setTimeout(resolve, url.endsWith('/v1/decisions') ? 30 : 0));
+      options.signal.throwIfAborted();
+      return new Response('{}', { status: 200 });
+    },
+  });
+
+  await client.request('/api/inferdeck/v1/media/jobs/3/cancel', { method: 'POST' });
+  assert.equal(calls[0].headers['content-type'], 'application/json');
+  assert.equal(calls[0].body, '{}');
+  await client.request('/v1/decisions', { method: 'POST', body: { model: 'jev' } });
+});

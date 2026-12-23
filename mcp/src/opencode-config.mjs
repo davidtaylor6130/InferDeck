@@ -62,11 +62,11 @@ function modelConfig(model, requestedOutputBudget) {
 function buildConfig(models, outputBudget) {
   const usable = models.filter((model) => model?.id && model.runtime_available !== false && supportsChat(model) && hasContext(model));
   const aliases = usable.filter((model) => model.alias === true);
-  const normal = aliases.find((model) => model.id === NORMAL_ALIAS);
-  const small = aliases.find((model) => model.id === SMALL_ALIAS);
+  const normal = aliases.find((model) => model.id.toLowerCase() === NORMAL_ALIAS);
+  const small = aliases.find((model) => model.id.toLowerCase() === SMALL_ALIAS);
   const providerModels = Object.fromEntries(usable.map((model) => [
     model.id,
-    modelConfig(model, SMALL_BUDGET_IDS.has(model.id) ? outputBudget.small : outputBudget.normal),
+    modelConfig(model, SMALL_BUDGET_IDS.has(model.id.toLowerCase()) ? outputBudget.small : outputBudget.normal),
   ]));
   const config = {
     '$schema': 'https://opencode.ai/config.json',
@@ -91,7 +91,7 @@ function buildConfig(models, outputBudget) {
       },
       searxng: {
         type: 'local',
-        command: ['npx', '-y', 'mcp-searxng-public'],
+        command: ['npx', '-y', 'mcp-searxng-public@1.3.0'],
         environment: { SEARXNG_BASE_URL: '{env:SEARXNG_BASE_URL}' },
       },
     },
