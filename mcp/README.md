@@ -74,5 +74,5 @@ The generated config uses direct `mcp.NAME` entries for InferDeck and searxng on
 
 Media uses shared operator scope and bearer-token authentication. With `MCP_ENABLE_MEDIA=true`, tools are `generate_image`, `generate_music`, `synthesize_speech`, `decide`, `generate_video`, `list_media_jobs`, `get_media_output`, and `cancel_media_job`. Video calls check live model capabilities before generation; without a configured video model they return an availability error. See [LTX-2.3.md](LTX-2.3.md) for setup.
 
-Generation is synchronous. Set `MCP_GENERATION_TIMEOUT_MS` high enough for the operation and keep the OpenCode/client call timeout aligned. Stored output retrieval is capped at 25 MiB, so music is limited to 136 seconds here (the gateway itself accepts up to 600). Video width and height start at 64.
+Generation is synchronous. Set `MCP_GENERATION_TIMEOUT_MS` high enough for the operation and keep the OpenCode/client call timeout aligned. Stored output retrieval is capped at 25 MiB, so music is limited to 136 seconds here (the gateway itself accepts up to 600). `generate_image` accepts up to 8 megapixels in total, such as eight 1024x1024 images. Video width and height start at 64.
 
