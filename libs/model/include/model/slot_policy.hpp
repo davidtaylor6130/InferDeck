@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace inferdeck::model {
 
@@ -16,13 +20,9 @@ struct ModelCost {
     double prompt_ms_per_token{0.0};
     double waited_ms{0.0};
     clock::time_point waited_at{};
-    clock::time_point evicted_at{};
     clock::time_point grow_after{};
     clock::time_point hold_since{};
 };
-
-inline constexpr double k_cheap_reload_ms = 5000.0;
-inline constexpr std::chrono::minutes k_cost_memory{30};
 
 inline constexpr double k_wait_fade_ms = 10.0 * 60.0 * 1000.0;
 
@@ -38,12 +38,61 @@ inline void track_average(double& average, double value)
     average = average <= 0.0 ? value : average * 0.7 + value * 0.3;
 }
 
-/// <summary>True when shrinking a model to keep it loaded is better than evicting it. Both cost one
-/// reload, so an expensive reload is only spent on a model that was already evicted recently.</summary>
-inline bool shrinking_pays(const ModelCost& cost, ModelCost::clock::time_point now)
+/// <summary>An idle loaded model that can give up memory. `smaller` lists its lower slot counts in
+/// descending order with the memory each one needs.</summary>
+struct CapacityOption {
+    std::string name;
+    ModelCost::clock::time_point last_used{};
+    int vram_mb{0};
+    bool can_unload{false};
+    std::vector<std::pair<int, int>> smaller;
+};
+
+/// <summary>One action that frees memory. Zero slots means unload.</summary>
+struct CapacityStep {
+    std::string name;
+    int slots{0};
+    int freed_mb{0};
+};
+
+/// <summary>Memory estimates may be short by this fraction (1/n) before a plan is rejected.</summary>
+inline constexpr int k_capacity_error_divisor = 8;
+
+/// <summary>Plans how to free `missing_mb`, least recently used model first. A model keeps as many slots
+/// as possible when shrinking it is enough; otherwise it is unloaded and the next one is considered.
+/// Returns nothing when the memory cannot be freed, so no model is disturbed for a load that would fail.</summary>
+inline std::vector<CapacityStep> plan_capacity(std::vector<CapacityOption> options, int missing_mb)
 {
-    return cost.load_ms < k_cheap_reload_ms ||
-           (cost.evicted_at != ModelCost::clock::time_point{} && now - cost.evicted_at < k_cost_memory);
+    std::ranges::sort(options, [](const CapacityOption& left, const CapacityOption& right)
+    {
+        return std::pair{left.last_used, left.name} < std::pair{right.last_used, right.name};
+    });
+    std::vector<CapacityStep> steps;
+    std::int64_t freed = 0;
+    for (const CapacityOption& option : options)
+    {
+        if (freed >= missing_mb) break;
+        CapacityStep step{option.name, 0, option.can_unload ? option.vram_mb : 0};
+        for (const auto& [slots, vram_mb] : option.smaller)
+        {
+            const int saved = option.vram_mb - vram_mb;
+            if (freed + saved < missing_mb && (option.can_unload || saved <= step.freed_mb)) continue;
+            step.slots = slots;
+            step.freed_mb = saved;
+            if (freed + saved >= missing_mb) break;
+        }
+        if (step.freed_mb <= 0) continue;
+        freed += step.freed_mb;
+        steps.push_back(step);
+    }
+    if (freed + freed / k_capacity_error_divisor < missing_mb) return {};
+    std::erase_if(steps, [&freed, missing_mb](const CapacityStep& step)
+    {
+        if (freed - step.freed_mb < missing_mb) return false;
+        freed -= step.freed_mb;
+        return true;
+    });
+    return steps;
 }
 
 /// <summary>True when running `requests` at full capacity saves more time than the reload and the lost

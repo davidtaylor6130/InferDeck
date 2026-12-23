@@ -1791,15 +1791,73 @@ TEST_CASE("Slot policy weighs reloads against waiting", "[model][residency][slot
     add_wait(cost, 10000, start);
     add_wait(cost, 0, start + std::chrono::minutes{60});
     CHECK(cost.waited_ms < 100);
+}
 
+TEST_CASE("Capacity plan frees the least recently used model first", "[model][residency][slots]") {
     const auto now = ModelCost::clock::now();
-    CHECK_FALSE(shrinking_pays(cost, now));
-    cost.evicted_at = now - std::chrono::minutes{5};
-    CHECK(shrinking_pays(cost, now));
-    cost.evicted_at = now - std::chrono::minutes{31};
-    CHECK_FALSE(shrinking_pays(cost, now));
-    cost.load_ms = 1000;
-    CHECK(shrinking_pays(cost, now));
+    const auto option = [now](const char* name, int idle_minutes, int fixed_mb, int slot_mb, int slots, int min_slots) {
+        CapacityOption value{name, now - std::chrono::minutes{idle_minutes}, fixed_mb + slot_mb * slots, true, {}};
+        for (int count = slots - 1; count >= min_slots; --count) {
+            value.smaller.emplace_back(count, fixed_mb + slot_mb * count);
+        }
+        return value;
+    };
+    const auto chat = [&](int idle_minutes) { return option("chat", idle_minutes, 22240, 555, 8, 4); };
+    const auto decision = [&](int idle_minutes) { return option("decision", idle_minutes, 3791, 0, 1, 1); };
+    const auto check = [](const std::vector<CapacityStep>& steps,
+                          const std::vector<std::pair<std::string, int>>& expected) {
+        REQUIRE(steps.size() == expected.size());
+        for (std::size_t index = 0; index < steps.size(); ++index) {
+            CHECK(steps[index].name == expected[index].first);
+            CHECK(steps[index].slots == expected[index].second);
+        }
+    };
+
+    check(plan_capacity({chat(60), decision(1)}, 1100), {{"chat", 6}});
+    check(plan_capacity({chat(1), decision(60)}, 1100), {{"decision", 0}});
+    check(plan_capacity({chat(1), decision(60)}, 4500), {{"decision", 0}, {"chat", 6}});
+    check(plan_capacity({chat(60), decision(1)}, 3000), {{"chat", 0}});
+    check(plan_capacity({chat(1), decision(60)}, 20000), {{"chat", 0}});
+    check(plan_capacity({chat(60), decision(1)}, 60000), {});
+
+    auto pinned = chat(60);
+    pinned.can_unload = false;
+    check(plan_capacity({pinned, decision(1)}, 3000), {{"decision", 0}});
+    check(plan_capacity({pinned, decision(1)}, 5000), {{"chat", 4}, {"decision", 0}});
+}
+
+TEST_CASE("BackendCoordinator: a slow model shrinks instead of unloading the first time",
+          "[model][coordinator][residency][slots]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->max_slots.store(i.n_slots);
+        backend->busy_slots.assign(i.n_slots, 0);
+        return backend;
+    });
+    auto old_model = make_info("old");
+    old_model.vram_required_mb = 2000;
+    auto chat = make_info("chat");
+    chat.n_slots = chat.concurrency_limit = 4;
+    chat.min_slots = 1;
+    chat.vram_fixed_mb = 3000;
+    chat.vram_per_slot_mb = 1000;
+    chat.vram_required_mb = 7000;
+    auto speech = make_info("speech");
+    speech.vram_required_mb = 3000;
+    reg.register_model(old_model);
+    reg.register_model(chat);
+    reg.register_model(speech);
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(9000, 0);
+    REQUIRE(coordinator.swap_to("old"));
+    REQUIRE(coordinator.swap_to("chat"));
+
+    REQUIRE(coordinator.swap_to("speech"));
+    CHECK_FALSE(coordinator.is_loaded("old"));
+    CHECK(coordinator.is_loaded("chat"));
+    CHECK(coordinator.get_backend("chat")->n_slots() == 3);
 }
 
 TEST_CASE("BackendCoordinator: shrinks once and grows back only when waiting costs more",

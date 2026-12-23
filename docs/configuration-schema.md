@@ -115,8 +115,12 @@ drafter's upstream recommendation is 7. Measure before raising it.
 ## Co-residency and alias fallbacks
 
 When a request needs a model that does not fit beside the resident ones, the
-coordinator frees memory in this order: idle context reclamation, calibrated
-slot reduction, then eviction. Context reclamation applies to a resident
+coordinator first reclaims idle context. If that is not enough it goes through
+the idle models, least recently used first. A model whose slots can shrink far
+enough (`vram_fixed_mb` and `vram_per_slot_mb` set, down to `min_slots`) keeps
+as many slots as fit; otherwise it is unloaded. A step that turns out to be
+unnecessary is skipped, and nothing is touched when the memory cannot be freed.
+Shrinking reloads the model and clears its prompt cache. Context reclamation applies to a resident
 llama.cpp model with `kv_unified: true`, `context_pool_auto: true` and
 `context_pool_size: 0`. It rebuilds that model's KV pool smaller without
 unloading its weights, down to one request's `context_size`, so the incoming
