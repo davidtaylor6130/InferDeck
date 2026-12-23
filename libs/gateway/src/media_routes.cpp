@@ -494,6 +494,8 @@ struct SpeechStreamState {
     double output_audio_seconds{0.0};
     RequestObservation observation;
     std::atomic<bool> failed{false};
+    foundation::Error error{foundation::ErrorCode::Internal,
+                            "speech runtime returned no audio"};
     std::shared_ptr<MediaJob> job;
     std::string session_key;
     std::uint64_t session_token{0};

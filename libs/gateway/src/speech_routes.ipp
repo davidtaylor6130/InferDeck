@@ -146,12 +146,13 @@ void handle_audio_speech(const httplib::Request& req, httplib::Response& resp,
     }
     const bool wav_runtime =
         info && (info->runtime == "sherpa_onnx" ||
-                 info->runtime == "windows_sapi");
+                 info->runtime == "windows_sapi" ||
+                 info->runtime == "zonos3");
     const auto input_characters = utf8_character_count(request.input);
     const auto observation = observe_request(
         req, resp, deps, "audio_speech", request.format != "wav");
     if (wav_runtime && request.format != "wav" && request.format != "pcm" &&
-        !(info->runtime == "sherpa_onnx" && request.format == "mp3")) {
+        !(info->runtime != "windows_sapi" && request.format == "mp3")) {
         write_error(resp, 400, "unsupported_capability",
                     "model '" + resolved_model->resolved +
                         "' does not support that speech output format",
@@ -306,6 +307,10 @@ void handle_audio_speech(const httplib::Request& req, httplib::Response& resp,
                         }
                     });
                 if (!result) {
+                    {
+                        std::lock_guard lock(state->mutex);
+                        state->error = result.error();
+                    }
                     state->failed.store(!state->job->cancelled->load());
                     if (state->job->cancelled->load()) state->aborted.store(true);
                 } else {
@@ -334,6 +339,23 @@ void handle_audio_speech(const httplib::Request& req, httplib::Response& resp,
     }
     guard.disarm();
     voice_session.keep();
+    {
+        std::unique_lock lock(state->mutex);
+        while (state->chunks.empty() && !state->finished.load()) {
+            state->cv.wait_for(lock, std::chrono::milliseconds{100});
+            if (req.is_connection_closed()) state->aborted.store(true);
+        }
+        if (state->chunks.empty()) {
+            const auto error = state->error;
+            const bool was_cancelled = state->aborted.load() ||
+                error.code == foundation::ErrorCode::Cancelled;
+            const int status = was_cancelled ? 408 : status_for(error.code);
+            lock.unlock();
+            write_error(resp, status, "speech_generation_failed", error.message);
+            state->finish(was_cancelled ? 499 : status);
+            return;
+        }
+    }
     const std::string content_type = request.format == "wav" ? "audio/wav" :
                                      request.format == "pcm" ? "audio/pcm" :
                                      request.format == "opus" ? "audio/ogg" :
@@ -363,6 +385,7 @@ void handle_audio_speech(const httplib::Request& req, httplib::Response& resp,
                 const bool aborted = state->aborted.load();
                 lock.unlock();
                 state->finish(aborted ? 499 : failed ? 500 : 200);
+                if (aborted || failed) return false;
                 sink.done();
                 return true;
             }

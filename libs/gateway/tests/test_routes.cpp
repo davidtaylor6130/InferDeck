@@ -364,6 +364,7 @@ public:
     std::atomic<int> speech_chunk_count{0};
     std::atomic<int> speech_chunks_emitted{0};
     std::atomic<bool> speech_should_fail{false};
+    std::atomic<bool> speech_should_be_empty{false};
     std::atomic<bool> speech_should_cancel{false};
     std::atomic<bool> transcription_should_cancel{false};
     std::atomic<int> transcription_delay_ms{0};
@@ -655,6 +656,7 @@ public:
             return inferdeck::foundation::Err<AudioResult>(
                 ErrorCode::Cancelled, "cancelled");
         }
+        if (speech_should_be_empty.load()) return Ok(AudioResult{});
         AudioResult result;
         result.bytes = {std::byte{0x52}, std::byte{0x49}, std::byte{0x46}, std::byte{0x46}};
         result.content_type = request.format == "wav" ? "audio/wav" : "audio/mpeg";
@@ -859,7 +861,7 @@ struct TestServer {
         registry.set_factory([](const ModelInfo& info) {
             return std::make_unique<IModelMock>(info);
         });
-        for (const std::string runtime : {"stable_diffusion_cpp", "ltx_video_cpp", "ace_step_cpp", "sherpa_onnx", "whisper_cpp"}) {
+        for (const std::string runtime : {"stable_diffusion_cpp", "ltx_video_cpp", "ace_step_cpp", "sherpa_onnx", "whisper_cpp", "zonos3"}) {
             registry.register_factory(runtime, [](const ModelInfo& info) {
                 return std::make_unique<IModelMock>(info);
             });
@@ -3679,6 +3681,49 @@ TEST_CASE("Routes: POST /v1/audio/speech returns runtime audio", "[routes][speec
     CHECK(successful->input_characters == 5);
     CHECK(successful->output_audio_seconds == Catch::Approx(1.25));
     CHECK_FALSE(successful->request_id.empty());
+    ts.stop();
+}
+
+TEST_CASE("Routes: streamed speech without audio is an error, not an empty 200",
+          "[routes][speech]") {
+    TestServer ts;
+    auto info = make_info("speech-model");
+    info.runtime = "zonos3";
+    info.modality = "audio_speech";
+    info.capabilities = {"audio_speech"};
+    ts.registry.register_model(info);
+    REQUIRE(ts.coordinator.load("speech-model"));
+    REQUIRE(ts.start());
+    auto* backend = const_cast<IModelMock*>(
+        dynamic_cast<const IModelMock*>(
+            ts.coordinator.get_backend("speech-model")));
+    REQUIRE(backend);
+    httplib::Client client("127.0.0.1", ts.port);
+    for (const std::string format : {"mp3", "pcm"}) {
+        const auto post = [&] {
+            return client.Post("/v1/audio/speech",
+                nlohmann::json{{"model", "speech-model"}, {"input", "hello"},
+                               {"voice", "default"}, {"response_format", format}}.dump(),
+                "application/json");
+        };
+        const auto expect_error = [&](int status) {
+            const auto response = post();
+            REQUIRE(response);
+            CHECK(response->status == status);
+            CHECK(nlohmann::json::parse(response->body)["error"]["code"] ==
+                  "speech_generation_failed");
+        };
+        backend->speech_should_fail.store(true);
+        expect_error(400);
+        backend->speech_should_fail.store(false);
+        backend->speech_should_be_empty.store(true);
+        expect_error(500);
+        backend->speech_should_be_empty.store(false);
+        const auto response = post();
+        REQUIRE(response);
+        CHECK(response->status == 200);
+        CHECK(response->body == "RIFF");
+    }
     ts.stop();
 }
 
