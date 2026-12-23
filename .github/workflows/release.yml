@@ -159,7 +159,7 @@ jobs:
           if ($loose) { throw "Files outside a runtime folder in providers\: $($loose.Name -join ', ')" }
 
           foreach ($runtime in @('llama_cpp', 'jev_style', 'stable_diffusion_cpp', 'ltx_video_cpp', 'ace_step_cpp',
-                                 'whisper_cpp', 'sherpa_onnx', 'windows_sapi', 'radiance')) {
+                                 'whisper_cpp', 'sherpa_onnx', 'windows_sapi', 'zonos3', 'radiance')) {
             if (!(Test-Path "dist\providers\$runtime\$runtime.provider.dll" -PathType Leaf)) {
               throw "Required runtime is missing from the package: providers\$runtime\$runtime.provider.dll"
             }

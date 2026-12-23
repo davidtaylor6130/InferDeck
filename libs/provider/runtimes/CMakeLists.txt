@@ -53,6 +53,20 @@ target_include_directories(inferdeck-provider-jev_style PRIVATE "${CMAKE_SOURCE_
 target_compile_definitions(inferdeck-provider-jev_style PRIVATE INFERDECK_PROVIDER_VERSION="${PROJECT_VERSION}")
 list(APPEND _runtime_targets inferdeck-provider-jev_style)
 
+# ZONOS3 speech uses llama.cpp and mtmd like llama_cpp, plus LAME for MP3.
+find_package(mp3lame CONFIG)
+if(mp3lame_FOUND)
+    set(_llama "${CMAKE_SOURCE_DIR}/libs/third_party/llama.cpp")
+    inferdeck_add_provider(inferdeck-provider-zonos3 RUNTIME zonos3
+        SOURCES zonos3_provider.cpp "${_native}/src/zonos3_backend.cpp"
+        LIBRARIES model foundation llama llama-common mtmd mp3lame::mp3lame)
+    target_include_directories(inferdeck-provider-zonos3 PRIVATE
+        "${_native}/src" "${_llama}/include" "${_llama}/common" "${_llama}/tools/mtmd")
+    target_compile_definitions(inferdeck-provider-zonos3 PRIVATE
+        INFERDECK_PROVIDER_VERSION="${PROJECT_VERSION}" NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    list(APPEND _runtime_targets inferdeck-provider-zonos3)
+endif()
+
 get_target_property(_defines native_runtimes INTERFACE_COMPILE_DEFINITIONS)
 foreach(entry IN ITEMS
         "stable_diffusion_cpp;make_stable_diffusion_backend;INFERDECK_HAS_STABLE_DIFFUSION_CPP"

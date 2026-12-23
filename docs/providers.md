@@ -39,6 +39,7 @@ providers/
   sherpa_onnx/           sherpa_onnx.provider.dll, sherpa-onnx-c-api.dll,
                          onnxruntime.dll, onnxruntime_providers_shared.dll, libmp3lame.DLL
   windows_sapi/          windows_sapi.provider.dll
+  zonos3/                zonos3.provider.dll, vulkan-1.dll, libmp3lame.DLL
   radiance/              radiance.provider.dll, engines/<engine folder>/
 ```
 
@@ -52,6 +53,7 @@ providers/
 | `whisper_cpp` | transcription |
 | `sherpa_onnx` | speech, transcription |
 | `windows_sapi` | speech |
+| `zonos3` | speech (ZONOS3-Mini with one configured voice, [zonos3.md](zonos3.md)) |
 | `radiance` | text, vision (Radiance C++/HIP engine, [radiance.md](radiance.md)) |
 
 Each ggml runtime links its own static llama.cpp/ggml, so one runtime is
@@ -266,6 +268,7 @@ rolls back.
    `inferdeck-provider-stable_diffusion_cpp`, `inferdeck-provider-ltx_video_cpp`,
    `inferdeck-provider-ace_step_cpp`, `inferdeck-provider-whisper_cpp`,
    `inferdeck-provider-sherpa_onnx`, `inferdeck-provider-windows_sapi`,
+   `inferdeck-provider-zonos3`,
    `inferdeck-provider-radiance`, or `inferdeck-runtime-providers` for all.
    Output: `$BUILD/bin/Release/providers/<runtime>/`. The first
    build compiles llama.cpp and the Vulkan shaders; later builds are
@@ -373,6 +376,7 @@ reported with its DLL as `origin`:
 | music | ACE-Step 1.5 turbo q4 (`ace_step_cpp`) | 10 s stereo 48 kHz WAV in 41 s |
 | video | LTX-2.3 22B q4, 512x320, 9 frames (`ltx_video_cpp`) | MP4 in 109 s including load |
 | speech | Supertonic 3 (`sherpa_onnx`), Windows SAPI (`windows_sapi`) | WAV; voice validation answered by the DLL |
+| speech | ZONOS3-Mini (`zonos3`), 2026-12-23 | 7.5 s of audio in 2.1 s, first audio after about 0.1 s, 1.6 GB of video memory |
 | transcription | Parakeet TDT 0.6B (`sherpa_onnx`), whisper base.en (`whisper_cpp`) | exact text; whisper segments carry tokens, avg_logprob, no_speech_prob |
 
 ## Installing, verifying, and rolling back

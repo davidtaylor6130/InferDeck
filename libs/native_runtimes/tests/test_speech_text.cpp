@@ -1,0 +1,36 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <string>
+
+#include "../src/speech_text.hpp"
+
+using inferdeck::native_runtimes::split_speech_text;
+
+TEST_CASE("speech text splits at sentences without losing or repeating words", "[speech]")
+{
+    const std::string text =
+        "Dr. Smith said \"stop!\" Then it cost 3.50, or so. A clause, then another clause without an end "
+        "Superlongunbrokenwordthatneverends \xE4\xBD\xA0\xE5\xA5\xBD\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xBD\xA0\xE5\xA5\xBD done.";
+    for (const std::size_t limit : {8u, 20u, 40u, 1000u})
+    {
+        std::string joined;
+        for (const std::string& piece : split_speech_text(text, limit))
+        {
+            CHECK_FALSE(piece.empty());
+            CHECK(piece.size() <= limit);
+            CHECK((static_cast<unsigned char>(piece.front()) & 0xc0) != 0x80);
+            joined += piece;
+        }
+        const auto without_spaces = [](std::string value)
+        {
+            std::erase(value, ' ');
+            return value;
+        };
+        CHECK(without_spaces(joined) == without_spaces(text));
+    }
+    const auto pieces = split_speech_text("First one. Second one. Third", 24);
+    REQUIRE(pieces.size() == 2);
+    CHECK(pieces[0] == "First one. Second one.");
+    CHECK(pieces[1] == "Third");
+    CHECK(split_speech_text(" \n ", 10).empty());
+}

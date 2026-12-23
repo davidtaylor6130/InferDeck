@@ -155,7 +155,7 @@ else()
 endif()
 
 if(INFERDECK_BUILD_TESTS)
-    add_executable(native_runtime_tests tests/test_png.cpp)
+    add_executable(native_runtime_tests tests/test_png.cpp tests/test_speech_text.cpp)
     if(WIN32)
         target_sources(native_runtime_tests PRIVATE tests/test_windows_sapi.cpp)
     endif()

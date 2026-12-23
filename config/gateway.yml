@@ -154,6 +154,25 @@ model_registry:
       provider: "cpu"
       num_threads: "4"
 
+  - name: "zonos3-mini"
+    family: "zonos3"
+    runtime: "zonos3"
+    modality: "audio_speech"
+    capabilities:
+      - "audio_speech"
+    n_slots: 1
+    min_slots: 1
+    vram_required_mb: 2000
+    artifacts:
+      voice: "rupert-lively"
+      model: "C:/InferDeck/models/tts/zonos3-mini/ZONOS3-Mini-Q8_0.gguf"
+      projector: "C:/InferDeck/models/tts/zonos3-mini/zonos3-mini-projector-F16.gguf"
+      speaker_embedding: "C:/InferDeck/models/tts/zonos3-mini/Rupert_en-British_M_1.embedding.npy"
+      steering: "C:/InferDeck/models/tts/zonos3-mini/steer.gguf"
+      controls: "pitch.pitch_range=1.0,delivery.conversational=2.0,expressive.expressive=3.0,mood.valence=1.5,mood.arousal=1.5"
+      language: "en_gb"
+      seed: "7"
+
   - name: "parakeet-tdt-0.6b-v3"
     family: "parakeet"
     runtime: "sherpa_onnx"

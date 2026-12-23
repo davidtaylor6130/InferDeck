@@ -199,7 +199,7 @@ Read `docs/providers.md` before adding, upgrading, or swapping a runtime; it
 has copy-paste recipes. `inferdeck-gateway.exe` links **no runtime**: every
 runtime for every modality (llama_cpp, jev_style, stable_diffusion_cpp,
 ltx_video_cpp, ace_step_cpp, whisper_cpp, sherpa_onnx, windows_sapi,
-radiance) is `<exe dir>/providers/<runtime>/<runtime>.provider.dll`, built
+zonos3, radiance) is `<exe dir>/providers/<runtime>/<runtime>.provider.dll`, built
 by `libs/provider/runtimes` into `build/bin/Release/providers/<runtime>/` whenever the
 gateway target builds. Do not link a runtime library into the gateway or
 `libs/gateway`; gateway features that need a runtime go through

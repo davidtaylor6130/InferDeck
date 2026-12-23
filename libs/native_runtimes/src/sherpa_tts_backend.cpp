@@ -1,8 +1,8 @@
 #include "model/fixed_backend.hpp"
 #include "model/imodel.hpp"
+#include "speech_audio.hpp"
 
 #include <sherpa-onnx/c-api/c-api.h>
-#include <lame/lame.h>
 
 #include <algorithm>
 #include <array>
@@ -127,46 +127,6 @@ foundation::Result<int> configured_speaker_count(
     return foundation::Ok(value);
 }
 
-void append16(std::vector<std::byte>& output, std::uint16_t value) {
-    output.push_back(static_cast<std::byte>(value & 0xff));
-    output.push_back(static_cast<std::byte>((value >> 8) & 0xff));
-}
-
-void append32(std::vector<std::byte>& output, std::uint32_t value) {
-    append16(output, static_cast<std::uint16_t>(value & 0xffff));
-    append16(output, static_cast<std::uint16_t>(value >> 16));
-}
-
-std::vector<std::byte> pcm16(const float* samples, std::size_t count) {
-    std::vector<std::byte> output;
-    output.reserve(count * 2);
-    for (std::size_t index = 0; index < count; ++index) {
-        const auto value = static_cast<std::int16_t>(std::lrint(std::clamp(samples[index], -1.0f, 1.0f) * 32767.0f));
-        append16(output, static_cast<std::uint16_t>(value));
-    }
-    return output;
-}
-
-std::vector<std::byte> wave(const float* samples, std::size_t count, int sample_rate) {
-    auto pcm = pcm16(samples, count);
-    std::vector<std::byte> output;
-    output.reserve(44 + pcm.size());
-    for (char value : std::string("RIFF")) output.push_back(static_cast<std::byte>(value));
-    append32(output, static_cast<std::uint32_t>(36 + pcm.size()));
-    for (char value : std::string("WAVEfmt ")) output.push_back(static_cast<std::byte>(value));
-    append32(output, 16);
-    append16(output, 1);
-    append16(output, 1);
-    append32(output, static_cast<std::uint32_t>(sample_rate));
-    append32(output, static_cast<std::uint32_t>(sample_rate * 2));
-    append16(output, 2);
-    append16(output, 16);
-    for (char value : std::string("data")) output.push_back(static_cast<std::byte>(value));
-    append32(output, static_cast<std::uint32_t>(pcm.size()));
-    output.insert(output.end(), pcm.begin(), pcm.end());
-    return output;
-}
-
 foundation::Result<std::vector<std::byte>> mp3(const float* samples,
                                                std::size_t count,
                                                int sample_rate) {
@@ -174,44 +134,17 @@ foundation::Result<std::vector<std::byte>> mp3(const float* samples,
         return foundation::Err<std::vector<std::byte>>(
             foundation::ErrorCode::InvalidArgument, "invalid speech samples");
     }
-    const std::unique_ptr<lame_global_flags, decltype(&lame_close)> encoder(
-        lame_init(), lame_close);
-    if (!encoder || lame_set_in_samplerate(encoder.get(), sample_rate) < 0 ||
-        lame_set_num_channels(encoder.get(), 1) < 0 ||
-        lame_set_brate(encoder.get(), 128) < 0 ||
-        lame_set_quality(encoder.get(), 2) < 0 ||
-        lame_init_params(encoder.get()) < 0) {
-        return foundation::Err<std::vector<std::byte>>(
-            foundation::ErrorCode::Internal, "MP3 encoder initialization failed");
-    }
-    constexpr std::size_t chunk_samples = 8192;
-    std::array<unsigned char, 17440> buffer{};
-    std::vector<std::byte> output;
-    for (std::size_t offset = 0; offset < count; offset += chunk_samples) {
-        const int size = static_cast<int>(std::min(chunk_samples, count - offset));
-        const int encoded = lame_encode_buffer_ieee_float(
-            encoder.get(), samples + offset, nullptr, size,
-            buffer.data(), static_cast<int>(buffer.size()));
-        if (encoded < 0) {
-            return foundation::Err<std::vector<std::byte>>(
-                foundation::ErrorCode::Internal, "MP3 encoding failed");
-        }
-        const auto* begin = reinterpret_cast<const std::byte*>(buffer.data());
-        output.insert(output.end(), begin, begin + encoded);
-    }
-    const int flushed = lame_encode_flush(
-        encoder.get(), buffer.data(), static_cast<int>(buffer.size()));
-    if (flushed < 0) {
-        return foundation::Err<std::vector<std::byte>>(
-            foundation::ErrorCode::Internal, "MP3 encoding finalization failed");
-    }
-    const auto* begin = reinterpret_cast<const std::byte*>(buffer.data());
-    output.insert(output.end(), begin, begin + flushed);
-    if (output.empty()) {
+    speech_audio::Mp3Encoder encoder(sample_rate);
+    auto output = encoder.append(samples, count);
+    if (!output) return output;
+    auto tail = encoder.finish();
+    if (!tail) return tail;
+    output->insert(output->end(), tail->begin(), tail->end());
+    if (output->empty()) {
         return foundation::Err<std::vector<std::byte>>(
             foundation::ErrorCode::Internal, "MP3 encoder returned no audio");
     }
-    return foundation::Ok(std::move(output));
+    return output;
 }
 
 struct StreamState {
@@ -232,7 +165,7 @@ int32_t audio_callback(const float* samples, int32_t count, float, void* data) {
             }
             return 1;
         }
-        auto bytes = pcm16(samples, static_cast<std::size_t>(count));
+        auto bytes = speech_audio::pcm16(samples, static_cast<std::size_t>(count));
         if (!(*state->stream)(bytes.data(), bytes.size())) {
             state->cancelled = true;
             return 0;
@@ -416,8 +349,9 @@ public:
             result.content_type = "audio/mpeg";
         } else {
             result.bytes = request.format == "wav"
-                ? wave(audio->samples, audio->n, audio->sample_rate)
-                : pcm16(audio->samples, audio->n);
+                ? speech_audio::wave(speech_audio::pcm16(audio->samples, audio->n),
+                                     audio->sample_rate)
+                : speech_audio::pcm16(audio->samples, audio->n);
             result.content_type = request.format == "wav" ? "audio/wav" : "audio/pcm";
         }
         result.duration_ms = std::chrono::duration<float, std::milli>(

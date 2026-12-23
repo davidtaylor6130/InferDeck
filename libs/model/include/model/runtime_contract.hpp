@@ -116,6 +116,11 @@ inline RuntimeContractRegistry standard_runtime_contracts() {
         RuntimeArtifactPolicy::ArtifactMap,
     });
     registry.register_runtime(RuntimeContract{
+        "zonos3",
+        {{"audio_speech", {"audio_speech"}}},
+        RuntimeArtifactPolicy::ArtifactMap,
+    });
+    registry.register_runtime(RuntimeContract{
         "windows_sapi",
         {{"audio_speech", {"audio_speech"}}},
         RuntimeArtifactPolicy::None,
