@@ -82,6 +82,7 @@ jobs:
       - name: Build dashboard
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           pnpm install --frozen-lockfile
           pnpm --filter dashboard test
           pnpm test:openai-contract

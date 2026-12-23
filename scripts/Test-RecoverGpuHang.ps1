@@ -86,7 +86,7 @@ function Invoke-Case([string]$Name, [scriptblock]$Setup, [scriptblock]$Assert) {
     try { & $copy -StateDir $state 6>$null } catch { Write-Host "  threw: $_" }
     $ok = $false
     try { $ok = [bool](& $Assert $state) } catch { Write-Host "  error: $_" }
-    if ($ok) { Write-Host "PASS $Name" } else { Write-Host "FAIL $Name  [$($global:events -join ', ')]"; Get-Content (Join-Path $state 'recovery.log') -ErrorAction SilentlyContinue; $global:failures++ }
+    if ($ok) { Write-Host "PASS $Name" } else { Write-Host "FAIL $Name  [$($global:events -join ', ')]"; Get-Content (Join-Path $state 'recovery.log') -ErrorAction SilentlyContinue; $script:failures++ }
 }
 function New-Dumps($wd) { 1..2 | ForEach-Object { New-Item (Join-Path $wd "d$_.dmp") -ItemType File -Force | Out-Null } }
 
