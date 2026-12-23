@@ -1,5 +1,65 @@
 # InferDeck - Changelog
 
+## [1.6.0] - 2026-12-23
+
+### Upgrading
+Replace `inferdeck-gateway.exe`, the DLLs beside it, `providers\` and `static\`,
+and copy `data\pricing.json` and `data\model-bundles.json`. Keep your own
+`config\` folder and your Radiance engine folders in
+`providers\radiance\engines\`. No setting was removed.
+
+The gateway now checks every config value when you save. Before this, it could
+accept an active profile with an invalid value and then ignore it. The
+configuration section on the Health page shows whether your profile is in use.
+
+### Security
+- Requests for dashboard files can no longer make the gateway open a path
+  outside `static\`, including a network share. Before this, anyone who could
+  reach the port could make the service contact another machine.
+- A web address with an encoded line break can no longer add false log lines.
+- The dashboard development server listens on this computer only.
+
+### Changed
+- Saving a config, alias or model change waits up to 120 seconds for running
+  responses to finish before the reload. New requests get 503 during that time.
+- `gateway.log` rotates at 20 MB and keeps 5 files. Successful polling requests
+  are logged at debug level.
+- `finish_reason` is `length` when a tool call was cut by the token limit.
+  Responses reports the same case as `incomplete`.
+- Voice jobs no longer push images, music and videos out of the media history.
+- The dashboard asks before you leave with unsaved settings or a running
+  generation, and before it starts a benchmark.
+- "Month" on the image, music, video and decision usage pages means the last
+  30 days, as on the other usage pages.
+- The MCP `generate_music` tool accepts up to 136 seconds, the longest track it
+  can return. `generate_image` accepts up to 8 megapixels across all images.
+
+### Fixed
+- Chat streams start with the assistant role, which the OpenAI SDK stream
+  helpers need.
+- Chat and Responses accept null for optional fields. A field with the wrong
+  type returns 400. Errors no longer return 200.
+- Responses accepts the `reasoning` items it returns.
+- A model that fails to load reports the real error instead of `no_slots`.
+- Failed speech returns an error instead of an empty file.
+- A load that cannot fit no longer unloads the models already in memory.
+- A request to a loaded model no longer waits for another model to load.
+- Unregistering a model removes only that model from the config.
+- A refused delete or archive no longer restarts the gateway.
+- One unreadable entry no longer empties the managed model list.
+- Fully downloaded partial files resume, and archiving to another drive works.
+- An active profile that cannot use its address or log file falls back to
+  `gateway.yml` instead of stopping startup.
+- Average tokens per second stays correct after a restart.
+- An expired dashboard session asks you to sign in and keeps your edits.
+- API keys can be copied when the dashboard is opened over plain HTTP.
+- The MCP `cancel_media_job` tool works, and the MCP installer finishes.
+- Releases include the model bundle recipes, so bundle installs are available.
+
+### Removed
+- `deploy-alpha18.ps1` and the `ops\` scripts for the retired scheduled task
+  deployment. See `docs/DEPLOY.md`.
+
 ## [1.5.0] - 2026-12-22
 
 ### Upgrading
