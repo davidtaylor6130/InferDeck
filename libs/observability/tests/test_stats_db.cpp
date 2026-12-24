@@ -41,6 +41,22 @@ TEST_CASE("StatsDb: record_request persists and round-trips", "[observability][s
   REQUIRE(rows[2].prompt_tokens == 10);
 }
 
+TEST_CASE("StatsDb: windowed usage counts successful requests by resolved model", "[observability][stats]") {
+  const auto dir = test_helpers::make_temp_dir("statsdb_window");
+  StatsDb db((dir / "stats.db").string());
+  REQUIRE(db.healthy());
+  db.record_request({1000, "qwen", 1, 1, 1.0, 1.0, 200, 0});
+  db.record_request({5000, "qwen", 1, 1, 1.0, 1.0, 200, 0});
+  db.record_request({6000, "qwen", 0, 0, 1.0, 0.0, 500, 0});
+  db.record_request({2000, "old", 1, 1, 1.0, 1.0, 200, 0});
+  const auto usage = db.model_usage_since(3000);
+  REQUIRE(usage.size() == 2);
+  for (const ModelRecentUsage& row : usage) {
+    CHECK(row.requests == (row.model == "qwen" ? 1 : 0));
+    CHECK(row.last_used_unix_ms == (row.model == "qwen" ? 5000 : 2000));
+  }
+}
+
 TEST_CASE("StatsDb: model usage aggregates survive reopen", "[observability][stats]") {
   const auto dir = test_helpers::make_temp_dir("statsdb_usage");
   const auto path = (dir / "stats.db").string();
@@ -593,6 +609,9 @@ TEST_CASE("StatsDb: alias requests count on the model that served them",
   row.resolved_model = "moe-35b";
   db.record_request(row);
   db.record_request({3000, "moe-35b", 1, 2, 10.0, 0.0, 200, 0});
+  RequestRow other_case{500, "MoE-35B", 0, 0, 1.0, 0.0, 200, 0};
+  other_case.resolved_model = "moe-35b";
+  db.record_request(other_case);
 
   const auto usage = db.model_usage();
   REQUIRE(usage.size() == 2);
@@ -609,9 +628,6 @@ TEST_CASE("StatsDb: alias requests count on the model that served them",
   const auto aliases = db.alias_usage();
   REQUIRE(aliases.size() == 2);
   CHECK(aliases[0].alias == "normal");
-  RequestRow other_case{500, "MoE-35B", 0, 0, 1.0, 0.0, 200, 0};
-  other_case.resolved_model = "moe-35b";
-  db.record_request(other_case);
   CHECK(aliases[0].model == "moe-35b");
   CHECK(aliases[1].model == "dense-27b");
   CHECK(aliases[1].completion_tokens == 20);

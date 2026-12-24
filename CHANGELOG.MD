@@ -4,7 +4,11 @@
 
 ### Upgrading
 Replace the same files as for 1.6.0. `providers\zonos3\` is new. No setting was
-removed.
+removed. Two model settings are now refused:
+- `draft_model` on a Radiance model, whose drafter is inside the `.rad` file.
+  Remove it first, because the gateway does not start with it.
+- `data_dir` on a VITS voice, which then does not load. sherpa-onnx 2 dropped
+  espeak-ng, so use a voice with a lexicon.
 
 ### Added
 - ZONOS3-Mini speech, as the `zonos3` runtime for `/v1/audio/speech`. See
@@ -14,12 +18,35 @@ removed.
   memory. Each card has its own memory accounting, so loading a model on one
   card does not shrink or unload a model on another.
 - The status API lists every graphics card under `hardware.gpus`.
+- Models can be moved to a NAS folder and brought back, through the API
+  (`model_store.offload_root`). A local file is deleted only after the copy was
+  read back and matched. A request for a moved model starts the copy back and
+  returns 503 `model_restoring` with the progress.
+- ZONOS3 can speak with a voice made from a 5 to 60 second clip, through
+  `/api/inferdeck/v1/voices`. Adding a voice requires a consent statement.
 
 ### Changed
 - When memory is short, the least recently used idle model gives it up first. A
   model with `vram_fixed_mb` and `vram_per_slot_mb` set loses only as many slots
   as needed, and is unloaded only when that is not enough.
 - A model is never spread over several graphics cards.
+- llama.cpp `a4e5552db` to v1.2.0; sherpa-onnx 1.13.2 to 2.0.4; whisper.cpp to
+  1.9.6; acestep.cpp to `dea01b49`.
+- The model store lists `.rad` files.
+
+### Fixed
+- A transcription model that detects the language itself no longer returns empty
+  text.
+- Supertonic stops soon after a request is cancelled.
+- Radiance `dflash2` no longer needs a `draft_model` (#228).
+- A missing TEMP folder fails a Radiance load instead of ending the gateway (#229).
+- A graphics card lost during cleanup restarts the service like any other loss
+  (#198).
+- The usage pages count alias requests on the model that served them, and no
+  longer list a different spelling of a model name as an alias (#224).
+- A configured memory budget no longer exceeds the card that is fitted.
+- A NAS or archive folder that is offline no longer stops the gateway from
+  starting.
 
 ## [1.6.0] - 2026-12-23
 

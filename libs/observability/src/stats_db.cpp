@@ -526,6 +526,27 @@ std::vector<ModelUsageRow> StatsDb::model_usage() const
   return model_usage_locked();
 }
 
+std::vector<ModelRecentUsage> StatsDb::model_usage_since(std::int64_t since_ms) const
+{
+  std::lock_guard lk(mtx_);
+  std::vector<ModelRecentUsage> out;
+  if (!healthy_) return out;
+  auto* db = static_cast<sqlite3*>(db_);
+  sqlite3_stmt* stmt = nullptr;
+  const char* sql =
+    "SELECT COALESCE(NULLIF(resolved_model, ''), model) AS usage_model, "
+    "SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END), MAX(ts) FROM requests "
+    "WHERE status_code >= 200 AND status_code < 300 GROUP BY usage_model;";
+  if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) return out;
+  sqlite3_bind_int64(stmt, 1, since_ms);
+  while (sqlite3_step(stmt) == SQLITE_ROW) {
+    const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+    out.push_back({name ? name : "", sqlite3_column_int64(stmt, 1), sqlite3_column_int64(stmt, 2)});
+  }
+  sqlite3_finalize(stmt);
+  return out;
+}
+
 std::vector<ModelUsageRow> StatsDb::model_usage_locked() const
 {
   std::vector<ModelUsageRow> out;

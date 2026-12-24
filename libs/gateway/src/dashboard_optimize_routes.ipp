@@ -22,6 +22,10 @@
                             registered.error().message);
                 return;
             }
+            if (deps.model_store && deps.model_store->is_offloaded(model_name)) {
+                write_error(resp, 409, "model_offloaded", "bring the model back from the NAS first");
+                return;
+            }
             const auto& info = *registered;
             if (info.runtime != "llama_cpp") {
                 write_error(resp, 400, "optimization_runtime_unsupported",
@@ -121,6 +125,10 @@
             if (!registered) {
                 write_error(resp, 404, "optimization_model_not_found",
                             registered.error().message);
+                return;
+            }
+            if (deps.model_store && deps.model_store->is_offloaded(model_name)) {
+                write_error(resp, 409, "model_offloaded", "bring the model back from the NAS first");
                 return;
             }
             const auto& info = *registered;

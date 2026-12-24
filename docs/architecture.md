@@ -187,6 +187,8 @@ The model store uses Hugging Face metadata and resolver endpoints through native
 
 Removal is limited to store-managed paths. Loaded or active models cannot be removed. Archive moves a managed artifact into `model_store.archive_root`; permanent delete removes it after an explicit dashboard confirmation.
 
+Offload is separate from archive: it moves a registered model's files to `model_store.offload_root` and keeps the model registered. `GET model-store/storage` lists candidates coldest first with transfer progress; `POST model-store/offload` and `restore` take `{"models": [...]}`; `POST model-store/transfers/:id/cancel` stops one. A single worker copies, re-reads and compares SHA-256 before any local file is deleted, and deletes only while the model is unloaded and idle. Finished NAS copies are never deleted. A request for an offloaded model returns 503 `model_restoring` with `Retry-After` and starts the restore, or 503 `model_offloaded` when auto swap is off.
+
 ## Configuration
 
 `config/gateway.yml` remains the only active configuration source. The dashboard retrieves a secret-masked document and an optimistic revision. Common controls modify the YAML document while retaining comments and unknown keys; the full editor covers all settings. The server restores unchanged secret sentinels, validates the complete document, atomically replaces the active file, and applies it through the gateway's graceful in-process reload loop.

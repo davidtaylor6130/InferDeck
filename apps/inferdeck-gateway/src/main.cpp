@@ -150,8 +150,8 @@ int run_gateway(const fs::path& config_path) {
     configure_coordinator(coordinator, cfg);
     std::atomic<ComputeResource> maintenance_resource{ComputeResource::None};
     ModelStore model_store(cfg.model_store_root, cfg.model_store_archive_root,
-                           cfg.model_store_hf_token, coordinator, {}, {},
-                           &maintenance_resource);
+                           cfg.model_store_hf_token, coordinator, {}, {}, &maintenance_resource);
+    model_store.set_offload_root(cfg.model_store_offload_root);
 
     observability::Metrics metrics;
     observability::GpuTelemetry gpu;
@@ -203,11 +203,11 @@ int run_gateway(const fs::path& config_path) {
     deps.media_default_models = cfg.media_default_models;
     deps.api_keys = api_keys;
     apply_speech_deps(deps, cfg);
+    deps.offload_gate = offload_load_gate(model_store, cfg.auto_swap);
     deps.background_idle_after_seconds = cfg.background_idle_after_seconds;
     deps.public_data_plane_access = !cfg.auth_required;
     auto derivative_deps = deps;
-    derivative_deps.compatibility_profile =
-        CompatibilityProfile::OpenAIDerivative;
+    derivative_deps.compatibility_profile = CompatibilityProfile::OpenAIDerivative;
     ProfileBenchmarkManager profile_benchmark{
         coordinator,
         &swap_tracker,

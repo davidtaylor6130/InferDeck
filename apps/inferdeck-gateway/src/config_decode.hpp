@@ -83,6 +83,9 @@ inline GatewayConfig decode_config(const YAML::Node& root) {
         const auto& store = root["model_store"];
         if (store["root"]) cfg.model_store_root = store["root"].as<std::string>();
         if (store["archive_root"]) cfg.model_store_archive_root = store["archive_root"].as<std::string>();
+        if (store["offload_root"] && !store["offload_root"].IsNull()) {
+            cfg.model_store_offload_root = store["offload_root"].as<std::string>();
+        }
         if (store["hf_token"]) cfg.model_store_hf_token = store["hf_token"].as<std::string>();
     }
     if (root["default_model"]) {

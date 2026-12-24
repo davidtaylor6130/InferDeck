@@ -88,6 +88,10 @@ public:
 
     foundation::Result<void> register_existing(const ModelInfo& info);
     foundation::Result<void> unregister(const std::string& name);
+    /// <summary>Runs action with model loads blocked; refuses if any named model is loaded or active.</summary>
+    foundation::Result<void> run_while_unloaded(
+        const std::vector<std::string>& names,
+        const std::function<foundation::Result<void>()>& action);
 
     foundation::Result<void> load(const std::string& name);
     foundation::Result<void> load_with_lock_deadline(
@@ -315,11 +319,11 @@ private:
     std::unordered_set<std::string> reduced_lenders_;
     std::unordered_set<std::string> restore_wanted_;
     std::vector<GpuPool> gpus_{1};
+    int configured_budget_mb_{0};
     int vram_safety_margin_mb_{k_default_vram_safety_margin_mb};
     std::string last_resource_decision_{};
     std::condition_variable cv_;
     std::deque<SlotWaiter> waiters_;
-    int configured_budget_mb_{0};
     std::uint64_t next_waiter_id_{1};
     std::uint64_t resource_generation_{0};
     std::size_t max_queue_size_{128};

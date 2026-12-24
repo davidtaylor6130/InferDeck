@@ -269,6 +269,14 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
             return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
                                          "model_store.archive_root cannot be empty");
         }
+        if (root["model_store"] && root["model_store"]["offload_root"] &&
+            !root["model_store"]["offload_root"].IsNull()) {
+            const std::string offload_root = root["model_store"]["offload_root"].as<std::string>();
+            if (!offload_root.empty() && !std::filesystem::path(offload_root).is_absolute()) {
+                return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
+                                             "model_store.offload_root must be an absolute path");
+            }
+        }
         std::unordered_set<std::string> names;
         std::unordered_map<std::string, int> admission_pool_limits;
         if (root["model_registry"]) {

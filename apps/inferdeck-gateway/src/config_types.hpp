@@ -59,6 +59,7 @@ struct GatewayConfig {
     std::vector<model::ModelAlias> model_aliases{};
     std::string model_store_root{"models/store"};
     std::string model_store_archive_root{"models/archive"};
+    std::string model_store_offload_root{};
     std::string model_store_hf_token{};
 };
 

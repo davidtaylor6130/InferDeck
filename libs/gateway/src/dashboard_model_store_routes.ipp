@@ -122,6 +122,87 @@
         write_json(resp, 200, {{"ok", true}});
     }));
 
+    const auto default_model_names = [deps] {
+        std::unordered_set<std::string> names;
+        const auto keep = [&](const std::string& name) {
+            const auto resolved = resolve_model_name(deps.gw, name);
+            names.insert(resolved ? resolved->resolved : name);
+        };
+        keep(deps.gw.default_model);
+        for (const auto& [_, name] : deps.gw.media_default_models) keep(name);
+        return names;
+    };
+
+    server.Get(R"(^/api/inferdeck/v1/model-store/storage$)", wrap([deps, default_model_names](
+                                                                const httplib::Request&, httplib::Response& resp) {
+        if (!deps.model_store) {
+            write_error(resp, 503, "model_store_unavailable", "model store is unavailable");
+            return;
+        }
+        nlohmann::json body = deps.model_store->storage(default_model_names());
+        std::unordered_map<std::string, observability::ModelRecentUsage> usage;
+        if (deps.gw.stats_db) {
+            const std::int64_t month_ago = std::chrono::duration_cast<std::chrono::milliseconds>(
+                (std::chrono::system_clock::now() - std::chrono::days{30}).time_since_epoch()).count();
+            for (const auto& row : deps.gw.stats_db->model_usage_since(month_ago)) usage[row.model] = row;
+        }
+        nlohmann::json& models = body["models"];
+        for (nlohmann::json& entry : models) {
+            const observability::ModelRecentUsage& row = usage[entry.value("name", "")];
+            entry["requests30d"] = row.requests;
+            entry["lastUsedUnixMs"] = row.last_used_unix_ms;
+        }
+        std::sort(models.begin(), models.end(), [](const nlohmann::json& left, const nlohmann::json& right) {
+            return std::pair(left.value("requests30d", std::int64_t{0}), left.value("lastUsedUnixMs", std::int64_t{0})) <
+                   std::pair(right.value("requests30d", std::int64_t{0}), right.value("lastUsedUnixMs", std::int64_t{0}));
+        });
+        write_json(resp, 200, std::move(body));
+    }));
+
+    server.Post(R"(^/api/inferdeck/v1/model-store/(offload|restore)$)", wrap([deps, default_model_names](
+                                                                const httplib::Request& req, httplib::Response& resp) {
+        if (!deps.model_store) {
+            write_error(resp, 503, "model_store_unavailable", "model store is unavailable");
+            return;
+        }
+        const bool offload = req.matches[1].str() == "offload";
+        if (offload && maintenance_mode_active(deps.gw)) {
+            write_error(resp, 409, "maintenance_mode",
+                        "models cannot change during quantization or benchmarking; try again when it finishes");
+            return;
+        }
+        try {
+            const auto models = nlohmann::json::parse(req.body).at("models").get<std::vector<std::string>>();
+            const auto result = offload ? deps.model_store->offload(models, default_model_names())
+                                        : deps.model_store->restore(models);
+            if (!result) {
+                const auto code = result.error().code;
+                write_error(resp, code == foundation::ErrorCode::NotFound ? 404
+                                : code == foundation::ErrorCode::InvalidArgument ? 400 : 409,
+                            "model_transfer_refused", result.error().message);
+                return;
+            }
+            write_json(resp, 202, {{"id", *result}, {"state", "queued"}});
+        } catch (const std::exception& error) {
+            write_error(resp, 400, "invalid_model_transfer", error.what());
+        }
+    }));
+
+    server.Post(R"(^/api/inferdeck/v1/model-store/transfers/([0-9]{1,18})/cancel$)",
+                wrap([deps](const httplib::Request& req, httplib::Response& resp) {
+        if (!deps.model_store) {
+            write_error(resp, 503, "model_store_unavailable", "model store is unavailable");
+            return;
+        }
+        const auto result = deps.model_store->cancel_transfer(std::stoull(req.matches[1].str()));
+        if (!result) {
+            write_error(resp, result.error().code == foundation::ErrorCode::NotFound ? 404 : 409,
+                        "transfer_control_failed", result.error().message);
+            return;
+        }
+        write_json(resp, 200, {{"ok", true}});
+    }));
+
     server.Post(R"(^/api/inferdeck/v1/model-store/(remove|archive)$)", wrap([deps](const httplib::Request& req,
                                                              httplib::Response& resp) {
         if (!deps.model_store) {

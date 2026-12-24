@@ -50,6 +50,20 @@ foundation::Result<void> BackendCoordinator::unregister(const std::string& name)
     return foundation::Ok();
 }
 
+foundation::Result<void> BackendCoordinator::run_while_unloaded(
+    const std::vector<std::string>& names,
+    const std::function<foundation::Result<void>()>& action) {
+    std::lock_guard<std::recursive_mutex> swap_lock(swap_mutex_);
+    std::lock_guard<std::recursive_mutex> sidecar_lock(sidecar_mutex_);
+    for (const std::string& name : names) {
+        if (is_loaded(name) || active_request_count(name) > 0) {
+            return foundation::Err<void>(foundation::ErrorCode::ResourceBusy,
+                                         "model is loaded or in use: " + name);
+        }
+    }
+    return action();
+}
+
 foundation::Result<void> BackendCoordinator::load(const std::string& name) {
     return load_with_lock_deadline(name, clock::time_point::max(), {});
 }

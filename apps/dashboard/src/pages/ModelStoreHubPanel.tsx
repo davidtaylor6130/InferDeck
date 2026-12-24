@@ -182,7 +182,7 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
 
   const retire = async (model: string, action: 'archive' | 'remove') => {
     const ok = await confirm(action === 'archive'
-      ? { title: `Archive ${model}?`, detail: 'It moves to the archive folder and is removed from InferDeck. You can restore it later.', confirmLabel: 'Archive' }
+      ? { title: `Archive ${model}?`, detail: 'It moves to the archive folder and is removed from InferDeck. InferDeck cannot restore it for you.', confirmLabel: 'Archive' }
       : { title: `Delete ${model}?`, detail: 'The downloaded files are deleted permanently. This cannot be undone.', confirmLabel: 'Delete', destructive: true });
     if (!ok) return;
     setError('');

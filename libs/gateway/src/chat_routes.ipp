@@ -204,7 +204,10 @@ std::optional<AcquiredChatSlot> acquire_chat_slot(
         load_failure = loaded;
         return foundation::Err<void>(loaded.error_code, loaded.message);
     };
-    auto slot = deps.coordinator.acquire_slot(model_name, opts);
+    if (deps.offload_gate) load_failure = deps.offload_gate(model_name);
+    foundation::Result<int> slot = load_failure
+        ? foundation::Err<int>(load_failure->error_code, load_failure->message)
+        : deps.coordinator.acquire_slot(model_name, opts);
     if (slot) {
         acquired.slot_id = *slot;
         acquired.live->progress->slot.store(*slot);

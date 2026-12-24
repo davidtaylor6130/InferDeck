@@ -56,6 +56,13 @@ TEST_CASE("Configuration schema rejects unknown keys with precise paths",
           "unknown configuration key: anthropic");
 }
 
+TEST_CASE("Configuration accepts only an empty or absolute offload root", "[config]") {
+    CHECK(validate_config_text("schema_version: 1\nmodel_store:\n  offload_root: ''\n"));
+    CHECK(validate_config_text("schema_version: 1\nmodel_store:\n  offload_root: '\\\\nas\\models'\n"));
+    CHECK_FALSE(validate_config_text("schema_version: 1\nmodel_store:\n  offload_root: models/nas\n"));
+    CHECK_FALSE(validate_config_text("schema_version: 1\nmodel_store:\n  offload_path: C:/nas\n"));
+}
+
 TEST_CASE("Configuration accepts separate media model defaults",
           "[config][media-defaults]") {
     const auto valid = validate_config_text(

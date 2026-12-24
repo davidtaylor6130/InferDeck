@@ -143,6 +143,8 @@ void ProfileBenchmarkScheduler::evaluate() {
             std::lock_guard lock(mutex_);
             if (attempted_date_[name] == today) continue;
         }
+        std::error_code file_error;
+        if (!std::filesystem::is_regular_file(info.gguf_path, file_error)) continue;
         const auto gpu = gpu_for_model(gpu_.latest(), info);
         if (!gpu.available || gpu.vram_total_mb <= 0.0 || gpu.utilization_pct > 20.0) continue;
         optimize::ProfileInput input;

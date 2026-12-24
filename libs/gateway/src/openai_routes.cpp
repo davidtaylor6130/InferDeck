@@ -64,6 +64,10 @@ std::string base64_floats(const std::vector<float>& values) {
 foundation::Result<int> acquire_for_request(
     const httplib::Request& req, const GatewayDeps& deps,
     const std::string& model_name, int priority) {
+    if (deps.offload_gate) {
+        const std::optional<EnsureLoadedResult> offloaded = deps.offload_gate(model_name);
+        if (offloaded) return foundation::Err<int>(offloaded->error_code, offloaded->message);
+    }
     const auto model_info = deps.coordinator.registry().get_info_result(model_name);
     const int request_queue_timeout_seconds = model_info
         ? model_info->request_queue_timeout_seconds : 300;

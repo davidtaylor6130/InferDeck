@@ -178,8 +178,9 @@ void handle_audio_speech(const httplib::Request& req, httplib::Response& resp,
     const auto prepared = ensure_model_loaded(
         deps, runtime_model, validation_deadline, cancelled);
     if (!prepared.ok) {
-        write_error(resp, prepared.status, "speech_admission_failed",
-                    prepared.message);
+        if (!write_if_offloaded(resp, deps, runtime_model)) {
+            write_error(resp, prepared.status, "speech_admission_failed", prepared.message);
+        }
         return;
     }
     VoiceSessionGuard voice_session(req, deps);
@@ -193,7 +194,9 @@ void handle_audio_speech(const httplib::Request& req, httplib::Response& resp,
     if (!slot) {
         const int status = status_for(slot.error().code);
         const int internal_status = internal_status_for(slot.error().code);
-        write_error(resp, status, "speech_admission_failed", slot.error().message);
+        if (!write_if_offloaded(resp, deps, runtime_model)) {
+            write_error(resp, status, "speech_admission_failed", slot.error().message);
+        }
         record_media(deps, model_name, 0, internal_status, -1,
                      0.0, 0, observation);
         finish_job(job, internal_status == 499 ? "cancelled" : "failed");

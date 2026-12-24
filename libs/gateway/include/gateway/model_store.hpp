@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -18,6 +20,7 @@
 
 #include "foundation/result.hpp"
 #include "gateway/compute_resource.hpp"
+#include "gateway/ensure_loaded_result.hpp"
 #include "model/backend_coordinator.hpp"
 
 namespace inferdeck::gateway {
@@ -66,6 +69,19 @@ struct StoreQuantization {
     std::string output_path;
     std::uint64_t output_size{0};
     std::string output_sha256;
+};
+
+struct StoreTransfer {
+    std::uint64_t id{0};
+    std::string kind;
+    std::vector<std::string> models;
+    std::string state{"queued"};
+    std::string error;
+    std::uint64_t bytes_done{0};
+    std::uint64_t bytes_total{0};
+    std::chrono::steady_clock::time_point started{};
+    std::chrono::steady_clock::time_point finished{};
+    std::shared_ptr<std::atomic<bool>> cancelled;
 };
 
 class IModelStoreTransport {
@@ -135,13 +151,53 @@ public:
         const std::string& quantization,
         int threads = 0);
 
+    /// <summary>Sets the NAS folder that archived model files move to; empty turns offload off.</summary>
+    void set_offload_root(std::filesystem::path root);
+    /// <summary>Queues a verified move of the models' own files to the NAS folder.</summary>
+    foundation::Result<std::uint64_t> offload(const std::vector<std::string>& models,
+                                              const std::unordered_set<std::string>& keep_local = {});
+    /// <summary>Queues a verified copy back; a matching queued restore is reused.</summary>
+    foundation::Result<std::uint64_t> restore(const std::vector<std::string>& models);
+    foundation::Result<void> cancel_transfer(std::uint64_t id);
+    [[nodiscard]] bool is_offloaded(const std::string& model_name) const;
+    [[nodiscard]] std::vector<StoreTransfer> transfers() const;
+    [[nodiscard]] nlohmann::json storage(const std::unordered_set<std::string>& keep_local = {}) const;
+
     [[nodiscard]] std::vector<StoreDownload> downloads() const;
     [[nodiscard]] std::vector<StoreQuantization> quantizations() const;
     [[nodiscard]] nlohmann::json installed() const;
     [[nodiscard]] nlohmann::json library() const;
 
 private:
+    struct OffloadedFile {
+        std::string local;
+        std::string remote;
+        std::uint64_t size{0};
+        std::string sha256;
+    };
+    struct OffloadPlan {
+        std::vector<std::filesystem::path> files;
+        std::vector<std::string> affected;
+        std::vector<std::string> shared_with;
+    };
+    [[nodiscard]] std::optional<OffloadedFile> offloaded_file(const std::filesystem::path& path) const;
+    [[nodiscard]] std::vector<std::filesystem::path> model_files(const model::ModelInfo& info) const;
+    [[nodiscard]] OffloadPlan plan_offload(const std::vector<std::string>& models) const;
+    [[nodiscard]] std::string offload_block_reason(
+        const std::string& model_name, const std::unordered_set<std::string>& keep_local) const;
+    [[nodiscard]] bool in_transfer(const std::string& model_name) const;
+    [[nodiscard]] std::optional<std::uint64_t> queued_restore(const std::vector<std::string>& models) const;
+    [[nodiscard]] std::optional<std::uint64_t> queued_restore_locked(const std::vector<std::string>& models) const;
+    std::uint64_t queue_transfer(const std::string& kind, const std::vector<std::string>& models,
+                                 std::uint64_t bytes_total);
+    void transfer_loop();
+    void add_transfer_bytes(std::uint64_t id, std::uint64_t bytes);
+    foundation::Result<void> run_offload(const StoreTransfer& job);
+    foundation::Result<void> run_restore(const StoreTransfer& job);
+    void load_ledger();
+    foundation::Result<void> save_ledger();
     foundation::Result<StoreFile> resolve_file(
+
         const std::string& repo, const std::string& filename,
         const std::string& runtime, const std::string& modality);
     foundation::Result<std::vector<StoreFile>> resolve_bundle(
@@ -203,7 +259,27 @@ private:
     nlohmann::json unloaded_entries_{nlohmann::json::object()};
     std::mutex manifest_mutex_;
     std::uint64_t next_id_{1};
+    std::filesystem::path offload_root_;
+    std::map<std::string, OffloadedFile> ledger_;
+    bool ledger_unreadable_{false};
+    std::vector<StoreTransfer> transfers_;
+    std::condition_variable transfer_ready_;
+    std::thread transfer_worker_;
+    bool stopping_{false};
 };
+
+/// <summary>Copies to destination.partial, re-reads it without the cache, compares SHA-256 and
+/// renames. Returns the hash; never replaces an existing destination.</summary>
+foundation::Result<std::string> copy_verified(
+    const std::filesystem::path& source,
+    const std::filesystem::path& destination,
+    const std::string& expected_sha256 = {},
+    const std::shared_ptr<std::atomic<bool>>& cancelled = {},
+    const std::function<void(std::uint64_t)>& progress = {});
+
+/// <summary>Returns the load answer for a model on the NAS, starting its restore when auto swap is on.</summary>
+std::function<std::optional<EnsureLoadedResult>(const std::string&)> offload_load_gate(
+    ModelStore& store, bool auto_swap);
 
 /// Moves a model file or folder to another drive: copies it beside destination,
 /// checks size and SHA-256 of every file, then removes the source. The source is
@@ -219,5 +295,6 @@ foundation::Result<void> move_artifact(
 
 nlohmann::json to_json(const StoreDownload& download);
 nlohmann::json to_json(const StoreQuantization& quantization);
+nlohmann::json to_json(const StoreTransfer& transfer);
 
 }

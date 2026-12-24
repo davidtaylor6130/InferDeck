@@ -247,6 +247,23 @@ All operations use one `ConfigRepository` transaction lock. Alias and model
 registry mutations execute inside that transaction, so concurrent config,
 alias, unregister, and reset requests cannot overwrite one another.
 
+## Model offload
+
+`model_store.offload_root` is the NAS folder that the owner can move model files
+to. Empty or absent turns the feature off; a set value must be an absolute path.
+The service never touches it at startup.
+
+Use a UNC name (`\\server\share\folder`), not a mapped drive letter. The
+`InferDeck` service runs as LocalSystem, which signs in to a share as the
+computer account, so prove that it can write, read back and rename there before
+relying on it.
+
+The NAS is an archive only. Models never run from it, and nothing moves on its
+own. Files are mirrored by source path (`E:\InferDeck\models\a.gguf` becomes
+`<offload_root>\E\InferDeck\models\a.gguf`). `<model_store.root>/offloaded.json`
+records each moved file, its NAS path, size and SHA-256. If that ledger is lost,
+copy the files back by hand from the mirrored folders.
+
 ## Secrets
 
 `auth.token`, `control.token`, and `model_store.hf_token` are returned as
