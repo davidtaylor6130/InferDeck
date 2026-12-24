@@ -666,8 +666,9 @@ bool BackendCoordinator::request_waits_for_priority_media_locked(
         bool any_session = false;
         bool matching_session = false;
         const auto now = clock::now();
+        const GpuPool* gpu = gpu_locked(name);
         for (const auto& [key, session] : priority_sessions_) {
-            if (!session.live(now)) continue;
+            if (!session.live(now) || gpu_locked(session.model) != gpu) continue;
             any_session = true;
             if (key == reservation_key && session.model == name) {
                 matching_session = true;

@@ -66,10 +66,10 @@ run_profile_benchmark_trial(
     }
     std::unique_ptr<model::IModel> runtime(text);
     (void)created.release();
-    const double baseline_vram = gpu.latest().vram_mb;
+    const double baseline_vram = inferdeck::gateway::gpu_for_model(gpu.latest(), registered).vram_mb;
     std::atomic<double> peak_vram{baseline_vram};
     const auto sample_vram = [&] {
-        const double sample = gpu.latest().vram_mb;
+        const double sample = inferdeck::gateway::gpu_for_model(gpu.latest(), registered).vram_mb;
         double current = peak_vram.load();
         while (sample > current &&
                !peak_vram.compare_exchange_weak(current, sample)) {}
@@ -85,7 +85,7 @@ run_profile_benchmark_trial(
     const auto unload = [&] {
         (void)runtime->unload();
         for (int sample = 0; sample < 20; ++sample) {
-            if (gpu.latest().vram_mb <= baseline_vram + 512.0) break;
+            if (inferdeck::gateway::gpu_for_model(gpu.latest(), registered).vram_mb <= baseline_vram + 512.0) break;
             std::this_thread::sleep_for(std::chrono::milliseconds{100});
         }
     };

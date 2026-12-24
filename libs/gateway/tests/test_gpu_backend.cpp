@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "gateway/gpu_backend.hpp"
+#include "gateway/model_gpu.hpp"
 
 using inferdeck::gateway::compiled_gpu_backend;
 using inferdeck::gateway::gpu_backend_diagnostics;
@@ -46,4 +47,22 @@ TEST_CASE("ggml backend selection does not override another runtime", "[radiance
     ModelInfo info = info_with(ModelCompute::RocmGpu);
     info.runtime = "radiance";
     CHECK_FALSE(validate_model_compute(info).has_value());
+}
+
+TEST_CASE("profile analysis reads the card a model is pinned to")
+{
+    inferdeck::observability::GpuStats stats;
+    stats.available = true;
+    stats.vram_total_mb = 32000;
+    stats.cards = {{"AMD Radeon AI PRO R9700", 5, 30000, 32000, 0, true},
+                   {"NVIDIA GeForce RTX 2060 SUPER", 60, 1500, 8192, 0, true}};
+    auto info = info_with(ModelCompute{});
+    CHECK(inferdeck::gateway::gpu_for_model(stats, info).vram_total_mb == 32000);
+    info.device = "rtx 2060";
+    const auto pinned = inferdeck::gateway::gpu_for_model(stats, info);
+    CHECK(pinned.vram_total_mb == 8192);
+    CHECK(pinned.vram_mb == 1500);
+    CHECK(pinned.utilization_pct == 60);
+    info.device = "RTX 9999";
+    CHECK_FALSE(inferdeck::gateway::gpu_for_model(stats, info).available);
 }

@@ -1910,7 +1910,7 @@ TEST_CASE("Graphics card names match by part, and Vulkan backends are pinned to 
     CHECK_FALSE(gpu_name_matches("AMD Radeon AI PRO R9700", "2060"));
     CHECK_FALSE(gpu_name_matches("AMD Radeon AI PRO R9700", ""));
     CHECK(pin_vulkan_backend("vulkan", "Vulkan1") == "Vulkan1");
-    CHECK(pin_vulkan_backend("diffusion=vulkan0,te=cpu", "Vulkan1") == "diffusion=Vulkan1,te=cpu");
+    CHECK(pin_vulkan_backend("diffusion=vulkan0,te=cpu", "Vulkan1") == "Vulkan1,diffusion=Vulkan1,te=cpu");
     CHECK(pin_vulkan_backend("cpu", "Vulkan1") == "cpu");
 }
 
@@ -1934,6 +1934,7 @@ TEST_CASE("BackendCoordinator: a model on a second card does not disturb the fir
     add("large", 5000, "2060");
     add("other", 6000, "");
     add("missing", 1000, "RTX 9999");
+    add("small", 1000, "2060");
     BackendCoordinator coordinator(reg);
     coordinator.set_vram_budget(32000, 1000);
     const auto report = [&coordinator](int first_used, int second_used) {
@@ -1987,6 +1988,27 @@ TEST_CASE("BackendCoordinator: a model on a second card does not disturb the fir
         waiter.join();
         CHECK(blocked);
         CHECK(coordinator.is_loaded("decision"));
+    }
+    SECTION("models that are fully counted in measured use are not counted twice") {
+        report(27500, 5900);
+        REQUIRE(coordinator.swap_to("small"));
+        CHECK(coordinator.is_loaded("decision"));
+        CHECK(coordinator.is_loaded("speech"));
+    }
+    SECTION("a voice session protects its chat model but not from its own speech or the other card") {
+        REQUIRE(coordinator.unload("speech"));
+        REQUIRE(coordinator.unload("decision"));
+        const auto token = coordinator.reserve_priority_session("voice", "chat", std::chrono::seconds{5});
+        CHECK(coordinator.swap_to("speech"));
+        CHECK(coordinator.swap_to("decision"));
+        const auto refused = coordinator.swap_to("other");
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().code == ErrorCode::ResourceBusy);
+        CHECK(coordinator.is_loaded("chat"));
+        AcquireSlotOptions options;
+        options.timeout = std::chrono::milliseconds{500};
+        CHECK(coordinator.acquire_slot("decision", options));
+        coordinator.release_priority_session("voice", token);
     }
     SECTION("a card that is not fitted is an error, not a fallback") {
         const auto result = coordinator.swap_to("missing");
@@ -3086,6 +3108,40 @@ TEST_CASE("BackendCoordinator: voice reservation stops a destructive GPU swap",
     CHECK(coordinator.is_loaded("gemma"));
     CHECK_FALSE(coordinator.is_loaded("qwen"));
     coordinator.release_priority_session("openwebui", token);
+}
+
+TEST_CASE("BackendCoordinator: GPU speech frees other models but not the chat a voice session reserved",
+          "[model][coordinator][voice][residency]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& info) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(info);
+        backend->vram_mb.store(info.vram_required_mb);
+        return backend;
+    });
+    auto chat = make_info("chat");
+    chat.vram_required_mb = 5000;
+    auto other = make_info("other");
+    other.vram_required_mb = 2000;
+    auto speech = make_info("speech");
+    speech.vram_required_mb = 2000;
+    speech.role = ModelRole::Media;
+    speech.capabilities = {"audio_speech"};
+    for (const auto& info : {chat, other, speech}) reg.register_model(info);
+    BackendCoordinator coordinator(reg);
+    const bool room_without_chat = GENERATE(true, false);
+    coordinator.set_vram_budget(room_without_chat ? 7000 : 6000, 0);
+    REQUIRE(coordinator.load("chat"));
+    if (room_without_chat) REQUIRE(coordinator.load("other"));
+    const auto token = coordinator.reserve_priority_session("voice", "chat", std::chrono::seconds{5});
+
+    const auto loaded = coordinator.swap_to("speech");
+
+    CHECK(loaded.has_value() == room_without_chat);
+    CHECK(coordinator.is_loaded("chat"));
+    CHECK_FALSE(coordinator.is_loaded("other"));
+    if (!loaded) CHECK(loaded.error().code == ErrorCode::ResourceBusy);
+    coordinator.release_priority_session("voice", token);
+    CHECK(coordinator.swap_to("speech"));
 }
 
 TEST_CASE("BackendCoordinator: evicts idle model only after resize options", "[model][coordinator][residency]") {

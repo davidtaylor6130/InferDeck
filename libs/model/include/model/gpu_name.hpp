@@ -20,11 +20,12 @@ inline bool gpu_name_matches(std::string_view name, std::string_view wanted)
 }
 
 /// <summary>Replaces each Vulkan device in a stable-diffusion.cpp backend setting, such as
-/// "diffusion=vulkan0,te=cpu", with the chosen card.</summary>
+/// "diffusion=vulkan0,te=cpu", with the chosen card. A setting that names modules also gets the card as
+/// its default, because stable-diffusion.cpp runs unnamed modules on the first card.</summary>
 inline std::string pin_vulkan_backend(const std::string& spec, const std::string& device_name)
 {
     constexpr std::string_view vulkan = "vulkan";
-    std::string pinned;
+    std::string pinned = spec.contains('=') ? device_name + "," : "";
     std::size_t position = 0;
     while (true)
     {

@@ -5,6 +5,7 @@
 #include "gateway/config_repository.hpp"
 #include "gateway/config_secrets.hpp"
 #include "gateway/gpu_backend.hpp"
+#include "gateway/model_gpu.hpp"
 
 #include "foundation/logging.hpp"
 #include "optimize/profile_optimizer.hpp"

@@ -134,7 +134,12 @@ fails with a clear error when no fitted card matches.
 `stable_diffusion_cpp`, `ltx_video_cpp`, `ace_step_cpp` and `whisper_cpp`. It is
 rejected for `radiance`, `sherpa_onnx`, `windows_sapi` and CPU models. In an
 image or video `backend` setting, a Vulkan device number is replaced by the
-chosen card; set `device` instead.
+chosen card; set `device` instead. Loaded ACE-Step music models must share one
+card.
+
+With Vulkan, ggml keeps its transfer buffers in system memory through the first
+card it lists. Models on another card work, but copy data more slowly. If the
+main card is listed second, set `GGML_VK_VISIBLE_DEVICES=1,0` for the gateway.
 
 ## Co-residency and alias fallbacks
 
@@ -143,7 +148,8 @@ coordinator first reclaims idle context. If that is not enough it goes through
 the idle models, least recently used first. A model whose slots can shrink far
 enough (`vram_fixed_mb` and `vram_per_slot_mb` set, down to `min_slots`) keeps
 as many slots as fit; otherwise it is unloaded. A step that turns out to be
-unnecessary is skipped, and nothing is touched when the memory cannot be freed.
+unnecessary is skipped. No model is shrunk or unloaded when that cannot free
+enough memory, although idle context may already have been reclaimed.
 Shrinking reloads the model and clears its prompt cache. Context reclamation applies to a resident
 llama.cpp model with `kv_unified: true`, `context_pool_auto: true` and
 `context_pool_size: 0`. It rebuilds that model's KV pool smaller without

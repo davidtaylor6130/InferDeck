@@ -95,6 +95,9 @@ public:
         return measured_.load() ? model_mb_.load() + std::max(0, slots) * lane_mb_.load() : info_.vram_required_mb;
     }
 
+    /// <summary>Everything is allocated by the end of load, so measured use already includes this model.</summary>
+    bool live_vram_accounting_complete() const override { return true; }
+
     bool can_resize_slots() const override { return true; }
 
     /// <summary>

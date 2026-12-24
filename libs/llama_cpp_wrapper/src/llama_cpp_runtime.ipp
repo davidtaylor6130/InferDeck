@@ -93,7 +93,9 @@ common_params LlamaCppModel::block_draft_params(
   params.speculative.types = {cfg_.speculative_type == "dflash"
       ? COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH : COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2};
   params.speculative.draft.mparams.path = resolved_draft_path_.string();
-  if (gpu_devices_[0]) params.speculative.draft.devices = {gpu_devices_[0], nullptr};
+  if (gpu_devices_[0] || info_.compute == inferdeck::model::ModelCompute::Cpu) {
+    params.speculative.draft.devices = {gpu_devices_[0], nullptr};
+  }
   params.speculative.draft.n_max = speculative_draft_tokens();
   params.speculative.draft.n_gpu_layers = cfg_.n_gpu_layers.value_or(-1);
   params.speculative.draft.cache_type_k = cache_type_from_string(cfg_.cache_type_k);

@@ -12,17 +12,6 @@
                         "profile analysis waits until the current model swap finishes");
             return;
         }
-        const auto gpu = deps.gpu.latest();
-        if (!gpu.available || gpu.vram_total_mb <= 0.0) {
-            write_error(resp, 503, "optimization_hardware_unavailable",
-                        "GPU VRAM telemetry is required for profile analysis");
-            return;
-        }
-        if (gpu.utilization_pct > 20.0) {
-            write_error(resp, 409, "optimization_busy",
-                        "GPU utilization is above the 20 percent safety threshold");
-            return;
-        }
         try {
             const auto body = nlohmann::json::parse(req.body);
             const std::string model_name = body.value("model", "");
@@ -37,6 +26,17 @@
             if (info.runtime != "llama_cpp") {
                 write_error(resp, 400, "optimization_runtime_unsupported",
                             "profile analysis currently supports llama.cpp LLM models");
+                return;
+            }
+            const auto gpu = gpu_for_model(deps.gpu.latest(), info);
+            if (!gpu.available || gpu.vram_total_mb <= 0.0) {
+                write_error(resp, 503, "optimization_hardware_unavailable",
+                            "GPU VRAM telemetry is required for profile analysis");
+                return;
+            }
+            if (gpu.utilization_pct > 20.0) {
+                write_error(resp, 409, "optimization_busy",
+                            "GPU utilization is above the 20 percent safety threshold");
                 return;
             }
 
@@ -113,17 +113,6 @@
                         "measured profile benchmark is unavailable");
             return;
         }
-        const auto gpu = deps.gpu.latest();
-        if (!gpu.available || gpu.vram_total_mb <= 0.0) {
-            write_error(resp, 503, "optimization_hardware_unavailable",
-                        "GPU VRAM telemetry is required for measured benchmarking");
-            return;
-        }
-        if (gpu.utilization_pct > 20.0) {
-            write_error(resp, 409, "optimization_busy",
-                        "GPU utilization is above the 20 percent safety threshold");
-            return;
-        }
         try {
             const auto body = nlohmann::json::parse(req.body);
             const std::string model_name = body.value("model", "");
@@ -138,6 +127,17 @@
             if (info.runtime != "llama_cpp") {
                 write_error(resp, 400, "optimization_runtime_unsupported",
                             "measured benchmarking currently supports llama.cpp LLM models");
+                return;
+            }
+            const auto gpu = gpu_for_model(deps.gpu.latest(), info);
+            if (!gpu.available || gpu.vram_total_mb <= 0.0) {
+                write_error(resp, 503, "optimization_hardware_unavailable",
+                            "GPU VRAM telemetry is required for measured benchmarking");
+                return;
+            }
+            if (gpu.utilization_pct > 20.0) {
+                write_error(resp, 409, "optimization_busy",
+                            "GPU utilization is above the 20 percent safety threshold");
                 return;
             }
             optimize::ProfileInput input;

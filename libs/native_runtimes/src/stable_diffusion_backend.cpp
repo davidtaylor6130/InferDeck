@@ -102,8 +102,8 @@ public:
         release_context();
         if (model_path_.empty() && diffusion_model_path_.empty()) return foundation::Err<void>(foundation::ErrorCode::InvalidArgument, "stable-diffusion.cpp model or diffusion_model artifact is missing");
         const auto optional_path = [](const std::string& path) { return path.empty() ? nullptr : path.c_str(); };
-        const auto backend = model::vulkan_backend_for(backend_, info_.device);
-        if (!backend) return foundation::Err<void>(backend.error().code, backend.error().message);
+        const auto placement = model::place_diffusion_model(backend_, max_vram_, info_.device);
+        if (!placement) return foundation::Err<void>(placement.error().code, placement.error().message);
         install_diffusion_logging();
         sd_ctx_params_t params;
         sd_ctx_params_init(&params);
@@ -116,14 +116,14 @@ public:
         params.clip_l_path = clip_l_path_.empty() ? nullptr : clip_l_path_.c_str();
         params.clip_g_path = clip_g_path_.empty() ? nullptr : clip_g_path_.c_str();
         params.t5xxl_path = t5xxl_path_.empty() ? nullptr : t5xxl_path_.c_str();
-        params.backend = backend->c_str();
-        params.max_vram = max_vram_.empty() ? nullptr : max_vram_.c_str();
+        params.backend = placement->backend.c_str();
+        params.max_vram = placement->max_vram.empty() ? nullptr : placement->max_vram.c_str();
         params.n_threads = static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
         params.enable_mmap = true;
         params.flash_attn = true;
         params.auto_fit = backend_ == "vulkan";
         foundation::LOG_INFO("image_backend_selection", "model={} backend={} auto_fit={}",
-                             info_.name, *backend, params.auto_fit);
+                             info_.name, placement->backend, params.auto_fit);
         const bool use_direct_convolution = image_use_direct_convolution(backend_);
         params.diffusion_conv_direct = use_direct_convolution;
         params.vae_conv_direct = use_direct_convolution;

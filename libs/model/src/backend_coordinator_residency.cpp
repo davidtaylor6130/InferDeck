@@ -453,12 +453,19 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
             const GpuPool* gpu = gpu_locked(*info);
             if (available_vram_locked(gpu) >= required) return foundation::Ok();
             std::vector<CapacityOption> options;
+            bool reserved = false;
             for (const auto& [loaded_name, instance] : instances_) {
                 const auto active = active_requests_by_model_.find(loaded_name);
                 if (loaded_name == name || !instance || !instance->is_loaded() ||
                     gpu_locked(instance->info()) != gpu ||
                     (active != active_requests_by_model_.end() && active->second > 0) ||
                     instance->info().residency == ResidencyPolicy::Always) continue;
+                if (std::ranges::any_of(priority_sessions_, [&](const auto& entry) {
+                        return entry.second.model == loaded_name && entry.second.live(clock::now());
+                    })) {
+                    reserved = true;
+                    continue;
+                }
                 CapacityOption option;
                 option.name = loaded_name;
                 option.vram_mb = instance->estimate_vram_mb(instance->n_slots());
@@ -476,7 +483,13 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
             }
             const auto plan = plan_capacity(std::move(options), required,
                 [this, gpu](const PlannedSlots& planned) { return available_vram_locked(gpu, planned); });
-            if (plan.empty()) break;
+            if (plan.empty()) {
+                if (!reserved) break;
+                ++resource_generation_;
+                last_resource_decision_ = "voice session keeps its chat model instead of loading " + name;
+                cv_.notify_all();
+                return foundation::Err<void>(foundation::ErrorCode::ResourceBusy, last_resource_decision_);
+            }
             step = plan.front();
             if (step.slots > 0) {
                 backend = instances_.at(step.name).get();
@@ -702,9 +715,11 @@ foundation::Result<void> BackendCoordinator::require_priority_session_allows(
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto now = clock::now();
+        const bool media = model_is_priority_media_locked(name);
+        const GpuPool* gpu = gpu_locked(name);
         for (const auto& [_, session] : priority_sessions_) {
             if (!session.live(now)) continue;
-            if (session.model != name) {
+            if (!media && session.model != name && gpu_locked(session.model) == gpu) {
                 blocked = true;
                 break;
             }

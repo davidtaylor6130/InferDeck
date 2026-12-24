@@ -1673,15 +1673,22 @@ TEST_CASE("Profile analysis refuses to compete with GPU work",
           "[gateway][dashboard][optimize]") {
     TempConfig config;
     ConfigRouteServer routes(config);
+    inferdeck::model::ModelInfo model;
+    model.name = "small";
+    model.runtime = "llama_cpp";
+    model.device = "RTX 2060";
+    routes.registry.register_model(model);
     inferdeck::observability::GpuStats gpu;
     gpu.available = true;
     gpu.vram_total_mb = 32768.0;
-    gpu.utilization_pct = 50.0;
+    gpu.utilization_pct = 1.0;
+    gpu.cards = {{"AMD Radeon AI PRO R9700", 1.0, 1024.0, 32768.0, 0.0, true},
+                 {"NVIDIA GeForce RTX 2060 SUPER", 50.0, 1024.0, 8192.0, 0.0, true}};
     routes.gpu.record_external_sample(gpu);
     auto client = routes.client();
 
     const auto response = client.Post(
-        "/api/inferdeck/v1/optimize/profile", R"({"model":"anything"})",
+        "/api/inferdeck/v1/optimize/profile", R"({"model":"small"})",
         "application/json");
 
     REQUIRE(response);

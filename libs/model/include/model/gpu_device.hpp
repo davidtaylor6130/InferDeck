@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cctype>
 #include <cstddef>
 #include <string>
 
@@ -42,12 +43,38 @@ inline foundation::Result<ggml_backend_dev_t> find_gpu(const std::string& wanted
     return best;
 }
 
-/// <summary>Resolves the backend setting stable-diffusion.cpp receives for a model.</summary>
-inline foundation::Result<std::string> vulkan_backend_for(const std::string& spec, const std::string& wanted)
+struct DiffusionPlacement
+{
+    std::string backend;
+    std::string max_vram;
+};
+
+/// <summary>
+/// Resolves the backend and memory limit settings stable-diffusion.cpp receives for a model. Its automatic
+/// fit may store weights on any card, so every other card gets a limit of zero (keep 1024 GiB free). It looks
+/// limits up by lower-case name before it normalises them.
+/// </summary>
+inline foundation::Result<DiffusionPlacement> place_diffusion_model(
+    const std::string& backend, const std::string& max_vram, const std::string& wanted)
 {
     const auto device = find_gpu(wanted);
-    if (!device) return foundation::Err<std::string>(device.error().code, device.error().message);
-    return *device ? pin_vulkan_backend(spec, ggml_backend_dev_name(*device)) : spec;
+    if (!device) return foundation::Err<DiffusionPlacement>(device.error().code, device.error().message);
+    if (!*device) return DiffusionPlacement{backend, max_vram};
+    DiffusionPlacement placement{pin_vulkan_backend(backend, ggml_backend_dev_name(*device)), max_vram};
+    for (std::size_t index = 0; index < ggml_backend_dev_count(); ++index)
+    {
+        ggml_backend_dev_t other = ggml_backend_dev_get(index);
+        const auto type = ggml_backend_dev_type(other);
+        if (other == *device ||
+            (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU)) continue;
+        placement.max_vram += placement.max_vram.empty() ? "" : ",";
+        for (const char letter : std::string(ggml_backend_dev_name(other)))
+        {
+            placement.max_vram += static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+        }
+        placement.max_vram += "=-1024";
+    }
+    return placement;
 }
 
 }

@@ -49,6 +49,7 @@
 #include "gateway/config_repository.hpp"
 #include "gateway/metrics_builder.hpp"
 #include "gateway/media_routes.hpp"
+#include "gateway/model_gpu.hpp"
 #include "gateway/model_store.hpp"
 #include "gateway/openai_routes.hpp"
 #include "gateway/request_id.hpp"
