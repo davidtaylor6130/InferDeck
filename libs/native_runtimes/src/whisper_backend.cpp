@@ -184,7 +184,7 @@ public:
             return foundation::Err<model::TranscriptionResult>(foundation::ErrorCode::InvalidArgument, "audio samples must be finite");
         }
         std::string language = request.language;
-        if (language.empty() && !whisper_is_multilingual(context_)) language = "en";
+        if ((language.empty() || language == "auto") && !whisper_is_multilingual(context_)) language = "en";
         if (!language.empty() && language != "auto" && whisper_lang_id(language.c_str()) < 0) {
             return foundation::Err<model::TranscriptionResult>(foundation::ErrorCode::InvalidArgument, "unsupported transcription language");
         }
@@ -192,7 +192,7 @@ public:
         auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
         params.n_threads = n_threads_;
         params.language = language.empty() || language == "auto" ? nullptr : language.c_str();
-        params.detect_language = language.empty() || language == "auto";
+        // No language makes whisper detect it and transcribe; detect_language would stop after detection.
         params.initial_prompt = request.prompt.empty() ? nullptr : request.prompt.c_str();
         params.temperature = request.temperature;
         params.no_context = true;

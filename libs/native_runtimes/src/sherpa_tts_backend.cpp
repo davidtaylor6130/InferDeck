@@ -246,10 +246,14 @@ public:
                     foundation::ErrorCode::InvalidArgument,
                     "sherpa-onnx VITS model and tokens artifacts are required");
             }
+            if (!data_dir_.empty()) {
+                return foundation::Err<void>(
+                    foundation::ErrorCode::InvalidArgument,
+                    "sherpa-onnx 2 no longer includes espeak-ng: remove data_dir and use a VITS model with a lexicon");
+            }
             config.model.vits.model = model_path_.c_str();
             config.model.vits.tokens = tokens_.c_str();
             config.model.vits.lexicon = lexicon_.c_str();
-            config.model.vits.data_dir = data_dir_.c_str();
             config.model.vits.dict_dir = dict_dir_.c_str();
             config.model.vits.noise_scale = 0.667f;
             config.model.vits.noise_scale_w = 0.8f;

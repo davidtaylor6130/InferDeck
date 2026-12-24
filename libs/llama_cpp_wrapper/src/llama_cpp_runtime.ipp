@@ -516,6 +516,7 @@ Result<void> LlamaCppModel::init_shared_context_locked(
         draft_params.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
         draft_params.n_rs_seq = 0;
         draft_params.n_ubatch = std::min<std::uint32_t>(draft_params.n_ubatch, 512);
+        draft_params.ctx_other = shared_ctx_;
         draft_ctx_ = llama_init_from_model(model_, draft_params);
       } else if (shared_ctx_ && block_draft()) {
         (void)init_block_draft_locked(n_slots);

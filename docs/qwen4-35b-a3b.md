@@ -14,7 +14,7 @@ parsing, and the full tensor table were checked offline against the real GGUF on
 ## Runtime pin
 
 Qwen4 needs ggml-org/llama.cpp#33626 (2026-12-03) or later. InferDeck pins
-upstream master `a4e5552db` (2026-12-04).
+upstream v1.2.0 `7b923e60a` (2026-12-16).
 
 ## Weights
 
