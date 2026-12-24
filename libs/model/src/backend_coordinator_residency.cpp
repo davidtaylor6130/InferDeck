@@ -134,8 +134,9 @@ void BackendCoordinator::set_vram_budget(int total_mb, int safety_margin_mb) {
         std::lock_guard<std::mutex> lock(mutex_);
         const int budget = std::max(0, total_mb);
         const int margin = std::max(0, safety_margin_mb);
-        changed = budget != gpus_.front().budget_mb || margin != vram_safety_margin_mb_;
+        changed = budget != configured_budget_mb_ || margin != vram_safety_margin_mb_;
         if (changed) {
+            configured_budget_mb_ = budget;
             gpus_.front().budget_mb = budget;
             vram_safety_margin_mb_ = margin;
             ++resource_generation_;
@@ -186,7 +187,9 @@ void BackendCoordinator::update_gpu_memory(const std::vector<GpuMemory>& gpus, t
                 gpu = GpuPool{gpus[index].name, gpu.budget_mb, 0, 0, {}, gpu.invalidated_at};
                 changed = true;
             }
-            if (index > 0) gpu.budget_mb = gpus[index].total_mb;
+            const int card_mb = gpus[index].total_mb;
+            gpu.budget_mb = index > 0 ? card_mb
+                : card_mb > 0 ? std::min(configured_budget_mb_, card_mb) : configured_budget_mb_;
             changed = observe_gpu_locked(gpu, gpus[index], sampled_at) || changed;
         }
         if (changed) ++resource_generation_;

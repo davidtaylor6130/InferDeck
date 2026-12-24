@@ -209,6 +209,14 @@ foundation::Result<void> RadianceModel::open_engine()
     auto located = engine_root(state_->info);
     if (!located) return std::unexpected(located.error());
     const std::filesystem::path root = *located;
+    std::error_code temp_error;
+    const std::filesystem::path temp = std::filesystem::temp_directory_path(temp_error);
+    if (temp_error)
+    {
+        // The engine's GPU runtime ends the whole process when it cannot use this folder.
+        return Err<void>(ErrorCode::Unavailable,
+            "radiance needs a temporary folder: TEMP and TMP must name an existing folder (" + temp.string() + ")");
+    }
     auto engine = load_engine(root);
     if (!engine) return std::unexpected(engine.error());
 

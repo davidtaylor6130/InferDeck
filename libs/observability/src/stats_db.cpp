@@ -593,7 +593,7 @@ std::vector<AliasUsageRow> StatsDb::alias_usage_locked() const
   const char* sql =
     "SELECT model, resolved_model, COUNT(*), COALESCE(SUM(prompt_tokens),0), "
     "COALESCE(SUM(cached_prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(MAX(ts),0) "
-    "FROM requests WHERE resolved_model != '' AND resolved_model != model "
+    "FROM requests WHERE resolved_model != '' AND resolved_model != model COLLATE NOCASE "
     "GROUP BY model, resolved_model ORDER BY model ASC, MAX(ts) DESC;";
   throw_on_error(sqlite3_prepare_v2(reinterpret_cast<sqlite3*>(db_), sql, -1, &stmt, nullptr),
                  reinterpret_cast<sqlite3*>(db_), "prepare alias usage query");

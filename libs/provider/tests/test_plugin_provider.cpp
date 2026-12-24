@@ -341,6 +341,7 @@ TEST_CASE("Provider errors and bad libraries are reported, not thrown", "[provid
 
 TEST_CASE("Fatal device errors are recognised strictly", "[provider][health]") {
     CHECK(provider::is_fatal_device_error("vk::DeviceLostError: ErrorDeviceLost"));
+    CHECK(provider::is_fatal_device_error("vk::Queue::submit: ErrorDeviceLost"));
     CHECK(provider::is_fatal_device_error("DXGI_ERROR_DEVICE_HUNG"));
     CHECK(provider::is_fatal_device_error("DXGI_ERROR_DEVICE_REMOVED"));
     CHECK(provider::is_fatal_device_error("hipErrorLaunchFailure"));

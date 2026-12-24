@@ -955,7 +955,7 @@ model_registry:
                                      "\n      draft_tokens: 0\n"));
     CHECK_FALSE(validate_config_text(prefix + "      type: mtp\n      draft_model: " + draft_path + "\n"));
     CHECK_FALSE(validate_config_text(prefix + "      type: dspark\n      draft_model: " + draft_path + "\n"));
-    CHECK_FALSE(validate_config_text(R"(
+    const std::string radiance = R"(
 model_registry:
   - name: radiance-dflash
     runtime: radiance
@@ -964,8 +964,10 @@ model_registry:
     artifacts:
       model: C:/models/qwen
     speculative:
-      type: dflash
-      draft_model: )" + draft_path + "\n"));
+)";
+    CHECK_FALSE(validate_config_text(radiance + "      type: dflash\n"));
+    CHECK(validate_config_text(radiance + "      type: dflash2\n      draft_tokens: 7\n"));
+    CHECK_FALSE(validate_config_text(radiance + "      type: dflash2\n      draft_model: " + draft_path + "\n"));
 
     const auto path = std::filesystem::temp_directory_path() / "inferdeck-dflash-config.yml";
     { std::ofstream output(path); output << prefix << "      type: dflash2\n      draft_model: " << draft_path << "\n"; }

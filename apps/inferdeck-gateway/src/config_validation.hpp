@@ -593,15 +593,17 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
                     }
                     const std::string draft_model = speculative["draft_model"]
                         ? speculative["draft_model"].as<std::string>() : "";
-                    if (dflash && (draft_model.empty() || !std::filesystem::is_regular_file(draft_model))) {
+                    const bool separate_drafter = dflash &&
+                        runtime_contract->artifact_policy == model::RuntimeArtifactPolicy::Gguf;
+                    if (separate_drafter && (draft_model.empty() || !std::filesystem::is_regular_file(draft_model))) {
                         return foundation::Err<void>(
                             foundation::ErrorCode::InvalidArgument,
                             "DFlash requires an existing draft_model GGUF: " + name);
                     }
-                    if (!dflash && !draft_model.empty()) {
+                    if (!separate_drafter && !draft_model.empty()) {
                         return foundation::Err<void>(
                             foundation::ErrorCode::InvalidArgument,
-                            "draft_model is only used by dflash and dflash2: " + name);
+                            "draft_model is only used by dflash and dflash2 on runtimes that load a GGUF: " + name);
                     }
                     const int max_draft_tokens = dflash ? 16 : 4;
                     const int draft_tokens = speculative["draft_tokens"]

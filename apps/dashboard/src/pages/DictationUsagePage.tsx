@@ -79,7 +79,10 @@ export const DictationUsagePage: React.FC = () => {
     [status?.hourlyTokenUsage, models],
   );
   const speechJobs = useMemo(
-    () => jobs.filter(job => speechIds.has(job.model) || modelNameLooksLikeDictation(job.model)),
+    () => jobs.filter(job => {
+      const model = job.resolvedModel || job.model;
+      return speechIds.has(model) || modelNameLooksLikeDictation(model);
+    }),
     [jobs, speechIds],
   );
   const modelNames = useMemo(() => {
@@ -203,7 +206,7 @@ export const DictationUsagePage: React.FC = () => {
           <div className="mt-3 divide-y divide-border-slate">
             {speechJobs.slice(0, 25).map(job => (
               <div key={job.id} className="grid gap-2 py-2.5 text-sm sm:grid-cols-[1fr_auto_auto_auto] sm:items-center">
-                <span className="min-w-0 truncate font-mono text-text-primary">{compactModel(job.model)}</span>
+                <span className="min-w-0 truncate font-mono text-text-primary">{compactModel(job.resolvedModel || job.model)}</span>
                 <span className="text-text-muted">{formatDate(job.timestampUnixMs)}</span>
                 <span className="text-text-secondary">{formatDuration(job.durationMs)}</span>
                 <Badge label={job.status === 'succeeded' ? 'Completed' : `Failed ${job.httpStatus}`} tone={job.status === 'succeeded' ? 'good' : 'critical'} />

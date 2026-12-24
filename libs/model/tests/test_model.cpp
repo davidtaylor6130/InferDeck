@@ -2019,6 +2019,22 @@ TEST_CASE("BackendCoordinator: a model on a second card does not disturb the fir
     }
 }
 
+TEST_CASE("BackendCoordinator: the configured budget never exceeds the card that is fitted",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(30000, 1000);
+    const GpuMemory large{"AMD Radeon AI PRO R9700", 100, 32000};
+    const GpuMemory small{"NVIDIA GeForce RTX 2060 SUPER", 100, 8000};
+    const auto now = std::chrono::steady_clock::now();
+    coordinator.update_gpu_memory({large, small}, now);
+    CHECK(coordinator.vram_budget_mb() == 30000);
+    coordinator.update_gpu_memory({small}, now + std::chrono::milliseconds{1});
+    CHECK(coordinator.vram_budget_mb() == 8000);
+    coordinator.update_gpu_memory({large, small}, now + std::chrono::milliseconds{2});
+    CHECK(coordinator.vram_budget_mb() == 30000);
+}
+
 TEST_CASE("BackendCoordinator: shrinks once and grows back only when waiting costs more",
           "[model][coordinator][residency][slots]") {
     ModelRegistry reg;

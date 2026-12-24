@@ -319,6 +319,7 @@ private:
     std::string last_resource_decision_{};
     std::condition_variable cv_;
     std::deque<SlotWaiter> waiters_;
+    int configured_budget_mb_{0};
     std::uint64_t next_waiter_id_{1};
     std::uint64_t resource_generation_{0};
     std::size_t max_queue_size_{128};

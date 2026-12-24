@@ -102,7 +102,7 @@ const LlmUsagePage: React.FC = () => {
     () => new Set(models.filter(model => sectionForModality(model.modality) !== 'llm').map(model => model.id)),
     [models],
   );
-  const llmJobs = useMemo(() => jobs.filter(job => !otherSectionIds.has(job.model)), [jobs, otherSectionIds]);
+  const llmJobs = useMemo(() => jobs.filter(job => !otherSectionIds.has(job.resolvedModel || job.model)), [jobs, otherSectionIds]);
 
   const modelNames = useMemo(() => {
     const names = new Set<string>([ALL_MODELS]);

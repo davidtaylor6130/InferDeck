@@ -107,6 +107,21 @@ TEST_CASE("messages, images and tools reach the wire")
     CHECK_FALSE(radiance_wrapper::to_wire(info(), request));
 }
 
+TEST_CASE("a missing temporary folder is an error instead of an engine exit")
+{
+    const std::string temp = std::filesystem::temp_directory_path().string();
+    const std::string missing = temp + "inferdeck-missing-temp";
+    _putenv_s("TEMP", missing.c_str());
+    _putenv_s("TMP", missing.c_str());
+    radiance_wrapper::RadianceModel model(info());
+    const auto refused = model.load();
+    _putenv_s("TEMP", temp.c_str());
+    _putenv_s("TMP", temp.c_str());
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().message.find("TEMP") != std::string::npos);
+    CHECK(model.load());
+}
+
 TEST_CASE("a model loads, streams, calls tools, fails cleanly, cancels and reloads")
 {
     radiance_wrapper::RadianceModel model(info());

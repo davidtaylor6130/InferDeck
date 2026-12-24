@@ -609,6 +609,9 @@ TEST_CASE("StatsDb: alias requests count on the model that served them",
   const auto aliases = db.alias_usage();
   REQUIRE(aliases.size() == 2);
   CHECK(aliases[0].alias == "normal");
+  RequestRow other_case{500, "MoE-35B", 0, 0, 1.0, 0.0, 200, 0};
+  other_case.resolved_model = "moe-35b";
+  db.record_request(other_case);
   CHECK(aliases[0].model == "moe-35b");
   CHECK(aliases[1].model == "dense-27b");
   CHECK(aliases[1].completion_tokens == 20);

@@ -774,7 +774,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::set_terminate(my_terminate_handler);
+    std::signal(SIGABRT, abort_handler);
 #ifdef _WIN32
     SymInitialize(GetCurrentProcess(), NULL, TRUE);
     SetUnhandledExceptionFilter(CrashHandler);

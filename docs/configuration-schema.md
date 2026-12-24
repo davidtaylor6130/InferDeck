@@ -69,6 +69,8 @@ speculative:
 ```
 
 - `mtp` drafts from the target GGUF's own MTP head; `draft_model` is rejected.
+- On `radiance`, the `dflash2` drafter is inside the `.rad` file and
+  `draft_model` is rejected. The next entry is about `llama_cpp`.
 - `dflash` and `dflash2` load a separate block-diffusion drafter trained for
   the target. `draft_model` is required and must exist. The runtime clamps
   `draft_tokens` to the drafter's trained block size (block 8 drafts at most 7).
@@ -126,7 +128,7 @@ of another card's name, ignoring case:
 `GET /api/inferdeck/v1/status` lists the card names under `hardware.gpus`. A
 model is never spread over several cards. Each card has its own memory
 accounting, so loading a model on one card never shrinks or unloads a model on
-another. `gateway.vram_budget_mb` applies to the largest card; the others use
+another. `gateway.vram_budget_mb` applies to the largest card, up to its size; the others use
 their full size. `vram_safety_margin_mb` is kept free on every card. Loading
 fails with a clear error when no fitted card matches.
 
