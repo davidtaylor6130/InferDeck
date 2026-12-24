@@ -36,9 +36,12 @@ See `zonos3-mini` in `config/gateway.yml`.
 To offer a second voice, add a second model entry.
 
 `vram_required_mb: 0` runs the model on the CPU. Any other value uses the GPU
-and is the amount the gateway reserves. Loading a model that does not fit
-unloads the largest idle model, which is normally the chat model, so leave room
-for the reserved amount.
+and is the amount the gateway reserves. If it does not fit, idle
+models on the same graphics card give up memory, least recently used first: by
+shrinking where that is enough, otherwise by being unloaded. The chat model
+reserved by a live voice session is left alone; speech that needs its memory
+gets 503 until the session ends. See
+[co-residency](configuration-schema.md#co-residency-and-alias-fallbacks).
 
 ## Text
 

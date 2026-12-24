@@ -34,3 +34,19 @@ TEST_CASE("speech text splits at sentences without losing or repeating words", "
     CHECK(pieces[1] == "Third");
     CHECK(split_speech_text(" \n ", 10).empty());
 }
+
+TEST_CASE("English amounts and times are rewritten into forms the speech template reads", "[speech]")
+{
+    using inferdeck::native_runtimes::spell_english_amounts;
+    const std::string pound = "\xC2\xA3";
+    CHECK(spell_english_amounts(pound + "2.5m, " + pound + "3bn and $1tn.") ==
+          pound + "2.5 million, " + pound + "3 billion and $1 trillion.");
+    CHECK(spell_english_amounts(pound + "250K at 9.30am") == pound + "250 thousand at 9:30 am");
+    CHECK(spell_english_amounts(pound + "3,000,000,000.50") == "3,000,000,000 pounds and 50 pence");
+    CHECK(spell_english_amounts("$1234567890.00") == "1234567890 dollars");
+    for (const std::string unchanged : {pound + "1,234.56", pound + "3 million", std::string("5m tall, version 9.30"),
+                                        pound + "20 M&S voucher", pound + "9.50 pm", pound + "12.50pm"})
+    {
+        CHECK(spell_english_amounts(unchanged) == unchanged);
+    }
+}

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -40,6 +41,11 @@ using foundation::Result;
 
 constexpr int kContextTokens = 2048;
 constexpr std::size_t kPieceBytes = 400;
+constexpr std::size_t kMinPieceBytes = 40;
+/// Frames after which llama.cpp's ZONOS3 pipeline stops as if the text had ended.
+constexpr std::size_t kMaxFrames = 2000;
+/// One byte of spelled-out text takes about one frame, so this leaves room below kMaxFrames.
+constexpr double kMaxPromptBytes = 1200.0;
 constexpr const char* kVoiceSlot = "voice.configured";
 
 struct GgufDeleter
@@ -226,6 +232,9 @@ public:
 
     bool execution_healthy() const override { return healthy_.load(); }
 
+    /// <summary>The warm-up allocates everything, so measured use already includes this model.</summary>
+    bool live_vram_accounting_complete() const override { return true; }
+
     Result<void> load() override
     {
         std::lock_guard lock(synthesis_mutex_);
@@ -323,7 +332,8 @@ private:
             if (!device) return Err<void>(device.error().code, device.error().message);
             devices[0] = *device;
         }
-        if (devices[0]) model_params.devices = devices.data();
+        // An empty list keeps a CPU model off every card; a null one would open them all.
+        if (devices[0] || info_.vram_required_mb <= 0) model_params.devices = devices.data();
         model_.reset(llama_model_load_from_file(backbone.c_str(), model_params));
         if (!model_) return Err<void>(ErrorCode::Unavailable, "zonos3 failed to load the backbone: " + backbone);
         if (llama_model_n_embd(model_.get()) != static_cast<int>(speaker_row_.size()) ||
@@ -511,10 +521,22 @@ private:
 
         const auto bitmap = speaker_bitmap();
         if (!bitmap) return fail(ErrorCode::Internal, "zonos3 voice slot is missing");
-        for (const std::string& piece : split_speech_text(request.input, kPieceBytes))
+        const bool english = language_.starts_with("en");
+        std::vector<std::string> pieces = split_speech_text(request.input, kPieceBytes);
+        std::ranges::reverse(pieces);
+        while (!pieces.empty())
         {
-            const std::string prompt = common_chat_get_tts_prompt(templates_.get(), piece, language_, "", {});
+            const std::string piece = std::move(pieces.back());
+            pieces.pop_back();
+            const std::string prompt = common_chat_get_tts_prompt(
+                templates_.get(), english ? spell_english_amounts(piece) : piece, language_, "", {});
             if (prompt.empty()) continue;
+            if (prompt.size() / std::min(request.speed, 1.0f) > kMaxPromptBytes && piece.size() > kMinPieceBytes)
+            {
+                std::vector<std::string> parts = split_speech_text(piece, piece.size() / 2);
+                std::ranges::move(parts.rbegin(), parts.rend(), std::back_inserter(pieces));
+                continue;
+            }
             mtmd_helper_gen_audio_inp input = mtmd_helper_gen_audio_inp_default();
             input.stream = true;
             input.prompt = prompt.c_str();
@@ -546,6 +568,11 @@ private:
                 {
                     healthy_.store(false);
                     return fail(ErrorCode::Internal, "zonos3 audio generation failed");
+                }
+                if (stopped && (frame + 1 >= kMaxFrames ||
+                                llama_memory_seq_pos_max(llama_get_memory(context_.get()), 0) + 1 >= kContextTokens))
+                {
+                    return fail(ErrorCode::Internal, "zonos3 reached its length limit before the end of the text");
                 }
                 int32_t rate = 0;
                 const char* data = nullptr;
