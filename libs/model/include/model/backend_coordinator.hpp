@@ -289,8 +289,9 @@ private:
     const GpuPool* gpu_locked(const ModelInfo& info) const;
     const GpuPool* gpu_locked(const std::string& name) const;
     bool observe_gpu_locked(GpuPool& gpu, const GpuMemory& memory, time_point sampled_at);
-    int estimated_vram_locked(const GpuPool* gpu) const;
-    int available_vram_locked(const GpuPool* gpu) const;
+    /// <summary>Free memory now, or what would be free if each model in `planned` had that many slots
+    /// (zero means unloaded).</summary>
+    int available_vram_locked(const GpuPool* gpu, const PlannedSlots& planned = {}) const;
     bool live_vram_observation_fresh_locked(const GpuPool* gpu) const;
     bool live_vram_observation_usable_locked(const GpuPool* gpu) const;
     void invalidate_vram_observation_locked(const ModelInfo& info);

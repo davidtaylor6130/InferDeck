@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -48,49 +49,61 @@ struct CapacityOption {
     std::vector<std::pair<int, int>> smaller;
 };
 
+/// <summary>Slot counts models would have; zero means unloaded.</summary>
+using PlannedSlots = std::unordered_map<std::string, int>;
+
 /// <summary>One action that frees memory. Zero slots means unload.</summary>
 struct CapacityStep {
     std::string name;
     int slots{0};
-    int freed_mb{0};
 };
 
 /// <summary>Memory estimates may be short by this fraction (1/n) before a plan is rejected.</summary>
 inline constexpr int k_capacity_error_divisor = 8;
 
-/// <summary>Plans how to free `missing_mb`, least recently used model first. A model keeps as many slots
-/// as possible when shrinking it is enough; otherwise it is unloaded and the next one is considered.
-/// Returns nothing when the memory cannot be freed, so no model is disturbed for a load that would fail.</summary>
-inline std::vector<CapacityStep> plan_capacity(std::vector<CapacityOption> options, int missing_mb)
+/// <summary>Plans how to make `required_mb` available, least recently used model first. A model keeps as
+/// many slots as possible when shrinking it is enough; otherwise it is unloaded and the next one is
+/// considered. `available` returns the free memory for planned slot counts, so the plan uses the same
+/// accounting as the load check. Returns nothing when the memory cannot be freed, so no model is disturbed
+/// for a load that would fail.</summary>
+template <typename Available>
+std::vector<CapacityStep> plan_capacity(std::vector<CapacityOption> options, int required_mb,
+                                        const Available& available)
 {
     std::ranges::sort(options, [](const CapacityOption& left, const CapacityOption& right)
     {
         return std::pair{left.last_used, left.name} < std::pair{right.last_used, right.name};
     });
     std::vector<CapacityStep> steps;
-    std::int64_t freed = 0;
+    PlannedSlots planned;
+    std::int64_t freed_mb = 0;
     for (const CapacityOption& option : options)
     {
-        if (freed >= missing_mb) break;
-        CapacityStep step{option.name, 0, option.can_unload ? option.vram_mb : 0};
-        for (const auto& [slots, vram_mb] : option.smaller)
+        if (available(planned) >= required_mb) break;
+        const auto fits = std::ranges::find_if(option.smaller, [&](const std::pair<int, int>& smaller)
         {
-            const int saved = option.vram_mb - vram_mb;
-            if (freed + saved < missing_mb && (option.can_unload || saved <= step.freed_mb)) continue;
-            step.slots = slots;
-            step.freed_mb = saved;
-            if (freed + saved >= missing_mb) break;
+            planned[option.name] = smaller.first;
+            return available(planned) >= required_mb;
+        });
+        const std::pair<int, int> target = fits != option.smaller.end() ? *fits
+            : option.can_unload ? std::pair{0, 0}
+            : option.smaller.empty() ? std::pair{0, option.vram_mb} : option.smaller.back();
+        if (target.second >= option.vram_mb)
+        {
+            planned.erase(option.name);
+            continue;
         }
-        if (step.freed_mb <= 0) continue;
-        freed += step.freed_mb;
-        steps.push_back(step);
+        planned[option.name] = target.first;
+        freed_mb += option.vram_mb - target.second;
+        steps.push_back({option.name, target.first});
     }
-    if (freed + freed / k_capacity_error_divisor < missing_mb) return {};
-    std::erase_if(steps, [&freed, missing_mb](const CapacityStep& step)
+    if (available(planned) + freed_mb / k_capacity_error_divisor < required_mb) return {};
+    std::erase_if(steps, [&](const CapacityStep& step)
     {
-        if (freed - step.freed_mb < missing_mb) return false;
-        freed -= step.freed_mb;
-        return true;
+        planned.erase(step.name);
+        if (available(planned) >= required_mb) return true;
+        planned[step.name] = step.slots;
+        return false;
     });
     return steps;
 }

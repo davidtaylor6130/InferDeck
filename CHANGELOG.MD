@@ -1,5 +1,26 @@
 # InferDeck - Changelog
 
+## [1.7.0] - Unreleased
+
+### Upgrading
+Replace the same files as for 1.6.0. `providers\zonos3\` is new. No setting was
+removed.
+
+### Added
+- ZONOS3-Mini speech, as the `zonos3` runtime for `/v1/audio/speech`. See
+  `docs/zonos3.md`.
+- A `device` setting per model, such as `device: "RTX 2060"`, picks the
+  graphics card it runs on. Models without it use the card with the most
+  memory. Each card has its own memory accounting, so loading a model on one
+  card does not shrink or unload a model on another.
+- The status API lists every graphics card under `hardware.gpus`.
+
+### Changed
+- When memory is short, the least recently used idle model gives it up first. A
+  model with `vram_fixed_mb` and `vram_per_slot_mb` set loses only as many slots
+  as needed, and is unloaded only when that is not enough.
+- A model is never spread over several graphics cards.
+
 ## [1.6.0] - 2026-12-23
 
 ### Upgrading

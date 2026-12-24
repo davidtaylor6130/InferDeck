@@ -1814,17 +1814,61 @@ TEST_CASE("Capacity plan frees the least recently used model first", "[model][re
         }
     };
 
-    check(plan_capacity({chat(60), decision(1)}, 1100), {{"chat", 6}});
-    check(plan_capacity({chat(1), decision(60)}, 1100), {{"decision", 0}});
-    check(plan_capacity({chat(1), decision(60)}, 4500), {{"decision", 0}, {"chat", 6}});
-    check(plan_capacity({chat(60), decision(1)}, 3000), {{"chat", 0}});
-    check(plan_capacity({chat(1), decision(60)}, 20000), {{"chat", 0}});
-    check(plan_capacity({chat(60), decision(1)}, 60000), {});
+    const auto plan = [](const std::vector<CapacityOption>& options, int required_mb) {
+        return plan_capacity(options, required_mb, [&options](const PlannedSlots& planned) {
+            int free_mb = 0;
+            for (const CapacityOption& value : options) {
+                const auto target = planned.find(value.name);
+                if (target == planned.end()) continue;
+                const auto smaller = std::ranges::find(value.smaller, target->second, &std::pair<int, int>::first);
+                free_mb += value.vram_mb - (smaller == value.smaller.end() ? 0 : smaller->second);
+            }
+            return free_mb;
+        });
+    };
+
+    check(plan({chat(60), decision(1)}, 1100), {{"chat", 6}});
+    check(plan({chat(1), decision(60)}, 1100), {{"decision", 0}});
+    check(plan({chat(1), decision(60)}, 4500), {{"decision", 0}, {"chat", 6}});
+    check(plan({chat(60), decision(1)}, 3000), {{"chat", 0}});
+    check(plan({chat(1), decision(60)}, 20000), {{"chat", 0}});
+    check(plan({chat(60), decision(1)}, 60000), {});
 
     auto pinned = chat(60);
     pinned.can_unload = false;
-    check(plan_capacity({pinned, decision(1)}, 3000), {{"decision", 0}});
-    check(plan_capacity({pinned, decision(1)}, 5000), {{"chat", 4}, {"decision", 0}});
+    check(plan({pinned, decision(1)}, 3000), {{"decision", 0}});
+    check(plan({pinned, decision(1)}, 5000), {{"chat", 4}, {"decision", 0}});
+}
+
+TEST_CASE("BackendCoordinator: a model counted twice gives up only the slots it must",
+          "[model][coordinator][residency][slots]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->live_vram_accounting.store(i.name != "chat");
+        backend->max_slots.store(i.n_slots);
+        backend->busy_slots.assign(i.n_slots, 0);
+        return backend;
+    });
+    auto chat = make_info("chat");
+    chat.n_slots = chat.concurrency_limit = 4;
+    chat.min_slots = 1;
+    chat.vram_fixed_mb = 1000;
+    chat.vram_per_slot_mb = 1000;
+    chat.vram_required_mb = 5000;
+    auto speech = make_info("speech");
+    speech.vram_required_mb = 2000;
+    reg.register_model(chat);
+    reg.register_model(speech);
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(10000, 0);
+    REQUIRE(coordinator.swap_to("chat"));
+    coordinator.update_vram_observation(5000, 10000);
+    REQUIRE(coordinator.vram_available_mb() == 0);
+
+    REQUIRE(coordinator.swap_to("speech"));
+    CHECK(coordinator.get_backend("chat")->n_slots() == 3);
 }
 
 TEST_CASE("BackendCoordinator: a slow model shrinks instead of unloading the first time",
@@ -4772,4 +4816,57 @@ TEST_CASE("BackendCoordinator: VRAM held by another process does not cost the re
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().code == ErrorCode::OutOfMemory);
     CHECK(c.is_loaded("resident"));
+}
+
+TEST_CASE("BackendCoordinator: an idle model counted in the live reading still makes room",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->live_vram_accounting.store(i.name != "decision");
+        return backend;
+    });
+    auto helper = sized_info("helper", 900);
+    helper.role = ModelRole::Helper;
+    helper.compute = ModelCompute::Cpu;
+    helper.residency = ResidencyPolicy::Always;
+    helper.resource_metadata_explicit = true;
+    helper.eviction_eligible = false;
+    reg.register_model(helper);
+    reg.register_model(sized_info("decision", 3791));
+    reg.register_model(sized_info("default", 27500));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(32021, 1024);
+    REQUIRE(c.swap_to("helper").has_value());
+    REQUIRE(c.swap_to("decision").has_value());
+    c.update_vram_observation(4281, 32021);
+    REQUIRE(c.vram_available_mb() == 22925);
+    const auto result = c.swap_to("default");
+    INFO((result ? std::string{} : result.error().message));
+    CHECK(result.has_value());
+    CHECK(c.is_loaded("default"));
+    CHECK(c.is_loaded("helper"));
+    CHECK_FALSE(c.is_loaded("decision"));
+}
+
+TEST_CASE("BackendCoordinator: memory a model has not used yet is not counted as freed twice",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->additional_vram_mb.store(i.name == "lazy" ? i.vram_required_mb : 0);
+        return backend;
+    });
+    reg.register_model(sized_info("lazy", 8192));
+    reg.register_model(sized_info("wanted", 10000));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(32000, 1000);
+    REQUIRE(c.swap_to("lazy").has_value());
+    c.update_vram_observation(24000, 32000);
+    const auto result = c.swap_to("wanted");
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == ErrorCode::OutOfMemory);
+    CHECK(c.is_loaded("lazy"));
 }

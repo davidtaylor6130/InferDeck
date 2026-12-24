@@ -234,49 +234,39 @@ const IBackend* BackendCoordinator::get_backend(const std::string& name) const {
 const IModel* BackendCoordinator::get_model(const std::string& name) const {
     return dynamic_cast<const IModel*>(get_backend(name));
 }
-int BackendCoordinator::estimated_vram_locked(const GpuPool* gpu) const {
-    int total = 0;
-    for (const auto& [_, backend] : instances_) {
-        if (backend && backend->is_loaded() && gpu_locked(backend->info()) == gpu) {
-            total += backend->estimate_vram_mb(backend->n_slots());
-        }
-    }
-    return total;
-}
-
-int BackendCoordinator::available_vram_locked(const GpuPool* gpu) const {
+int BackendCoordinator::available_vram_locked(const GpuPool* gpu, const PlannedSlots& planned) const {
     if (!gpu || gpu->budget_mb <= 0) return 0;
-    const int declared_available = std::max(
-        0, gpu->budget_mb - vram_safety_margin_mb_ - estimated_vram_locked(gpu));
-    if (live_vram_observation_fresh_locked(gpu)) {
-        const int capacity =
-            std::min(gpu->budget_mb, gpu->total_mb);
-        std::int64_t reserved = 0;
-        std::int64_t resident = 0;
-        for (const auto& [_, backend] : instances_) {
-            const int estimate = backend && backend->is_loaded() && gpu_locked(backend->info()) == gpu
-                ? backend->estimate_vram_mb(backend->n_slots()) : 0;
-            if (estimate <= 0) continue;
-            const int pending = std::max(0, backend->additional_vram_reserve_mb());
-            const bool complete = backend->live_vram_accounting_complete();
-            reserved += complete ? pending : estimate;
-            resident += complete ? std::max(0, estimate - pending) : estimate;
-        }
-        const std::int64_t observed = gpu->used_mb;
-        const std::int64_t other_processes =
-            std::max<std::int64_t>(0, observed - resident);
-        const std::int64_t desktop_reserve = std::max<std::int64_t>(
-            0, static_cast<std::int64_t>(vram_safety_margin_mb_) - other_processes);
-        const std::int64_t available =
-            static_cast<std::int64_t>(capacity) - observed - desktop_reserve - reserved;
-        const int observed_available = static_cast<int>(
-            std::clamp<std::int64_t>(
-                available, 0, std::numeric_limits<int>::max()));
-        return live_vram_observation_usable_locked(gpu)
-            ? observed_available
-            : std::min(declared_available, observed_available);
+    std::int64_t estimated = 0;
+    std::int64_t released = 0;
+    std::int64_t reserved = 0;
+    std::int64_t resident = 0;
+    bool accounting_complete = true;
+    for (const auto& [name, backend] : instances_) {
+        if (!backend || !backend->is_loaded() || gpu_locked(backend->info()) != gpu) continue;
+        const int current = std::max(0, backend->estimate_vram_mb(backend->n_slots()));
+        if (current <= 0) continue;
+        const auto plan = planned.find(name);
+        const int target = plan == planned.end() ? current
+            : plan->second <= 0 ? 0 : std::clamp(backend->estimate_vram_mb(plan->second), 0, current);
+        const bool complete = backend->live_vram_accounting_complete();
+        const int pending = complete ? std::max(0, backend->additional_vram_reserve_mb()) : 0;
+        const int target_resident = std::max(0, target - pending);
+        estimated += target;
+        released += std::max(0, current - pending) - target_resident;
+        resident += target_resident;
+        if (target <= 0) continue;
+        reserved += complete ? pending : target;
+        accounting_complete = accounting_complete && complete;
     }
-    return declared_available;
+    const int declared_available = static_cast<int>(std::max<std::int64_t>(
+        0, static_cast<std::int64_t>(gpu->budget_mb) - vram_safety_margin_mb_ - estimated));
+    if (!live_vram_observation_fresh_locked(gpu)) return declared_available;
+    const std::int64_t observed = std::max<std::int64_t>(0, gpu->used_mb - released);
+    const std::int64_t other_processes = std::max<std::int64_t>(0, observed - resident);
+    const std::int64_t desktop_reserve = std::max<std::int64_t>(0, vram_safety_margin_mb_ - other_processes);
+    const int observed_available = static_cast<int>(std::max<std::int64_t>(
+        0, std::min(gpu->budget_mb, gpu->total_mb) - observed - desktop_reserve - reserved));
+    return accounting_complete ? observed_available : std::min(declared_available, observed_available);
 }
 
 bool BackendCoordinator::live_vram_observation_fresh_locked(const GpuPool* gpu) const {
@@ -461,8 +451,7 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const GpuPool* gpu = gpu_locked(*info);
-            const int missing = required - available_vram_locked(gpu);
-            if (missing <= 0) return foundation::Ok();
+            if (available_vram_locked(gpu) >= required) return foundation::Ok();
             std::vector<CapacityOption> options;
             for (const auto& [loaded_name, instance] : instances_) {
                 const auto active = active_requests_by_model_.find(loaded_name);
@@ -485,7 +474,8 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
                 }
                 options.push_back(std::move(option));
             }
-            const auto plan = plan_capacity(std::move(options), missing);
+            const auto plan = plan_capacity(std::move(options), required,
+                [this, gpu](const PlannedSlots& planned) { return available_vram_locked(gpu, planned); });
             if (plan.empty()) break;
             step = plan.front();
             if (step.slots > 0) {
