@@ -4622,3 +4622,56 @@ TEST_CASE("BackendCoordinator: VRAM held by another process does not cost the re
     CHECK(result.error().code == ErrorCode::OutOfMemory);
     CHECK(c.is_loaded("resident"));
 }
+
+TEST_CASE("BackendCoordinator: an idle model counted in the live reading still makes room",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->live_vram_accounting.store(i.name != "decision");
+        return backend;
+    });
+    auto helper = sized_info("helper", 900);
+    helper.role = ModelRole::Helper;
+    helper.compute = ModelCompute::Cpu;
+    helper.residency = ResidencyPolicy::Always;
+    helper.resource_metadata_explicit = true;
+    helper.eviction_eligible = false;
+    reg.register_model(helper);
+    reg.register_model(sized_info("decision", 3791));
+    reg.register_model(sized_info("default", 27500));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(32021, 1024);
+    REQUIRE(c.swap_to("helper").has_value());
+    REQUIRE(c.swap_to("decision").has_value());
+    c.update_vram_observation(4281, 32021);
+    REQUIRE(c.vram_available_mb() == 22925);
+    const auto result = c.swap_to("default");
+    INFO((result ? std::string{} : result.error().message));
+    CHECK(result.has_value());
+    CHECK(c.is_loaded("default"));
+    CHECK(c.is_loaded("helper"));
+    CHECK_FALSE(c.is_loaded("decision"));
+}
+
+TEST_CASE("BackendCoordinator: memory a model has not used yet is not counted as freed twice",
+          "[model][coordinator][residency]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->additional_vram_mb.store(i.name == "lazy" ? i.vram_required_mb : 0);
+        return backend;
+    });
+    reg.register_model(sized_info("lazy", 8192));
+    reg.register_model(sized_info("wanted", 10000));
+    BackendCoordinator c(reg);
+    c.set_vram_budget(32000, 1000);
+    REQUIRE(c.swap_to("lazy").has_value());
+    c.update_vram_observation(24000, 32000);
+    const auto result = c.swap_to("wanted");
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == ErrorCode::OutOfMemory);
+    CHECK(c.is_loaded("lazy"));
+}

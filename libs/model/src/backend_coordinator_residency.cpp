@@ -207,25 +207,41 @@ int BackendCoordinator::estimated_vram_locked() const {
     return total;
 }
 
-int BackendCoordinator::available_vram_locked() const {
+int BackendCoordinator::available_vram_locked(
+    const std::unordered_set<std::string>& unloaded) const {
     if (vram_budget_mb_ <= 0) return 0;
-    const int declared_available = std::max(
-        0, vram_budget_mb_ - vram_safety_margin_mb_ - estimated_vram_locked());
+    std::int64_t released = 0;
+    std::int64_t released_observed = 0;
+    for (const auto& [name, backend] : instances_) {
+        if (!unloaded.contains(name) || !backend || !backend->is_loaded()) continue;
+        const int estimate = std::max(0, backend->estimate_vram_mb(backend->n_slots()));
+        released += estimate;
+        released_observed += backend->live_vram_accounting_complete()
+            ? std::max(0, estimate - std::max(0, backend->additional_vram_reserve_mb()))
+            : estimate;
+    }
+    const int declared_available = static_cast<int>(std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(vram_budget_mb_) - vram_safety_margin_mb_ -
+            estimated_vram_locked() + released,
+        0, std::numeric_limits<int>::max()));
     if (live_vram_observation_fresh_locked()) {
         const int capacity =
             std::min(vram_budget_mb_, observed_vram_total_mb_);
         std::int64_t reserved = 0;
         std::int64_t resident = 0;
-        for (const auto& [_, backend] : instances_) {
+        bool accounting_complete = true;
+        for (const auto& [name, backend] : instances_) {
             const int estimate = backend && backend->is_loaded()
                 ? backend->estimate_vram_mb(backend->n_slots()) : 0;
-            if (estimate <= 0) continue;
+            if (estimate <= 0 || unloaded.contains(name)) continue;
             const int pending = std::max(0, backend->additional_vram_reserve_mb());
             const bool complete = backend->live_vram_accounting_complete();
+            accounting_complete = accounting_complete && complete;
             reserved += complete ? pending : estimate;
             resident += complete ? std::max(0, estimate - pending) : estimate;
         }
-        const std::int64_t observed = observed_vram_used_mb_;
+        const std::int64_t observed =
+            std::max<std::int64_t>(0, observed_vram_used_mb_ - released_observed);
         const std::int64_t other_processes =
             std::max<std::int64_t>(0, observed - resident);
         const std::int64_t desktop_reserve = std::max<std::int64_t>(
@@ -235,7 +251,7 @@ int BackendCoordinator::available_vram_locked() const {
         const int observed_available = static_cast<int>(
             std::clamp<std::int64_t>(
                 available, 0, std::numeric_limits<int>::max()));
-        return live_vram_observation_usable_locked()
+        return accounting_complete
             ? observed_available
             : std::min(declared_available, observed_available);
     }
@@ -484,10 +500,10 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
         std::string candidate;
         int candidate_vram = 0;
         std::int64_t evictable = 0;
+        std::unordered_set<std::string> evictable_names;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            const int available_now = available_vram_locked();
-            if (available_now >= required) return foundation::Ok();
+            if (available_vram_locked() >= required) return foundation::Ok();
             for (const auto& [loaded_name, backend] : instances_) {
                 const auto active = active_requests_by_model_.find(loaded_name);
                 const int estimated = backend && backend->is_loaded()
@@ -497,6 +513,7 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
                     backend->info().residency != ResidencyPolicy::Always &&
                     (active == active_requests_by_model_.end() || active->second == 0)) {
                     evictable += estimated;
+                    evictable_names.insert(loaded_name);
                     if (estimated > candidate_vram) {
                         candidate = loaded_name;
                         candidate_vram = estimated;
@@ -504,7 +521,7 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
                 }
             }
             const std::int64_t estimate_error = evictable / eviction_estimate_error_divisor;
-            if (available_now + evictable + estimate_error < required) candidate.clear();
+            if (available_vram_locked(evictable_names) + estimate_error < required) candidate.clear();
         }
         if (candidate.empty()) break;
         priority_allowed = require_priority_session_allows(name);
