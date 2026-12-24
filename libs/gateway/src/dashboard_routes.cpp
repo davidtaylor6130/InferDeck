@@ -1,6 +1,8 @@
 #include "gateway/dashboard_routes.hpp"
 
+#include "audio_decoder.hpp"
 #include "gateway/api_key_routes.hpp"
+#include "gateway/api_key_store.hpp"
 #include "gateway/background_lease_routes.hpp"
 #include "gateway/config_repository.hpp"
 #include "gateway/config_secrets.hpp"
@@ -8,6 +10,8 @@
 #include "gateway/model_gpu.hpp"
 
 #include "foundation/logging.hpp"
+#include "model/provider.hpp"
+#include "model/voice_file.hpp"
 #include "optimize/profile_optimizer.hpp"
 #include <yaml-cpp/yaml.h>
 
@@ -26,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -769,6 +774,7 @@ void register_dashboard_routes(httplib::Server& server, const DashboardDeps& dep
 #include "dashboard_config_routes.ipp"
 #include "dashboard_status_routes.ipp"
 #include "dashboard_observability_routes.ipp"
+#include "dashboard_voice_routes.ipp"
 }
 
 } // namespace inferdeck::gateway

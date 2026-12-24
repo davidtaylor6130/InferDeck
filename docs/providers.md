@@ -53,7 +53,7 @@ providers/
 | `whisper_cpp` | transcription |
 | `sherpa_onnx` | speech, transcription |
 | `windows_sapi` | speech |
-| `zonos3` | speech (ZONOS3-Mini with one configured voice, [zonos3.md](zonos3.md)) |
+| `zonos3` | speech (ZONOS3-Mini with a configured voice and cloned voices, [zonos3.md](zonos3.md)) |
 | `radiance` | text, vision (Radiance C++/HIP engine, [radiance.md](radiance.md)) |
 
 Each ggml runtime links its own static llama.cpp/ggml, so one runtime is
@@ -719,12 +719,13 @@ Return `INFERDECK_NOT_IMPLEMENTED` for an operation you do not serve.
 
 `provider_invoke` runs an operation that needs no model instance; the gateway
 calls it through `model::invoke_provider_operation(runtime, operation, json)`.
-With the SDK, set `Definition::operation`. `llama_cpp` implements:
+With the SDK, set `Definition::operation`. `llama_cpp` and `zonos3` implement:
 
 | Operation | Request | Reply | Used by |
 |---|---|---|---|
 | `quantize` | `{source, destination, quantization: q4_k_m|q5_k_m|q6_k|q8_0, threads}` | `{}` | model store GGUF quantisation |
 | `devices` | `{}` | `{devices: [{index, name, description, type}]}` | `gpuBackend` in status and metrics |
+| `embed_speaker` (`zonos3`) | `{encoder, samples: [16 kHz mono int16]}` | `{row: [1024 floats]}` | voice enrolment |
 
 ### Version 1
 

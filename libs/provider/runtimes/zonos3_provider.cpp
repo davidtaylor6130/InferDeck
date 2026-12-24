@@ -6,6 +6,7 @@
 
 namespace inferdeck::native_runtimes {
 std::unique_ptr<model::IBackend> make_zonos3_backend(const model::ModelInfo& info);
+foundation::Result<nlohmann::json> zonos3_embed_speaker(const nlohmann::json& request);
 }
 
 namespace {
@@ -29,7 +30,16 @@ inferdeck::provider::sdk::Definition define()
                 llama_backend_init();
                 return inferdeck::foundation::Ok();
             },
-            [] { llama_backend_free(); }};
+            [] { llama_backend_free(); },
+            [](const std::string& name, const nlohmann::json& request) -> inferdeck::foundation::Result<nlohmann::json>
+            {
+                if (name != "embed_speaker")
+                {
+                    return inferdeck::foundation::Err<nlohmann::json>(
+                        inferdeck::foundation::ErrorCode::Unavailable, "zonos3 has no operation " + name);
+                }
+                return inferdeck::native_runtimes::zonos3_embed_speaker(request);
+            }};
 }
 
 }

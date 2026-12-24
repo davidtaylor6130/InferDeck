@@ -169,6 +169,8 @@ model_registry:
       projector: "C:/InferDeck/models/tts/zonos3-mini/zonos3-mini-projector-F16.gguf"
       speaker_embedding: "C:/InferDeck/models/tts/zonos3-mini/Rupert_en-British_M_1.embedding.npy"
       steering: "C:/InferDeck/models/tts/zonos3-mini/steer.gguf"
+      speaker_encoder: "C:/InferDeck/models/tts/zonos3-mini/mmproj-ZONOS3-Mini-F32.gguf"
+      voices: "C:/InferDeck/data/voices"
       controls: "pitch.pitch_range=1.0,delivery.conversational=2.0,expressive.expressive=3.0,mood.valence=1.5,mood.arousal=1.5"
       language: "en_gb"
       seed: "7"

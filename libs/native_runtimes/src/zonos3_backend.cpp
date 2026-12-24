@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -17,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "chat.h"
 #include "foundation/logging.hpp"
 #include "ggml-backend.h"
@@ -25,6 +28,7 @@
 #include "model/fixed_backend.hpp"
 #include "model/gpu_device.hpp"
 #include "model/imodel.hpp"
+#include "model/voice_file.hpp"
 #include "mtmd-helper.h"
 #include "mtmd.h"
 #include "speech_audio.hpp"
@@ -266,11 +270,11 @@ public:
         {
             return Err<void>(ErrorCode::InvalidArgument, "zonos3 supports mp3, wav, and pcm responses");
         }
-        const bool same_voice = std::ranges::equal(request.voice, voice_, [](unsigned char left, unsigned char right)
+        if (!configured_voice(request.voice))
         {
-            return std::tolower(left) == std::tolower(right);
-        });
-        if (!same_voice) return Err<void>(ErrorCode::InvalidArgument, "voice must be " + voice_);
+            const auto stored = stored_row(request.voice);
+            if (!stored) return Err<void>(stored.error().code, stored.error().message);
+        }
         if (!std::isfinite(request.speed) || request.speed < 0.25f || request.speed > 4.0f)
         {
             return Err<void>(ErrorCode::InvalidArgument, "speech speed must be finite and between 0.25 and 4");
@@ -306,6 +310,27 @@ public:
     }
 
 private:
+    bool configured_voice(const std::string& voice) const
+    {
+        return std::ranges::equal(voice, voice_, [](unsigned char left, unsigned char right)
+        {
+            return std::tolower(left) == std::tolower(right);
+        });
+    }
+
+    /// <summary>The speaker row of an enrolled voice; any unknown name is an invalid argument.</summary>
+    Result<std::vector<float>> stored_row(const std::string& voice) const
+    {
+        const std::string directory = artifact(info_, "voices");
+        if (!directory.empty() && model::is_voice_id(voice))
+        {
+            auto row = model::read_voice_row(directory, voice);
+            if (row || row.error().code != ErrorCode::NotFound) return row;
+        }
+        return Err<std::vector<float>>(ErrorCode::InvalidArgument,
+            "voice must be " + voice_ + (directory.empty() ? "" : " or a stored voice ID"));
+    }
+
     Result<void> load_locked()
     {
         const auto invalid = [](const std::string& message) { return Err<void>(ErrorCode::InvalidArgument, message); };
@@ -383,7 +408,7 @@ private:
             auto spoken = synthesize_locked(request, {});
             steering_.active = false;
             if (!spoken) return Err<void>(spoken.error().code, spoken.error().message);
-            const auto bitmap = speaker_bitmap();
+            const auto bitmap = speaker_bitmap(speaker_row_);
             for (const int words : {2, 3, 4, 5, 12, 32, 90})
             {
                 std::string text = "one";
@@ -486,13 +511,13 @@ private:
         return Ok();
     }
 
-    /// <summary>A voice bitmap this backend owns, holding the configured speaker row.</summary>
-    mtmd::bitmap_ptr speaker_bitmap() const
+    /// <summary>A voice bitmap this backend owns, holding the given speaker row.</summary>
+    mtmd::bitmap_ptr speaker_bitmap(const std::vector<float>& row) const
     {
         mtmd::bitmap_ptr bitmap(mtmd_gen_audio_get_voice(projector_.get(), std::strchr(kVoiceSlot, '.') + 1));
-        const std::size_t bytes = speaker_row_.size() * sizeof(float);
+        const std::size_t bytes = row.size() * sizeof(float);
         if (!bitmap || mtmd_bitmap_get_n_bytes(bitmap.get()) != bytes) return {};
-        std::memcpy(const_cast<unsigned char*>(mtmd_bitmap_get_data(bitmap.get())), speaker_row_.data(), bytes);
+        std::memcpy(const_cast<unsigned char*>(mtmd_bitmap_get_data(bitmap.get())), row.data(), bytes);
         return bitmap;
     }
 
@@ -519,7 +544,19 @@ private:
             return !stream || stream(wav ? nullptr : bytes.data(), wav ? 0 : bytes.size());
         };
 
-        const auto bitmap = speaker_bitmap();
+        const bool configured = configured_voice(request.voice);
+        std::vector<float> cloned_row;
+        if (!configured)
+        {
+            auto stored = stored_row(request.voice);
+            if (!stored) return fail(stored.error().code, stored.error().message);
+            cloned_row = std::move(*stored);
+            if (cloned_row.size() != speaker_row_.size())
+            {
+                return fail(ErrorCode::InvalidArgument, "stored voice does not match this model");
+            }
+        }
+        const auto bitmap = speaker_bitmap(configured ? speaker_row_ : cloned_row);
         if (!bitmap) return fail(ErrorCode::Internal, "zonos3 voice slot is missing");
         const bool english = language_.starts_with("en");
         std::vector<std::string> pieces = split_speech_text(request.input, kPieceBytes);
@@ -556,7 +593,8 @@ private:
                 if (stream && !stream(nullptr, 0)) return fail(ErrorCode::Cancelled, "speech generation cancelled");
             } while (remaining > 0);
 
-            steering_.active = true;
+            // The configured controls are tuned for the configured voice only.
+            steering_.active = configured;
             const std::size_t budget = 150 + static_cast<std::size_t>(3.0 * prompt.size() / std::min(request.speed, 1.0f));
             const std::size_t samples_before = samples;
             bool stopped = false;
@@ -609,7 +647,7 @@ private:
             }
             steering_.active = false;
             if (samples == samples_before) return fail(ErrorCode::Internal, "zonos3 produced no audio for part of the text");
-            if (!steering_.delta.empty() && steering_.applied == 0)
+            if (configured && !steering_.delta.empty() && steering_.applied == 0)
             {
                 return fail(ErrorCode::Internal, "zonos3 steering was not applied by this llama.cpp build");
             }
@@ -658,6 +696,71 @@ private:
 std::unique_ptr<model::IBackend> make_zonos3_backend(const model::ModelInfo& info)
 {
     return std::make_unique<Zonos3Backend>(info);
+}
+
+/// <summary>
+/// Turns 16 kHz mono int16 samples into a speaker row with the encoder in the
+/// original mmproj, on the CPU. A GGML_ASSERT in mtmd would end the process, so
+/// the input is checked first.
+/// </summary>
+Result<nlohmann::json> zonos3_embed_speaker(const nlohmann::json& request)
+{
+    constexpr std::size_t min_samples = 400;
+    constexpr std::size_t max_samples = 16000 * 60;
+    const auto fail = [](ErrorCode code, const std::string& message)
+    {
+        return Err<nlohmann::json>(code, "zonos3 " + message);
+    };
+    static std::mutex encode_mutex;
+    std::lock_guard lock(encode_mutex);
+    const std::string encoder = request.value("encoder", std::string{});
+    if (!request.contains("samples") || !request["samples"].is_array() ||
+        request["samples"].size() < min_samples || request["samples"].size() > max_samples)
+    {
+        return fail(ErrorCode::InvalidArgument, "speaker clip must hold 400 to 960000 samples");
+    }
+    std::vector<float> samples;
+    samples.reserve(request["samples"].size());
+    for (const nlohmann::json& value : request["samples"])
+    {
+        if (!value.is_number_integer()) return fail(ErrorCode::InvalidArgument, "speaker samples must be int16");
+        samples.push_back(static_cast<float>(std::clamp<std::int64_t>(value.get<std::int64_t>(), -32768, 32767)) /
+                          32768.0f);
+    }
+    GgufFile file(encoder);
+    if (!file.valid()) return fail(ErrorCode::Unavailable, "speaker_encoder file is unreadable");
+    if (file.tensor("a.spk.proj.bias").size() != model::kVoiceRowSize)
+    {
+        return fail(ErrorCode::Unavailable, "speaker_encoder has no usable speaker projection");
+    }
+    mtmd_context_params params = mtmd_context_params_default();
+    params.use_gpu = false;
+    params.warmup = false;
+    const mtmd::context_ptr context(mtmd_init_from_file(encoder.c_str(), nullptr, params));
+    if (!context || !mtmd_support_audio(context.get()))
+    {
+        return fail(ErrorCode::Unavailable, "failed to load the speaker encoder");
+    }
+    const mtmd::bitmap_ptr bitmap(mtmd_bitmap_init_from_audio(samples.size(), samples.data()));
+    const std::string marker = mtmd_get_marker(context.get());
+    const mtmd_input_text text{marker.c_str(), marker.size(), false, true};
+    const mtmd::input_chunks_ptr chunks(mtmd_input_chunks_init());
+    const mtmd_bitmap* bitmaps = bitmap.get();
+    if (mtmd_tokenize(context.get(), chunks.get(), &text, &bitmaps, 1) != 0)
+    {
+        return fail(ErrorCode::Internal, "failed to prepare the speaker clip");
+    }
+    for (std::size_t index = 0; index < mtmd_input_chunks_size(chunks.get()); ++index)
+    {
+        const mtmd_input_chunk* chunk = mtmd_input_chunks_get(chunks.get(), index);
+        if (mtmd_input_chunk_get_type(chunk) != MTMD_INPUT_CHUNK_TYPE_AUDIO) continue;
+        if (mtmd_input_chunk_get_n_tokens(chunk) != 1 || mtmd_encode_chunk(context.get(), chunk) != 0) break;
+        const float* output = mtmd_get_output_embd(context.get());
+        const std::vector<float> row(output, output + model::kVoiceRowSize);
+        if (!std::ranges::all_of(row, [](float value) { return std::isfinite(value); })) break;
+        return Ok(nlohmann::json{{"row", row}});
+    }
+    return fail(ErrorCode::Internal, "speaker encoding failed");
 }
 
 }
