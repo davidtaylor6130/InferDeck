@@ -5,7 +5,7 @@
 <br/>
 
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/23)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows&logoColor=white)](#build-from-source)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-0078D6)](docs/platforms.md)
 [![Backend](https://img.shields.io/badge/backend-llama.cpp%20%C2%B7%20Vulkan-A41E22)](https://github.com/ggml-org/llama.cpp)
 [![API](https://img.shields.io/badge/API-OpenAI%20compatible-412991?logo=openai&logoColor=white)](#api-surface)
 [![Dashboard](https://img.shields.io/badge/dashboard-React%2019%20%2B%20SSE-61DAFB?logo=react&logoColor=black)](#live-dashboard)
@@ -63,8 +63,9 @@ workloads run locally without a cloud inference dependency.
 
 **The current priority is unattended server use on Windows with AMD GPUs.**
 Performance, stability, remote operation and clear dashboard controls come
-first. The longer-term installation goal spans Windows, macOS and Linux/Docker,
-with model recommendations and setup suited to the actual hardware. See the
+first. Linux and Docker also work, and a macOS build is prepared;
+[docs/platforms.md](docs/platforms.md) says what works on each. The longer-term goal is an installation with model
+recommendations and setup suited to the actual hardware. See the
 [build-out plan](#build-out-plan) for the order and completion criteria.
 
 > [!NOTE]
@@ -234,6 +235,8 @@ git submodule update --init --recursive
 - Node.js 22 + pnpm 9 (dashboard only)
 
 ### Build from source
+
+For Linux, macOS and Docker see [docs/platforms.md](docs/platforms.md). On Windows:
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `

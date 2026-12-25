@@ -5,8 +5,8 @@
 
 ## What is InferDeck?
 
-A local AI gateway. Single Windows `.exe` that runs LLMs in-process via
-llama.cpp (Vulkan), exposes an OpenAI-compatible HTTP API on
+A local AI gateway. One native executable (Windows first, also Linux, Docker and
+macOS, see `docs/platforms.md`) that runs LLMs in-process via llama.cpp (Vulkan), exposes an OpenAI-compatible HTTP API on
 `:11434/v1/`, and serves a React dashboard on `:11434/`.
 
 **Hard constraint:** Everything in-process. NO subprocess. NO
@@ -69,6 +69,9 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
 # Build the gateway
 cmake --build build --target inferdeck-gateway --config Release -j
+
+# Linux and macOS: docs/platforms.md (Ninja, vcpkg, scripts/setup-audio-runtimes.sh)
+# Docker: docker compose up --build
 
 # Dashboard (output goes to apps/inferdeck-gateway/static/, commit it)
 pnpm --filter dashboard build
@@ -223,6 +226,17 @@ Validate DLLs with `inferdeck-provider-check`; `GET
 /api/inferdeck/v1/providers` reports each runtime's DLL `origin` or
 `not_installed`. Stub-backed ctest checks cannot see a native ABI mismatch, so
 one real GPU request per modality is mandatory after a runtime upgrade.
+
+## Platform code
+
+- Operating system calls go through `libs/foundation/include/foundation/platform.hpp`
+  (`platform_windows.cpp`, `platform_posix.cpp`). Do not add `#ifdef _WIN32` where the
+  standard library or that header is enough.
+- Providers export only their entry point outside Windows
+  (`inferdeck_isolate_provider`). Without it, ELF shares ggml and logger state
+  between providers.
+- Never write `nlohmann::json value{other}`: GCC wraps `other` in an array, MSVC
+  copies it. Use `=`.
 
 ## Design rules learned the hard way (do not regress)
 

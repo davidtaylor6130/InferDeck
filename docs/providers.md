@@ -125,6 +125,12 @@ llama.cpp/ggml statically into its own DLL. Windows reuses an already-loaded
 module with the same base name, so a shared `ggml.dll` could never be
 upgraded per runtime.
 
+On Linux and macOS a provider is `<runtime>.provider.so` or
+`<runtime>.provider.dylib`, in the same folder layout (see
+[platforms.md](platforms.md)). These systems merge equal C++ symbols of all loaded
+libraries, so `inferdeck_add_provider` exports only the entry point. A provider
+built another way must do the same, or it shares ggml and logger state with others.
+
 ## Recipe A: add a new runtime as a provider DLL
 
 Use the C++ SDK unless you are writing in another language (then implement the
@@ -446,7 +452,7 @@ version 1 (`inferdeck_provider_v1`). A library exporting both is loaded as v2.
 ### Entry point and table
 
 ```c
-INFERDECK_PROVIDER_EXPORT const inferdeck_provider_v2* inferdeck_provider_v2(void);
+INFERDECK_PROVIDER_EXPORT const inferdeck_provider_table_v2* inferdeck_provider_v2(void);
 ```
 
 The returned table must stay valid for the life of the process.

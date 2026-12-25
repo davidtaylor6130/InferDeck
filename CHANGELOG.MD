@@ -1,5 +1,13 @@
 # InferDeck - Changelog
 
+## [Unreleased]
+
+### Added
+- InferDeck builds and runs on Linux and in Docker. The macOS build with
+  Metal is prepared but untested. [docs/platforms.md](docs/platforms.md) lists what works on each system.
+- `INFERDECK_GPU_BACKEND` also accepts `CPU`, `METAL` and `CUDA`, and models accept
+  `compute: metal_gpu`. Windows builds still use Vulkan by default.
+
 ## [1.6.0] - 2026-12-23
 
 ### Upgrading
