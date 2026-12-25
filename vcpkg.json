@@ -5,6 +5,11 @@
   "builtin-baseline": "77df67cfff9c12ccfdb52284e07c87c75092f723",
   "dependencies": [
     "cpp-httplib",
+    {
+      "name": "cpp-httplib",
+      "features": ["openssl"],
+      "platform": "!windows"
+    },
     "spdlog",
     "catch2",
     "nlohmann-json",
@@ -13,8 +18,8 @@
     "mp3lame",
     "yaml-cpp",
     "sqlite3",
-    "spirv-headers",
-    "shaderc",
-    "vulkan-loader"
+    { "name": "spirv-headers", "platform": "windows" },
+    { "name": "shaderc", "platform": "windows" },
+    { "name": "vulkan-loader", "platform": "windows" }
   ]
 }
