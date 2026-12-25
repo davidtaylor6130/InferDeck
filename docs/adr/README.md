@@ -26,4 +26,4 @@ They are part of the implementation contract, not retrospective notes.
 |---|---|---|
 | [0001](0001-openai-core-boundary.md) | Accepted | OpenAI-only Core architecture boundary |
 | [0002](0002-authenticated-remote-dashboard.md) | Accepted | Authenticated remote dashboard sessions |
-| [0003](0003-mesh.md) | Proposed | Share requests between InferDeck machines |
+| [0003](0003-mesh.md) | Accepted | Share requests between InferDeck machines |
