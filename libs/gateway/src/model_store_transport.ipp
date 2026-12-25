@@ -173,8 +173,9 @@ void apply_environment_proxy(httplib::Client& client) {
     if (const std::size_t at = proxy.rfind('@'); at != std::string::npos) {
         const std::string user = proxy.substr(0, at);
         const std::size_t separator = user.find(':');
-        client.set_proxy_basic_auth(user.substr(0, separator),
-                                    separator == std::string::npos ? "" : user.substr(separator + 1));
+        client.set_proxy_basic_auth(
+            httplib::decode_uri_component(user.substr(0, separator)),
+            separator == std::string::npos ? "" : httplib::decode_uri_component(user.substr(separator + 1)));
         proxy.erase(0, at + 1);
     }
     const std::size_t colon = proxy.rfind(':');
@@ -274,7 +275,8 @@ private:
                 [&](const char* data, std::size_t size) {
                     return (code != 200 && code != 206) || receive(data, size);
                 });
-            if (!response) {
+            // A proxy refusal is an error that still carries a response.
+            if (!response || response.error() != httplib::Error::Success) {
                 return Err<int>(ErrorCode::Unavailable,
                                 "model source request failed: " + httplib::to_string(response.error()));
             }

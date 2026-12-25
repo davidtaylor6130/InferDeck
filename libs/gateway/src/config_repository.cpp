@@ -89,6 +89,15 @@ foundation::Result<void> ConfigRepository::write_atomic_locked(
             return foundation::Err<void>(foundation::ErrorCode::IoError,
                                          "cannot open temporary configuration file");
         }
+#ifndef _WIN32
+        // The file holds tokens. Keep the permissions the owner chose, or allow only the owner.
+        using std::filesystem::perms;
+        std::error_code error;
+        const auto current = std::filesystem::status(path, error);
+        std::filesystem::permissions(
+            temporary, std::filesystem::exists(current) ? current.permissions()
+                                                        : perms::owner_read | perms::owner_write, error);
+#endif
         output.write(text.data(), static_cast<std::streamsize>(text.size()));
         output.flush();
         if (!output) {
