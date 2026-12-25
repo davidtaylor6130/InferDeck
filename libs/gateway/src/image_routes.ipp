@@ -340,8 +340,19 @@ void handle_image_edits(const httplib::Request& req, httplib::Response& resp,
     };
     const auto number = [](const std::string& text, auto& out) {
         const char* last = text.data() + text.size();
-        const auto [end, error] = std::from_chars(text.data(), last, out);
-        return !text.empty() && error == std::errc{} && end == last;
+#ifndef __cpp_lib_to_chars
+        // Apple's libc++ parses only integers with from_chars.
+        if constexpr (std::is_floating_point_v<std::remove_reference_t<decltype(out)>>) {
+            if (text.find_first_not_of("0123456789.eE-") != std::string::npos) return false;
+            char* end = nullptr;
+            out = std::strtof(text.c_str(), &end);
+            return !text.empty() && end == last;
+        } else
+#endif
+        {
+            const auto [end, error] = std::from_chars(text.data(), last, out);
+            return !text.empty() && error == std::errc{} && end == last;
+        }
     };
     nlohmann::json body = nlohmann::json::object();
     for (const auto& [name, field] : req.form.fields) {
