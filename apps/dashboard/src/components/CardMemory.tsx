@@ -21,7 +21,7 @@ export const CardMemory: React.FC = () => {
       {cards.map((card, index) => {
         const total = card.vramTotal / MB;
         const used = card.vramUsed / MB;
-        const rows = resident.filter(row => row.estimated_vram_mb > 0 && (row.gpu ? row.gpu === card.name : index === 0));
+        const rows = resident.filter(row => row.compute !== 'cpu' && row.estimated_vram_mb > 0 && (row.gpu ? row.gpu === card.name : index === 0));
         const known = rows.reduce((sum, row) => sum + row.estimated_vram_mb, 0);
         const scale = Math.max(total, known);
         const other = Math.max(0, used - known);

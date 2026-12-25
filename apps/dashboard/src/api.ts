@@ -981,5 +981,5 @@ export async function speak(input: { model: string; input: string; voice?: strin
 }
 
 /** What each loaded model holds in graphics memory, and on which card. */
-export interface Residency { name: string; estimated_vram_mb: number; gpu: string }
+export interface Residency { name: string; compute: string; estimated_vram_mb: number; gpu: string }
 export const getResidency = async () => (await getJson<{ residency?: Residency[] }>(`${CONTROL_API_BASE}/swap/status`)).residency ?? [];
