@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -72,6 +73,8 @@ struct ResidencyInfo {
     bool concurrency_auto{false};
     int context_pool_capacity{0};
     bool healthy{true};
+    /// Name of the graphics card the model is on; empty for a CPU model or when the card is unknown.
+    std::string gpu{};
 };
 
 struct ModelIdentitySnapshot {
@@ -90,6 +93,13 @@ public:
     foundation::Result<void> unregister(const std::string& name);
     /// <summary>Runs action with model loads blocked; refuses if any named model is loaded or active.</summary>
     foundation::Result<void> run_while_unloaded(
+        const std::vector<std::string>& names,
+        const std::function<foundation::Result<void>()>& action);
+    /// <summary>
+    /// Like run_while_unloaded, but unloads any loaded named model first, with model loads blocked until action
+    /// returns. Never stops a running request: returns ResourceBusy while a named model has one.
+    /// </summary>
+    foundation::Result<void> run_after_unloading(
         const std::vector<std::string>& names,
         const std::function<foundation::Result<void>()>& action);
 
@@ -289,21 +299,35 @@ private:
         time_point sampled_at{};
         time_point invalidated_at{};
     };
-    /// <summary>The card a model is counted on, or null when its device setting matches no card.</summary>
-    const GpuPool* gpu_locked(const ModelInfo& info) const;
+    /// <summary>The card a loaded or loading model is on, or the one it would be loaded on now.</summary>
     const GpuPool* gpu_locked(const std::string& name) const;
+    /// <summary>
+    /// Chooses a card for a model that is not loaded. A fitted card named by its device setting wins. Otherwise a
+    /// card with room, smallest first so the large card stays free for large models; then the card whose models to
+    /// clear have been unused longest; then a card that is only busy. Never null: a model that fits no card is
+    /// refused by the load check on the largest one.
+    /// </summary>
+    const GpuPool* place_locked(const std::string& name, const ModelInfo& info) const;
+    /// <summary>Idle models on a card that could give up memory for `name`. Sets `reserved` when a voice session keeps one of them.</summary>
+    std::vector<CapacityOption> capacity_options_locked(
+        const std::string& name, const GpuPool* gpu,
+        const std::unordered_set<std::string>& resize_failures, bool& reserved) const;
     bool observe_gpu_locked(GpuPool& gpu, const GpuMemory& memory, time_point sampled_at);
     /// <summary>Free memory now, or what would be free if each model in `planned` had that many slots
     /// (zero means unloaded).</summary>
     int available_vram_locked(const GpuPool* gpu, const PlannedSlots& planned = {}) const;
     bool live_vram_observation_fresh_locked(const GpuPool* gpu) const;
     bool live_vram_observation_usable_locked(const GpuPool* gpu) const;
-    void invalidate_vram_observation_locked(const ModelInfo& info);
+    void invalidate_vram_observation_locked(const std::string& name);
     void select_primary_locked();
 
     mutable std::mutex mutex_;
     ModelRegistry& registry_;
     std::unordered_map<std::string, std::unique_ptr<IBackend>> instances_;
+    /// Card name of every loaded or loading model.
+    std::unordered_map<std::string, std::string> placed_;
+    /// Cards a model recently failed to load on, and until when to avoid them.
+    std::unordered_map<std::string, std::map<std::string, time_point>> refused_cards_;
     std::optional<std::string> current_loaded_;
     int active_requests_{0};
     std::unordered_map<std::string, int> active_requests_by_model_;

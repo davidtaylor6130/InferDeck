@@ -133,7 +133,7 @@ foundation::Result<void> BackendCoordinator::prepare_request_capacity(
             if ((lending || restoring) && !context_borrowers_.contains(name))
                 reduced_lenders_.erase(name);
             restore_wanted_.erase(name);
-            invalidate_vram_observation_locked(model->info());
+            invalidate_vram_observation_locked(name);
         }
         if (restoring) restore_wanted_.erase(name);
         if (result) ++resource_generation_;

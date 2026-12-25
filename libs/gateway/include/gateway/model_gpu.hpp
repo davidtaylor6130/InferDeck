@@ -10,7 +10,7 @@ namespace inferdeck::gateway {
 
 /// <summary>
 /// Narrows readings to the card a model runs on, for profile analysis and benchmarks. A model without a
-/// device keeps the largest card. The result is unavailable when the named card is not fitted.
+/// device, or with one that is not fitted, keeps the largest card.
 /// </summary>
 inline observability::GpuStats gpu_for_model(observability::GpuStats stats, const model::ModelInfo& info)
 {
@@ -19,12 +19,7 @@ inline observability::GpuStats gpu_for_model(observability::GpuStats stats, cons
     {
         return model::gpu_name_matches(candidate.name, info.device);
     });
-    if (card == stats.cards.end())
-    {
-        stats.available = false;
-        stats.vram_total_mb = 0.0;
-        return stats;
-    }
+    if (card == stats.cards.end()) return stats;
     stats.gpu_name = card->name;
     stats.utilization_pct = card->utilization_pct;
     stats.vram_mb = card->vram_mb;

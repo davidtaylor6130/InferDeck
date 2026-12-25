@@ -1932,7 +1932,7 @@ TEST_CASE("BackendCoordinator: a model on a second card does not disturb the fir
     add("decision", 3800, "2060");
     add("speech", 2000, "RTX 2060");
     add("large", 5000, "2060");
-    add("other", 6000, "");
+    add("other", 9000, "");
     add("missing", 1000, "RTX 9999");
     add("small", 1000, "2060");
     BackendCoordinator coordinator(reg);
@@ -2010,13 +2010,144 @@ TEST_CASE("BackendCoordinator: a model on a second card does not disturb the fir
         CHECK(coordinator.acquire_slot("decision", options));
         coordinator.release_priority_session("voice", token);
     }
-    SECTION("a card that is not fitted is an error, not a fallback") {
-        const auto result = coordinator.swap_to("missing");
-        REQUIRE_FALSE(result);
-        CHECK(result.error().code == ErrorCode::Unavailable);
-        CHECK(result.error().message.find("RTX 9999") != std::string::npos);
+    SECTION("a card that is not fitted is ignored") {
+        CHECK(coordinator.swap_to("missing"));
         CHECK(coordinator.is_loaded("chat"));
     }
+}
+
+TEST_CASE("BackendCoordinator: a model without a device setting goes to the best card",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    std::map<std::string, std::string> built_for;
+    std::string broken_card;
+    std::string uncreatable_card;
+    reg.set_factory([&](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        if (!uncreatable_card.empty() && i.device == uncreatable_card) return nullptr;
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->load_should_fail.store(!broken_card.empty() && i.device == broken_card);
+        built_for[i.name] = i.device;
+        return backend;
+    });
+    const auto add = [&reg](const char* name, int vram_mb) {
+        auto info = make_info(name);
+        info.vram_required_mb = vram_mb;
+        reg.register_model(info);
+    };
+    add("chat", 27000);
+    add("decision", 3800);
+    add("speech", 2500);
+    add("medium", 5500);
+    add("large", 20000);
+    add("impossible", 120000);
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(32000, 1000);
+    const std::string big = "AMD Radeon AI PRO R9700";
+    const std::string small = "NVIDIA GeForce RTX 2060 SUPER";
+    coordinator.update_gpu_memory({{big, -1, 32000}, {small, -1, 8000}}, std::chrono::steady_clock::now());
+    const auto card_of = [&coordinator](const std::string& name) {
+        for (const auto& resident : coordinator.residency()) if (resident.name == name) return resident.gpu;
+        return std::string{};
+    };
+    const auto use = [&coordinator](const std::string& name) {
+        const auto slot = coordinator.acquire_slot(name);
+        REQUIRE(slot);
+        REQUIRE(coordinator.release_slot(name, *slot));
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    };
+
+    SECTION("small models take the small card and leave the large one free") {
+        REQUIRE(coordinator.swap_to("decision"));
+        REQUIRE(coordinator.swap_to("speech"));
+        REQUIRE(coordinator.swap_to("chat"));
+        CHECK(card_of("decision") == small);
+        CHECK(card_of("speech") == small);
+        CHECK(card_of("chat") == big);
+        CHECK(built_for["decision"] == small);
+        CHECK(built_for["chat"].empty());
+    }
+    SECTION("the card whose models are unused longest makes room") {
+        REQUIRE(coordinator.swap_to("chat"));
+        REQUIRE(coordinator.swap_to("decision"));
+        REQUIRE(coordinator.swap_to("speech"));
+        const bool chat_is_older = GENERATE(true, false);
+        use(chat_is_older ? "chat" : "decision");
+        use(chat_is_older ? "decision" : "speech");
+        use(chat_is_older ? "speech" : "chat");
+        REQUIRE(coordinator.swap_to("medium"));
+        CHECK(card_of("medium") == (chat_is_older ? big : small));
+        CHECK(coordinator.is_loaded("chat") == !chat_is_older);
+        CHECK(coordinator.is_loaded("speech") == chat_is_older);
+    }
+    SECTION("a model that fits only the large card clears it, however recently it was used") {
+        REQUIRE(coordinator.swap_to("decision"));
+        REQUIRE(coordinator.swap_to("chat"));
+        use("chat");
+        REQUIRE(coordinator.swap_to("large"));
+        CHECK(card_of("large") == big);
+        CHECK(coordinator.is_loaded("decision"));
+    }
+    SECTION("a busy card does not stop a load on the other") {
+        REQUIRE(coordinator.swap_to("chat"));
+        REQUIRE(coordinator.swap_to("decision"));
+        const auto slot = coordinator.acquire_slot("chat");
+        REQUIRE(slot);
+        REQUIRE(coordinator.swap_to("medium"));
+        CHECK(card_of("medium") == small);
+        CHECK_FALSE(coordinator.is_loaded("decision"));
+        REQUIRE(coordinator.release_slot("chat", *slot));
+    }
+    SECTION("a model that fits no card is refused and nothing is unloaded") {
+        REQUIRE(coordinator.swap_to("chat"));
+        const auto refused = coordinator.swap_to("impossible");
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().code == ErrorCode::OutOfMemory);
+        CHECK(coordinator.is_loaded("chat"));
+    }
+    SECTION("a card that cannot run the model is skipped for the next one") {
+        broken_card = small;
+        REQUIRE(coordinator.swap_to("decision"));
+        CHECK(card_of("decision") == big);
+        broken_card.clear();
+    }
+    SECTION("a card on which the runtime cannot be created is skipped too") {
+        uncreatable_card = small;
+        REQUIRE(coordinator.swap_to("decision"));
+        CHECK(card_of("decision") == big);
+        uncreatable_card.clear();
+    }
+    SECTION("losing a card leaves the other one working") {
+        REQUIRE(coordinator.swap_to("chat"));
+        coordinator.update_gpu_memory({{big, -1, 32000}}, std::chrono::steady_clock::now());
+        REQUIRE(coordinator.swap_to("decision"));
+        CHECK(card_of("decision") == big);
+    }
+}
+
+TEST_CASE("BackendCoordinator: a device setting holds before the cards are known and for models without a size",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    std::string built_for;
+    reg.set_factory([&](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        built_for = i.device;
+        return std::make_unique<IModelMock>(i);
+    });
+    auto info = make_info("pinned");
+    info.device = "RTX 2060";
+    info.vram_required_mb = GENERATE(0, 2000);
+    reg.register_model(info);
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(32000, 1000);
+    const std::string small = "NVIDIA GeForce RTX 2060 SUPER";
+    const std::vector<GpuMemory> cards{{"AMD Radeon AI PRO R9700", -1, 32000}, {small, -1, 8000}};
+    const bool known_first = GENERATE(true, false);
+    if (known_first) coordinator.update_gpu_memory(cards, std::chrono::steady_clock::now());
+    REQUIRE(coordinator.swap_to("pinned"));
+    if (!known_first) coordinator.update_gpu_memory(cards, std::chrono::steady_clock::now());
+    CHECK(built_for == "RTX 2060");
+    REQUIRE(coordinator.residency().size() == 1);
+    CHECK(coordinator.residency().front().gpu == small);
 }
 
 TEST_CASE("BackendCoordinator: the configured budget never exceeds the card that is fitted",

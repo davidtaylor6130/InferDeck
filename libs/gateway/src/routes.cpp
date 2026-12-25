@@ -774,7 +774,7 @@ void handle_swap_status(const httplib::Request& req, httplib::Response& resp,
             {"estimated_vram_mb", resident.estimated_vram_mb},
             {"primary", resident.primary},
             {"resizing", resident.resizing},
-            {"healthy", resident.healthy},
+            {"healthy", resident.healthy}, {"gpu", resident.gpu},
         });
     }
     write_json(resp, 200, body);

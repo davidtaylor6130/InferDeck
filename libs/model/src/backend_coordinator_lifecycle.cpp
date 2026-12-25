@@ -1,4 +1,5 @@
 #include "model/backend_coordinator.hpp"
+#include "model/gpu_name.hpp"
 #include "model_roles.hpp"
 #include "foundation/logging.hpp"
 
@@ -64,6 +65,28 @@ foundation::Result<void> BackendCoordinator::run_while_unloaded(
     return action();
 }
 
+foundation::Result<void> BackendCoordinator::run_after_unloading(
+    const std::vector<std::string>& names,
+    const std::function<foundation::Result<void>()>& action) {
+    std::lock_guard<std::recursive_mutex> swap_lock(swap_mutex_);
+    std::lock_guard<std::recursive_mutex> sidecar_lock(sidecar_mutex_);
+    const auto busy = [](const std::string& name) {
+        return foundation::Err<void>(foundation::ErrorCode::ResourceBusy, "model is in use: " + name);
+    };
+    // Checked for every name first, so one busy model does not cost the others their place in memory.
+    for (const std::string& name : names) {
+        if (active_request_count(name) > 0) return busy(name);
+    }
+    for (const std::string& name : names) {
+        if (!is_loaded(name)) continue;
+        const auto unloaded = unload_with_control(name, {});
+        if (!unloaded) {
+            return unloaded.error().code == foundation::ErrorCode::Timeout ? busy(name) : unloaded;
+        }
+    }
+    return action();
+}
+
 foundation::Result<void> BackendCoordinator::load(const std::string& name) {
     return load_with_lock_deadline(name, clock::time_point::max(), {});
 }
@@ -111,10 +134,22 @@ foundation::Result<void> BackendCoordinator::load_with_lock_deadline(
     IBackend* instance = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const auto existing = instances_.find(name);
+        const GpuPool* gpu = gpu_locked(name);
+        placed_[name] = gpu->name;
+        auto existing = instances_.find(name);
+        // A backend is built for one card, so one left by a failed load is built again.
+        if (existing != instances_.end() && gpus_.size() > 1) {
+            instances_.erase(existing);
+            existing = instances_.end();
+        }
         if (existing == instances_.end() || !existing->second) {
-            auto backend = registry_.create_result(name);
+            // Without a name the runtime picks the largest card, or its own default when no card is known here.
+            const std::string device = gpu->name.empty() || gpu_name_matches(gpu->name, info->device) ? info->device
+                : gpu == &gpus_.front() ? std::string{} : gpu->name;
+            auto backend = registry_.create_result(name, device);
             if (!backend) {
+                placed_.erase(name);
+                if (gpu != &gpus_.front()) refused_cards_[name][gpu->name] = clock::now() + std::chrono::minutes{10};
                 return foundation::Err<void>(backend.error().code, backend.error().message);
             }
             instances_[name] = std::move(backend.value());
@@ -131,9 +166,15 @@ foundation::Result<void> BackendCoordinator::load_with_lock_deadline(
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (instance->estimate_vram_mb(instance->n_slots()) > 0) {
-                invalidate_vram_observation_locked(instance->info());
+                invalidate_vram_observation_locked(name);
                 ++resource_generation_;
             }
+            const GpuPool* gpu = gpu_locked(name);
+            if (gpu != &gpus_.front() && r.error().code != foundation::ErrorCode::Cancelled &&
+                r.error().code != foundation::ErrorCode::Timeout) {
+                refused_cards_[name][gpu->name] = clock::now() + std::chrono::minutes{10};
+            }
+            placed_.erase(name);
         }
         cv_.notify_all();
         return r;
@@ -151,8 +192,9 @@ foundation::Result<void> BackendCoordinator::load_with_lock_deadline(
         reduced_lenders_.erase(name);
         restore_wanted_.erase(name);
         if (instance->estimate_vram_mb(instance->n_slots()) > 0) {
-            invalidate_vram_observation_locked(instance->info());
+            invalidate_vram_observation_locked(name);
             ++resource_generation_;
+            foundation::LOG_INFO("model_placed", "model={} gpu={}", name, gpu_locked(name)->name);
         }
     }
     cv_.notify_all();
@@ -264,7 +306,7 @@ foundation::Result<void> BackendCoordinator::unload_with_control(
     int used_before_unload = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const GpuPool* gpu = info ? gpu_locked(*info) : nullptr;
+        const GpuPool* gpu = info ? gpu_locked(name) : nullptr;
         used_before_unload = gpu ? gpu->used_mb : 0;
     }
     auto r = instance ? instance->unload(control) : foundation::Ok();
@@ -291,14 +333,14 @@ foundation::Result<void> BackendCoordinator::unload_with_control(
             std::erase_if(context_borrowers_, [](const auto& entry) { return entry.second.empty(); });
         }
         if (r && info && released_vram > 0) {
-            invalidate_vram_observation_locked(*info);
+            invalidate_vram_observation_locked(name);
             ++resource_generation_;
         }
     }
     cv_.notify_all();
     if (r && released_vram > 0) {
         std::unique_lock<std::mutex> lock(mutex_);
-        const GpuPool* gpu = info ? gpu_locked(*info) : nullptr;
+        const GpuPool* gpu = info ? gpu_locked(name) : nullptr;
         if (gpu && gpu->total_mb > 0 && used_before_unload > 0) {
             const int released_target = used_before_unload - released_vram / 2;
             const auto deadline = std::min(control.deadline, clock::now() + std::chrono::seconds{30});
@@ -308,7 +350,7 @@ foundation::Result<void> BackendCoordinator::unload_with_control(
             bool settled = false;
             while (!settled && !shutting_down_.load() && clock::now() < deadline) {
                 cv_.wait_for(lock, std::chrono::milliseconds{250});
-                gpu = gpu_locked(*info);
+                gpu = gpu_locked(name);
                 if (!live_vram_observation_fresh_locked(gpu) || gpu->sampled_at == last_sample) continue;
                 last_sample = gpu->sampled_at;
                 stable_samples = last_used >= 0 && std::abs(last_used - gpu->used_mb) < 256
@@ -320,6 +362,10 @@ foundation::Result<void> BackendCoordinator::unload_with_control(
             foundation::LOG_INFO("gpu_release_settled", "model={} settled={} used_before_mb={} used_now_mb={}",
                                  name, settled, used_before_unload, gpu ? gpu->used_mb : 0);
         }
+    }
+    if (r) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        placed_.erase(name);
     }
     return r;
 }
@@ -383,6 +429,15 @@ foundation::Result<void> BackendCoordinator::swap_to_with_control(
     }
     return loaded;
   }
+  struct ForgetPlacement {
+    BackendCoordinator* owner;
+    const std::string& name;
+    ~ForgetPlacement() {
+      std::lock_guard<std::mutex> lock(owner->mutex_);
+      const auto instance = owner->instances_.find(name);
+      if (instance == owner->instances_.end() || !instance->second || !instance->second->is_loaded()) owner->placed_.erase(name);
+    }
+  } forget_placement{this, name};
   const auto before = residency();
   const auto previous_primary = get_loaded_model();
   auto capacity = prepare_capacity_for(name, control);
@@ -401,9 +456,22 @@ foundation::Result<void> BackendCoordinator::swap_to_with_control(
   }
   priority_allowed = require_priority_session_allows(name);
   if (!priority_allowed) return priority_allowed;
+  std::string smaller_card;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const GpuPool* gpu = gpu_locked(name);
+    if (gpu != &gpus_.front() && !gpu_name_matches(gpu->name, info->device)) smaller_card = gpu->name;
+  }
   auto loaded = load_with_lock_deadline(name, control.deadline, control.cancelled);
   if (loaded) return loaded;
-  if (loaded.error().code == foundation::ErrorCode::OutOfMemory &&
+  bool try_next_card = false;
+  if (!smaller_card.empty()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto refused = refused_cards_.find(name);
+    // Without this mark the next attempt would choose the same card again.
+    try_next_card = refused != refused_cards_.end() && refused->second.contains(smaller_card);
+  }
+  if (!try_next_card && loaded.error().code == foundation::ErrorCode::OutOfMemory &&
       !control.is_cancelled() && !control.is_expired()) {
     (void)unload_with_control(name, control);
     auto reclaimed = prepare_capacity_for(name, control, true);
@@ -414,6 +482,13 @@ foundation::Result<void> BackendCoordinator::swap_to_with_control(
                reclaimed.error().code == foundation::ErrorCode::Timeout) {
       return reclaimed;
     }
+  }
+
+  // The card that just failed is now avoided for a while, so this tries the next one and ends when none is left.
+  if (try_next_card && !control.is_cancelled() && !control.is_expired()) {
+    (void)unload_with_control(name, control);
+    loaded = swap_to_with_control(name, control);
+    if (loaded) return loaded;
   }
 
   const LifecycleControl recovery{

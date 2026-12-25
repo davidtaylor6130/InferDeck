@@ -64,5 +64,5 @@ TEST_CASE("profile analysis reads the card a model is pinned to")
     CHECK(pinned.vram_mb == 1500);
     CHECK(pinned.utilization_pct == 60);
     info.device = "RTX 9999";
-    CHECK_FALSE(inferdeck::gateway::gpu_for_model(stats, info).available);
+    CHECK(inferdeck::gateway::gpu_for_model(stats, info).vram_total_mb == 32000);
 }

@@ -322,12 +322,12 @@ bool BackendCoordinator::slot_growth_pays_locked(const std::string& name, time_p
     const int slots = it->second->n_slots();
     const int requests = static_cast<int>(waiting) + (active == active_requests_by_model_.end() ? 0 : active->second);
     if (!growing_pays(cost->second, slots, info.n_slots, requests)) return false;
-    const GpuPool* gpu = gpu_locked(info);
+    const GpuPool* gpu = gpu_locked(name);
     int missing = it->second->estimate_vram_mb(info.n_slots) - it->second->estimate_vram_mb(slots) - available_vram_locked(gpu);
     double evict_ms = 0.0;
     for (const auto& [other, instance] : instances_) {
         if (missing <= 0) break;
-        if (other == name || !yields_for_growth_locked(other, now) || gpu_locked(instance->info()) != gpu) continue;
+        if (other == name || !yields_for_growth_locked(other, now) || gpu_locked(other) != gpu) continue;
         missing -= instance->estimate_vram_mb(instance->n_slots());
         const auto other_cost = model_costs_.find(other);
         if (other_cost != model_costs_.end()) evict_ms += other_cost->second.load_ms;
@@ -727,20 +727,20 @@ bool BackendCoordinator::swap_deferred_locked(const SlotWaiter& waiter, time_poi
     if (own != instances_.end() && own->second && own->second->is_loaded()) return false;
     const auto info = registry_.get_info_result(waiter.model);
     if (!info) return false;
-    const GpuPool* gpu = gpu_locked(*info);
+    const GpuPool* gpu = gpu_locked(waiter.model);
     if (!gpu || (gpu->budget_mb > 0 && available_vram_locked(gpu) >= info->vram_required_mb)) return false;
     std::int64_t reclaimable_mb = 0;
     for (const auto& [name, backend] : instances_) {
         const auto active = active_requests_by_model_.find(name);
         if (name != waiter.model && !resizing_models_.contains(name) &&
             (active == active_requests_by_model_.end() || active->second == 0) &&
-            backend && backend->is_loaded() && gpu_locked(backend->info()) == gpu && backend->execution_healthy() &&
+            backend && backend->is_loaded() && gpu_locked(name) == gpu && backend->execution_healthy() &&
             backend->can_reclaim_idle_context()) reclaimable_mb += backend->reclaimable_idle_context_mb();
     }
     if (gpu->budget_mb > 0 && reclaimable_mb > 0 && reclaimable_mb >= info->vram_required_mb - available_vram_locked(gpu)) return false;
     for (const auto& [name, backend] : instances_) {
         if (!backend || !backend->is_loaded() || !backend->info().eviction_eligible ||
-            (gpu->budget_mb > 0 && gpu_locked(backend->info()) != gpu) ||
+            (gpu->budget_mb > 0 && gpu_locked(name) != gpu) ||
             backend->info().residency == ResidencyPolicy::Always ||
             is_independent_sidecar(backend->info())) continue;
         const auto use = model_use_.find(name);
