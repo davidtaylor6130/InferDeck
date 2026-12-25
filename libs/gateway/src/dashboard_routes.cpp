@@ -11,7 +11,7 @@
 
 #include "foundation/logging.hpp"
 #include "model/provider.hpp"
-#include "model/voice_file.hpp"
+#include "foundation/voice_file.hpp"
 #include "optimize/profile_optimizer.hpp"
 #include <yaml-cpp/yaml.h>
 

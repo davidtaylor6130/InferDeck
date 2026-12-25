@@ -13,7 +13,7 @@
 
 #include "foundation/result.hpp"
 
-namespace inferdeck::model {
+namespace inferdeck::foundation {
 
 /// <summary>Length of the speaker row a stored voice holds.</summary>
 inline constexpr std::size_t kVoiceRowSize = 1024;
@@ -30,14 +30,13 @@ inline bool is_voice_id(std::string_view id)
 }
 
 /// <summary>Reads and checks <c>directory/id.json</c>.</summary>
-inline foundation::Result<nlohmann::json> read_voice_file(const std::filesystem::path& directory,
+inline Result<nlohmann::json> read_voice_file(const std::filesystem::path& directory,
                                                          std::string_view id)
 {
-    using foundation::ErrorCode;
     constexpr std::size_t max_bytes = 256 * 1024;
-    if (!is_voice_id(id)) return foundation::Err<nlohmann::json>(ErrorCode::InvalidArgument, "voice ID is invalid");
+    if (!is_voice_id(id)) return Err<nlohmann::json>(ErrorCode::InvalidArgument, "voice ID is invalid");
     std::ifstream input(directory / (std::string(id) + ".json"), std::ios::binary);
-    if (!input) return foundation::Err<nlohmann::json>(ErrorCode::NotFound, "stored voice was not found");
+    if (!input) return Err<nlohmann::json>(ErrorCode::NotFound, "stored voice was not found");
     std::string text(max_bytes + 1, '\0');
     input.read(text.data(), static_cast<std::streamsize>(text.size()));
     text.resize(static_cast<std::size_t>(input.gcount()));
@@ -50,17 +49,17 @@ inline foundation::Result<nlohmann::json> read_voice_file(const std::filesystem:
                        {
                            return value.is_number() && std::isfinite(value.get<float>());
                        });
-    if (!valid) return foundation::Err<nlohmann::json>(ErrorCode::InvalidArgument, "stored voice file is damaged");
-    return foundation::Ok(std::move(voice));
+    if (!valid) return Err<nlohmann::json>(ErrorCode::InvalidArgument, "stored voice file is damaged");
+    return Ok(std::move(voice));
 }
 
 /// <summary>The speaker row of a stored voice.</summary>
-inline foundation::Result<std::vector<float>> read_voice_row(const std::filesystem::path& directory,
+inline Result<std::vector<float>> read_voice_row(const std::filesystem::path& directory,
                                                              std::string_view id)
 {
-    const foundation::Result<nlohmann::json> voice = read_voice_file(directory, id);
-    if (!voice) return foundation::Err<std::vector<float>>(voice.error().code, voice.error().message);
-    return foundation::Ok((*voice).at("row").get<std::vector<float>>());
+    const Result<nlohmann::json> voice = read_voice_file(directory, id);
+    if (!voice) return Err<std::vector<float>>(voice.error().code, voice.error().message);
+    return Ok((*voice).at("row").get<std::vector<float>>());
 }
 
 }

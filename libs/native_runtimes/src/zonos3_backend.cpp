@@ -28,7 +28,7 @@
 #include "model/fixed_backend.hpp"
 #include "model/gpu_device.hpp"
 #include "model/imodel.hpp"
-#include "model/voice_file.hpp"
+#include "foundation/voice_file.hpp"
 #include "mtmd-helper.h"
 #include "mtmd.h"
 #include "speech_audio.hpp"
@@ -322,9 +322,9 @@ private:
     Result<std::vector<float>> stored_row(const std::string& voice) const
     {
         const std::string directory = artifact(info_, "voices");
-        if (!directory.empty() && model::is_voice_id(voice))
+        if (!directory.empty() && foundation::is_voice_id(voice))
         {
-            auto row = model::read_voice_row(directory, voice);
+            auto row = foundation::read_voice_row(directory, voice);
             if (row || row.error().code != ErrorCode::NotFound) return row;
         }
         return Err<std::vector<float>>(ErrorCode::InvalidArgument,
@@ -729,7 +729,7 @@ Result<nlohmann::json> zonos3_embed_speaker(const nlohmann::json& request)
     }
     GgufFile file(encoder);
     if (!file.valid()) return fail(ErrorCode::Unavailable, "speaker_encoder file is unreadable");
-    if (file.tensor("a.spk.proj.bias").size() != model::kVoiceRowSize)
+    if (file.tensor("a.spk.proj.bias").size() != foundation::kVoiceRowSize)
     {
         return fail(ErrorCode::Unavailable, "speaker_encoder has no usable speaker projection");
     }
@@ -756,7 +756,7 @@ Result<nlohmann::json> zonos3_embed_speaker(const nlohmann::json& request)
         if (mtmd_input_chunk_get_type(chunk) != MTMD_INPUT_CHUNK_TYPE_AUDIO) continue;
         if (mtmd_input_chunk_get_n_tokens(chunk) != 1 || mtmd_encode_chunk(context.get(), chunk) != 0) break;
         const float* output = mtmd_get_output_embd(context.get());
-        const std::vector<float> row(output, output + model::kVoiceRowSize);
+        const std::vector<float> row(output, output + foundation::kVoiceRowSize);
         if (!std::ranges::all_of(row, [](float value) { return std::isfinite(value); })) break;
         return Ok(nlohmann::json{{"row", row}});
     }

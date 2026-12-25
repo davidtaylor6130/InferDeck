@@ -19,7 +19,7 @@
         for (const auto& entry : std::filesystem::directory_iterator(directory, error)) {
             if (entry.path().extension() != ".json") continue;
             std::string id = entry.path().stem().string();
-            if (model::is_voice_id(id)) ids.push_back(std::move(id));
+            if (foundation::is_voice_id(id)) ids.push_back(std::move(id));
         }
         return ids;
     };
@@ -131,7 +131,7 @@
         const auto reply = nlohmann::json::parse(*encoded, nullptr, false);
         const auto identifier = random_hex(16);
         if (!reply.is_object() || !reply.contains("row") || !reply["row"].is_array() ||
-            reply["row"].size() != model::kVoiceRowSize || !identifier) {
+            reply["row"].size() != foundation::kVoiceRowSize || !identifier) {
             write_error(resp, 500, "voice_encoding_failed", "voice could not be created");
             return;
         }
@@ -148,7 +148,7 @@
         output << record.dump();
         output.close();
         if (output) std::filesystem::rename(temporary, target, error);
-        if (!output || error || !model::read_voice_row(directory, id)) {
+        if (!output || error || !foundation::read_voice_row(directory, id)) {
             std::filesystem::remove(temporary, error);
             std::filesystem::remove(target, error);
             write_error(resp, 500, "voice_store_failed", "voice could not be saved");
@@ -163,7 +163,7 @@
         nlohmann::json voices = nlohmann::json::array();
         for (const std::filesystem::path& directory : voice_directories(deps.gw.coordinator)) {
             for (const std::string& id : stored_voice_ids(directory)) {
-                const auto voice = model::read_voice_file(directory, id);
+                const auto voice = foundation::read_voice_file(directory, id);
                 if (voice) voices.push_back(voice_json(*voice));
             }
         }
@@ -184,7 +184,7 @@
     server.Delete(R"(^/api/inferdeck/v1/voices/([^/]+)$)", wrap([deps, voice_directories](
             const httplib::Request& req, httplib::Response& resp) {
         const std::string id = req.matches[1].str();
-        if (model::is_voice_id(id)) {
+        if (foundation::is_voice_id(id)) {
             for (const std::filesystem::path& directory : voice_directories(deps.gw.coordinator)) {
                 std::error_code error;
                 const bool removed = std::filesystem::remove(directory / (id + ".json"), error);

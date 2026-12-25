@@ -12,7 +12,7 @@
 #include "httplib.h"
 #include "model/backend_coordinator.hpp"
 #include "model/provider.hpp"
-#include "model/voice_file.hpp"
+#include "foundation/voice_file.hpp"
 #include "model/model_registry.hpp"
 #include "observability/gpu_telemetry.hpp"
 
@@ -2103,7 +2103,7 @@ TEST_CASE("Voice enrolment validates uploads, lists metadata and deletes by ID",
     stub.operation = [samples](const std::string&, const std::string& request) {
         *samples = nlohmann::json::parse(request).at("samples").size();
         return inferdeck::foundation::Result<std::string>(
-            nlohmann::json{{"row", std::vector<float>(inferdeck::model::kVoiceRowSize, 0.5f)}}.dump());
+            nlohmann::json{{"row", std::vector<float>(inferdeck::foundation::kVoiceRowSize, 0.5f)}}.dump());
     };
     ModelRegistry providers;
     inferdeck::model::install_providers(std::span(&stub, 1), providers, {});
@@ -2148,11 +2148,11 @@ TEST_CASE("Voice enrolment validates uploads, lists metadata and deletes by ID",
     REQUIRE(created->status == 201);
     const auto voice = nlohmann::json::parse(created->body);
     const std::string id = voice["id"];
-    CHECK(inferdeck::model::is_voice_id(id));
+    CHECK(inferdeck::foundation::is_voice_id(id));
     CHECK(voice["object"] == "audio.voice");
     CHECK(*samples > 95000);
     CHECK(*samples < 97000);
-    CHECK(inferdeck::model::read_voice_row(directory, id));
+    CHECK(inferdeck::foundation::read_voice_row(directory, id));
 
     const auto listed = client.Get(path);
     REQUIRE(listed);
@@ -2167,12 +2167,12 @@ TEST_CASE("Voice enrolment validates uploads, lists metadata and deletes by ID",
     CHECK(deleted->status == 200);
     CHECK(client.Delete(path + "/" + id)->status == 404);
     CHECK(client.Delete(path + "/voice_nope")->status == 404);
-    CHECK_FALSE(inferdeck::model::read_voice_row(directory, id));
+    CHECK_FALSE(inferdeck::foundation::read_voice_row(directory, id));
 }
 
 TEST_CASE("Voice IDs and stored voice files are checked strictly", "[gateway][voices]") {
-    using inferdeck::model::is_voice_id;
-    using inferdeck::model::read_voice_row;
+    using inferdeck::foundation::is_voice_id;
+    using inferdeck::foundation::read_voice_row;
     const std::string id = "voice_0123456789abcdef0123456789abcdef";
     CHECK(is_voice_id(id));
     CHECK_FALSE(is_voice_id(""));
@@ -2192,7 +2192,7 @@ TEST_CASE("Voice IDs and stored voice files are checked strictly", "[gateway][vo
     };
     CHECK(fails());
     nlohmann::json voice{{"id", id}, {"name", "a"}, {"created_at", 1},
-                         {"row", std::vector<float>(inferdeck::model::kVoiceRowSize, 1.0f)}};
+                         {"row", std::vector<float>(inferdeck::foundation::kVoiceRowSize, 1.0f)}};
     TempConfig::write(file, voice.dump());
     CHECK_FALSE(fails());
     TempConfig::write(file, voice.dump().substr(0, 100));
