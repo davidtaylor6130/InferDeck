@@ -13,19 +13,34 @@ removed. Two model settings are now refused:
 ### Added
 - ZONOS3-Mini speech, as the `zonos3` runtime for `/v1/audio/speech`. See
   `docs/zonos3.md`.
-- A `device` setting per model, such as `device: "RTX 2060"`, picks the
-  graphics card it runs on. Models without it use the card with the most
-  memory. Each card has its own memory accounting, so loading a model on one
-  card does not shrink or unload a model on another.
+- With several graphics cards, InferDeck chooses the card for each load: one with
+  room, or the one whose models have been unused the longest. Each card has its
+  own memory accounting, so loading a model on one card does not shrink or unload
+  a model on another. A `device` setting per model, such as `device: "RTX 2060"`,
+  overrides the choice.
 - The status API lists every graphics card under `hardware.gpus`.
-- Models can be moved to a NAS folder and brought back, through the API
-  (`model_store.offload_root`). A local file is deleted only after the copy was
-  read back and matched. A request for a moved model starts the copy back and
-  returns 503 `model_restoring` with the progress.
+- A Storage page shows every drive as a bar of its models. Select any model, also a
+  default or loaded one, and move it to a NAS folder or bring it back. The folder
+  and its login are set on the same page and tested before they are saved.
+- A local file is deleted only after its NAS copy was read back and matched. A
+  loaded model keeps serving during the copy. A request for a moved model starts
+  the copy back and returns 503 `model_restoring` with the progress.
+- An interrupted move continues from its partial copy, also after a restart. While
+  the NAS or disk is unavailable it shows as paused and tries again by itself.
+- Moving, removing or deleting the last model of a kind first warns that the
+  function stops working.
+- A Voices page plays each ZONOS3 voice and makes a new one from a file or a
+  recording. Recording needs HTTPS or localhost.
+- The Health page shows which model uses how much of each graphics card.
 - ZONOS3 can speak with a voice made from a 5 to 60 second clip, through
   `/api/inferdeck/v1/voices`. Adding a voice requires a consent statement.
 
 ### Changed
+- The dashboard's Dictation section is now Dictation (speech to text) and Speech
+  (text to speech), and LLM is called Text.
+- The dashboard's Archive action is replaced by moving the model to the NAS.
+- Alerts are tinted boxes, repeated row actions are icons, and every tooltip uses
+  the dashboard's own style.
 - When memory is short, the least recently used idle model gives it up first. A
   model with `vram_fixed_mb` and `vram_per_slot_mb` set loses only as many slots
   as needed, and is unloaded only when that is not enough.

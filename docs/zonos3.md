@@ -64,7 +64,7 @@ cannot use them.
 | Route | Purpose |
 |---|---|
 | `POST /api/inferdeck/v1/voices` | multipart fields `model`, `name`, `consent` and the file `audio_sample`; returns 201 with the voice ID |
-| `GET /api/inferdeck/v1/voices` | lists ID, name and creation time |
+| `GET /api/inferdeck/v1/voices` | lists ID, name and creation time, and in `models` the configured voice of each zonos3 model and whether it can clone |
 | `DELETE /api/inferdeck/v1/voices/{id}` | removes the voice from the next request on; send `Content-Type: application/json` like for every control request |
 
 `consent` must be exactly:

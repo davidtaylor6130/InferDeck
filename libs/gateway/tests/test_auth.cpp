@@ -240,6 +240,7 @@ TEST_CASE("Every mutating administrative route requires the control principal",
         {"POST", "/api/inferdeck/v1/media/audio/generations"},
         {"POST", "/api/inferdeck/v1/media/video/generations"},
         {"POST", "/api/inferdeck/v1/media/decisions"},
+        {"POST", "/api/inferdeck/v1/media/speech"},
         {"POST", "/api/inferdeck/v1/media/jobs/1/cancel"},
         {"POST", "/api/inferdeck/v1/optimize/profile"},
         {"POST", "/api/inferdeck/v1/optimize/benchmark"},
@@ -252,6 +253,7 @@ TEST_CASE("Every mutating administrative route requires the control principal",
         {"POST", "/api/inferdeck/v1/model-store/unregister"},
         {"POST", "/api/inferdeck/v1/model-store/offload"},
         {"POST", "/api/inferdeck/v1/model-store/restore"},
+        {"POST", "/api/inferdeck/v1/model-store/nas"},
         {"POST", "/api/inferdeck/v1/model-store/transfers/1/cancel"},
         {"POST", "/api/inferdeck/v1/post-training/quantizations"},
         {"PUT", "/api/inferdeck/v1/model-aliases/stable-chat"},
@@ -319,6 +321,8 @@ TEST_CASE("Request policies enforce endpoint body and media constraints",
     CHECK(request_policy("POST", "/api/inferdeck/v1/media/images/generations")
               .max_body_bytes == inferdeck::gateway::json_body_limit);
     CHECK(request_policy("POST", "/api/inferdeck/v1/media/decisions")
+              .max_body_bytes == inferdeck::gateway::json_body_limit);
+    CHECK(request_policy("POST", "/api/inferdeck/v1/media/speech")
               .max_body_bytes == inferdeck::gateway::json_body_limit);
     CHECK(request_policy("POST", "/api/inferdeck/v1/media/audio/generations")
               .max_body_bytes == inferdeck::gateway::control_body_limit);

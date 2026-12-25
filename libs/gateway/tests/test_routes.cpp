@@ -5827,7 +5827,7 @@ TEST_CASE("A request for an offloaded model starts one restore and keeps the res
     std::filesystem::remove_all(root);
 }
 
-TEST_CASE("A model loaded during the copy keeps its local files", "[routes][offload]") {
+TEST_CASE("A model loaded during the copy is unloaded before its files go", "[routes][offload]") {
     const auto root = offload_route_root();
     {
         TestServer ts;
@@ -5842,12 +5842,12 @@ TEST_CASE("A model loaded during the copy keeps its local files", "[routes][offl
             return ts.coordinator.load("warm");
         });
         REQUIRE(held);
-        for (int attempt = 0; attempt < 500 && store.transfers().front().state != "failed"; ++attempt) {
+        for (int attempt = 0; attempt < 500 && store.transfers().front().state != "completed"; ++attempt) {
             std::this_thread::sleep_for(std::chrono::milliseconds{10});
         }
-        CHECK(store.transfers().front().state == "failed");
-        CHECK(std::filesystem::exists(info.gguf_path));
-        CHECK_FALSE(store.offload({"warm"}));
+        CHECK(store.transfers().front().state == "completed");
+        CHECK_FALSE(ts.coordinator.is_loaded("warm"));
+        CHECK_FALSE(std::filesystem::exists(info.gguf_path));
     }
     std::filesystem::remove_all(root);
 }

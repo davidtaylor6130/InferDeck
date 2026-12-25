@@ -64,7 +64,8 @@ inline RequestPolicy request_policy(std::string_view method,
         return {json_body_limit, ContentPolicy::Json, false};
     }
     if (path == "/api/inferdeck/v1/media/images/generations" ||
-        path == "/api/inferdeck/v1/media/decisions") {
+        path == "/api/inferdeck/v1/media/decisions" ||
+        path == "/api/inferdeck/v1/media/speech") {
         return {json_body_limit, ContentPolicy::Json, control_write};
     }
     if (path.starts_with("/api/")) {

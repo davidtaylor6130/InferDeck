@@ -80,7 +80,8 @@ inline foundation::Result<void> validate_config_schema(const YAML::Node& root) {
             "allow_remote", "allow_data_plane_token", "token", "origins"}))) return result;
     if (!(result = check("cors", {"origins"}))) return result;
     if (!(result = check("state", {"file"}))) return result;
-    if (!(result = check("model_store", {"root", "archive_root", "offload_root", "hf_token"}))) return result;
+    if (!(result = check("model_store", {"root", "archive_root", "offload_root", "offload_username",
+                                               "offload_password", "hf_token"}))) return result;
     if (!(result = check("observability", {
             "stats_db", "adlx_helper", "telemetry_poll_ms"}))) return result;
     if (!(result = check("gateway", {

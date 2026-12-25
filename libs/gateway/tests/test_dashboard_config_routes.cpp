@@ -2207,3 +2207,57 @@ TEST_CASE("Voice IDs and stored voice files are checked strictly", "[gateway][vo
     TempConfig::write(file, voice.dump());
     CHECK(fails());
 }
+
+TEST_CASE("The NAS folder is checked, saved and never returns its password",
+          "[gateway][dashboard][models]") {
+    TempConfig config;
+    TempConfig::write(config.base, "model_registry: []\n");
+    ModelRegistry store_registry;
+    BackendCoordinator store_coordinator{store_registry};
+    const auto model = config.root / "model.gguf";
+    TempConfig::write(model, "weights");
+    inferdeck::model::ModelInfo info;
+    info.name = "m";
+    info.gguf_path = model.string();
+    store_registry.register_model(info);
+    inferdeck::gateway::ModelStore store(config.root / "store", "", store_coordinator);
+    ConfigRouteServer routes(config, {}, {}, &store);
+    auto client = routes.client();
+    const auto set = [&](const nlohmann::json& body) {
+        return client.Post("/api/inferdeck/v1/model-store/nas", body.dump(), "application/json");
+    };
+
+    CHECK(set({{"root", "relative/folder"}})->status == 400);
+    const auto nas = config.root / "nas";
+    const auto saved = set({{"root", nas.string()}, {"username", "owner"}, {"password", "nas-secret"}});
+    REQUIRE(saved);
+    REQUIRE(saved->status == 200);
+    CHECK(saved->body.find("nas-secret") == std::string::npos);
+    CHECK(fs::is_empty(nas));
+    CHECK(store.offload_root() == nas);
+    CHECK(routes.reloads.load() == 0);
+    CHECK(TempConfig::read(config.active).find("nas-secret") != std::string::npos);
+    CHECK(set({{"root", (config.root / "nas2").string()}})->status == 200);
+    CHECK(set({{"root", nas.string()}, {"username", "owner"}, {"password", "nas-secret"}})->status == 200);
+    for (const std::string path : {"/api/inferdeck/v1/config", "/api/inferdeck/v1/model-store/storage"}) {
+        const auto shown = client.Get(path);
+        REQUIRE(shown);
+        REQUIRE(shown->status == 200);
+        CHECK(shown->body.find("nas-secret") == std::string::npos);
+    }
+
+#ifdef _WIN32
+    const auto offload = store.offload({"m"});
+    REQUIRE(offload);
+    for (int attempt = 0; attempt < 500 && !store.is_offloaded("m"); ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    REQUIRE(store.is_offloaded("m"));
+    const auto refused = set({{"root", ""}});
+    REQUIRE(refused);
+    CHECK(refused->status == 409);
+    CHECK(set({{"root", (config.root / "nas2").string()}})->status == 409);
+    CHECK(set({{"root", nas.string()}})->status == 200);
+    CHECK(store.offload_root() == nas);
+#endif
+}

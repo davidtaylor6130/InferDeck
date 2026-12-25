@@ -7,7 +7,7 @@ Result<void> ModelStore::archive(const std::string& model_name) {
 }
 
 Result<void> ModelStore::retire(const std::string& model_name, bool archive_artifact) {
-    if (in_transfer(model_name) || is_offloaded(model_name)) {
+    if (on_nas_or_moving(model_name)) {
         return Err<void>(ErrorCode::Unavailable,
                          "model is on the NAS or moving, bring it back first");
     }

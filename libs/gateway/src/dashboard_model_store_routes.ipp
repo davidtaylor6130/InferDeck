@@ -159,7 +159,82 @@
         write_json(resp, 200, std::move(body));
     }));
 
-    server.Post(R"(^/api/inferdeck/v1/model-store/(offload|restore)$)", wrap([deps, default_model_names](
+    server.Post(R"(^/api/inferdeck/v1/model-store/nas$)", wrap([deps](const httplib::Request& req,
+                                                          httplib::Response& resp) {
+        if (!deps.model_store || !deps.config_repository) {
+            write_error(resp, 503, "model_store_unavailable", "model store is unavailable");
+            return;
+        }
+        std::string root;
+        std::string username;
+        std::string password;
+        try {
+            const auto body = nlohmann::json::parse(req.body);
+            root = body.at("root").get<std::string>();
+            username = body.value("username", "");
+            password = body.value("password", "");
+        } catch (const std::exception&) {
+            // The parser's message can quote the body, which holds the password.
+            write_error(resp, 400, "invalid_nas_folder", "root, username and password must be text");
+            return;
+        }
+        if (password == "__INFERDECK_SECRET__") password = deps.model_store->offload_password();
+        if (const std::string reason = deps.model_store->offload_root_change_reason(root); !reason.empty()) {
+            write_error(resp, 409, "nas_in_use", reason);
+            return;
+        }
+        if (root.empty()) {
+            username.clear();
+            password.clear();
+        } else {
+            if (!std::filesystem::path(root).is_absolute()) {
+                write_error(resp, 400, "invalid_nas_folder", "enter a full path, such as \\\\server\\share\\folder");
+                return;
+            }
+            const auto checked = check_nas_folder(root, username, password);
+            if (!checked) {
+                foundation::LOG_WARN("nas_folder_refused", "root={} reason={}", root, checked.error().message);
+                write_error(resp, 409, "nas_unavailable", checked.error().message);
+                return;
+            }
+        }
+        const auto snapshot = deps.config_repository->snapshot();
+        if (!snapshot) {
+            write_error(resp, 500, "config_read_failed", snapshot.error().message);
+            return;
+        }
+        const auto written = deps.config_repository->transact_active(
+            snapshot->active_revision,
+            [&](const ConfigSnapshot& current) -> foundation::Result<std::string> {
+                const std::string& text = current.has_active ? current.active : current.base;
+                const YAML::Node document = YAML::Load(text);
+                YAML::Node store = document["model_store"] && document["model_store"].IsMap()
+                    ? YAML::Clone(document["model_store"]) : YAML::Node(YAML::NodeType::Map);
+                store["offload_root"] = root;
+                if (username.empty()) store.remove("offload_username");
+                else store["offload_username"] = username;
+                if (password.empty()) store.remove("offload_password");
+                else store["offload_password"] = password;
+                YAML::Emitter emitter;
+                emitter << store;
+                if (!emitter.good()) {
+                    return foundation::Err<std::string>(foundation::ErrorCode::ParseError, emitter.GetLastError());
+                }
+                return foundation::Ok(replace_top_level_yaml_section(text, "model_store", emitter.c_str()));
+            },
+            [] {}, ConfigRepository::ReloadPolicy::Skip);
+        if (!written) {
+            write_error(resp, written.error().code == foundation::ErrorCode::AlreadyExists ? 409 : 500,
+                        "nas_save_failed", written.error().message);
+            return;
+        }
+        deps.config_repository->mark_applied(snapshot->active_revision, written->revision);
+        deps.model_store->set_offload_root(root, username, password);
+        foundation::LOG_INFO("nas_folder_set", "root={} user={}", root, username);
+        write_json(resp, 200, {{"ok", true}, {"root", root}, {"username", username}});
+    }));
+
+    server.Post(R"(^/api/inferdeck/v1/model-store/(offload|restore)$)", wrap([deps](
                                                                 const httplib::Request& req, httplib::Response& resp) {
         if (!deps.model_store) {
             write_error(resp, 503, "model_store_unavailable", "model store is unavailable");
@@ -173,7 +248,7 @@
         }
         try {
             const auto models = nlohmann::json::parse(req.body).at("models").get<std::vector<std::string>>();
-            const auto result = offload ? deps.model_store->offload(models, default_model_names())
+            const auto result = offload ? deps.model_store->offload(models)
                                         : deps.model_store->restore(models);
             if (!result) {
                 const auto code = result.error().code;
@@ -404,6 +479,10 @@
             const auto info = deps.gw.coordinator.registry().get_info_result(name);
             if (!info) {
                 write_error(resp, 404, "model_not_found", info.error().message);
+                return;
+            }
+            if (deps.model_store && deps.model_store->on_nas_or_moving(name)) {
+                write_error(resp, 409, "model_on_nas", "model is on the NAS or moving, bring it back first");
                 return;
             }
             bool unregistered = false;

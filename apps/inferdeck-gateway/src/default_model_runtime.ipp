@@ -147,10 +147,11 @@ void install_gpu_lost_handler() {
 }
 
 std::thread start_default_model_loader(model::BackendCoordinator& coordinator,
+                                       const inferdeck::gateway::ModelStore& model_store,
                                        std::string default_model, int preload_delay_ms) {
     static bool first_boot = true;
     const int delay_ms = std::exchange(first_boot, false) ? preload_delay_ms : 0;
-    return std::thread([&coordinator, default_model = std::move(default_model), delay_ms] {
+    return std::thread([&coordinator, &model_store, default_model = std::move(default_model), delay_ms] {
         const auto aborted = [] { return g_stop.load() || g_reload.load(); };
         if (!inferdeck::gateway::wait_for_default_preload(
                 std::chrono::milliseconds{delay_ms}, aborted,
@@ -158,6 +159,11 @@ std::thread start_default_model_loader(model::BackendCoordinator& coordinator,
                     return coordinator.get_loaded_model().has_value() || coordinator.swap_in_progress() ||
                            gpu_backoff_active(coordinator);
                 })) {
+            g_default_model_loading.store(false);
+            return;
+        }
+        if (model_store.is_offloaded(default_model)) {
+            foundation::LOG_INFO("default_model_load_skipped", "name={} reason=the model is on the NAS", default_model);
             g_default_model_loading.store(false);
             return;
         }

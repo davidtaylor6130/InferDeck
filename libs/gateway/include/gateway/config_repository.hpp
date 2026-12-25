@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 
@@ -51,6 +52,11 @@ public:
         Rollback rollback,
         ReloadPolicy reload_policy = ReloadPolicy::AfterCommit);
 
+    /// <summary>Records that the change from one revision to the next is already in effect without a reload.</summary>
+    void mark_applied(const std::string& before, const std::string& after);
+    /// <summary>True when the gateway started with this revision or every change since then is in effect.</summary>
+    [[nodiscard]] bool is_running(const std::string& revision, const std::string& started_with) const;
+
     static std::string revision(const std::string& text);
 
 private:
@@ -65,6 +71,7 @@ private:
     Validator validator_;
     Reload reload_;
     mutable std::mutex mutex_;
+    std::map<std::string, std::string> applied_;
 };
 
 }

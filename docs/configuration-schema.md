@@ -116,8 +116,20 @@ drafter's upstream recommendation is 7. Measure before raising it.
 
 ## Choosing a graphics card
 
-A model runs on the card with the most memory unless it sets `device` to part
-of another card's name, ignoring case:
+With several cards, InferDeck chooses one each time it loads a model:
+
+1. A card with room for it. The smallest one wins, so the large card stays free
+   for large models.
+2. Otherwise the card whose models to clear have been unused the longest.
+3. Otherwise it waits for a busy card.
+
+A model that fits no card is refused, and nothing is unloaded for it. When a card
+is removed, models use the ones that are left. If a model fails to load on a
+smaller card, the next card is tried and the failed one is avoided for that model
+for 10 minutes. `radiance` and `ace_step_cpp` always use the largest card.
+
+To override this, set `device` to part of a card's name, ignoring case. The
+setting is ignored while that card is not fitted:
 
 ```yaml
   - name: jev-style-2b
@@ -129,8 +141,8 @@ of another card's name, ignoring case:
 model is never spread over several cards. Each card has its own memory
 accounting, so loading a model on one card never shrinks or unloads a model on
 another. `gateway.vram_budget_mb` applies to the largest card, up to its size; the others use
-their full size. `vram_safety_margin_mb` is kept free on every card. Loading
-fails with a clear error when no fitted card matches.
+their full size. `vram_safety_margin_mb` is kept free on every card.
+`GET /api/inferdeck/v1/swap/status` reports the card of each loaded model as `gpu`.
 
 `device` works with `llama_cpp`, `jev_style`, `zonos3`,
 `stable_diffusion_cpp`, `ltx_video_cpp`, `ace_step_cpp` and `whisper_cpp`. It is
@@ -251,12 +263,32 @@ alias, unregister, and reset requests cannot overwrite one another.
 
 `model_store.offload_root` is the NAS folder that the owner can move model files
 to. Empty or absent turns the feature off; a set value must be an absolute path.
-The service never touches it at startup.
+Startup does not wait for it.
 
 Use a UNC name (`\\server\share\folder`), not a mapped drive letter. The
 `InferDeck` service runs as LocalSystem, which signs in to a share as the
-computer account, so prove that it can write, read back and rename there before
-relying on it.
+computer account. If the share needs an account, set
+`model_store.offload_username` and `model_store.offload_password`; the gateway
+logs on with them before a transfer or a reachability check when the share is
+not connected.
+
+`POST /api/inferdeck/v1/model-store/nas` with `{"root", "username", "password"}`
+sets all three. It writes, reads back, renames and deletes a probe file first,
+returns 409 `nas_unavailable` with the reason when that fails, then saves the
+active profile and applies the values without a reload. An empty `root` turns
+offload off. Changing or removing the folder is refused while a move is running
+or any model is on the NAS; the login can always be changed.
+
+A transfer that fails because the NAS, network or disk is unavailable or full shows
+`waiting` and is retried after 5 seconds, doubling to at most 5 minutes, until it
+works or is cancelled. A damaged NAS copy, or a different file already on the
+NAS, ends as `failed`. A copy keeps `<destination>.partial` and continues from it
+(16 MB before its end); only cancelling removes it. Unfinished transfers are kept
+in `<model_store.root>/transfers.json` and queued again at the next start.
+
+Default and loaded models can be moved. A loaded model serves requests during the
+copy and is unloaded when its local files are deleted; while it still has running
+requests the transfer waits. A default model that is on the NAS is not preloaded.
 
 The NAS is an archive only. Models never run from it, and nothing moves on its
 own. Files are mirrored by source path (`E:\InferDeck\models\a.gguf` becomes
@@ -266,7 +298,8 @@ copy the files back by hand from the mirrored folders.
 
 ## Secrets
 
-`auth.token`, `control.token`, and `model_store.hf_token` are returned as
+`auth.token`, `control.token`, `model_store.hf_token` and
+`model_store.offload_password` are returned as
 `__INFERDECK_SECRET__`. Saving the masked document restores the corresponding
 persisted values inside `ConfigRepository` before validation. Secret handling
 preserves surrounding YAML and comments.

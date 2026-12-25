@@ -33,6 +33,11 @@ void register_media_control_routes(
                                 httplib::Response& resp) {
         handle_audio_generations(req, resp, *deps_ptr);
     }));
+    server.Post(control_api_pattern("/media/speech"),
+                wrap([deps_ptr](const httplib::Request& req,
+                                httplib::Response& resp) {
+        handle_audio_speech(req, resp, *deps_ptr);
+    }));
     server.Get(control_api_pattern("/media/jobs"),
                wrap([](const httplib::Request&,
                        httplib::Response& resp) {

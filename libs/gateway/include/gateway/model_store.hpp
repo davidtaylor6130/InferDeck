@@ -14,6 +14,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -82,6 +83,12 @@ struct StoreTransfer {
     std::chrono::steady_clock::time_point started{};
     std::chrono::steady_clock::time_point finished{};
     std::shared_ptr<std::atomic<bool>> cancelled;
+    /// Set only by the owner; stopping the gateway sets cancelled but not this, so the transfer is kept.
+    bool owner_cancelled{false};
+    /// Bytes really copied or read by the current attempt, for the speed.
+    std::uint64_t bytes_moved{0};
+    std::chrono::steady_clock::time_point retry_at{};
+    std::chrono::milliseconds backoff{0};
 };
 
 class IModelStoreTransport {
@@ -151,17 +158,29 @@ public:
         const std::string& quantization,
         int threads = 0);
 
-    /// <summary>Sets the NAS folder that archived model files move to; empty turns offload off.</summary>
-    void set_offload_root(std::filesystem::path root);
+    /// <summary>
+    /// Sets the NAS folder that model files move to, and the login for its share; empty root turns offload
+    /// off. Safe while running. Queues the transfers kept from the last run once a folder is known.
+    /// </summary>
+    void set_offload_root(std::filesystem::path root, std::string username = {}, std::string password = {});
+    [[nodiscard]] std::filesystem::path offload_root() const;
+    [[nodiscard]] std::string offload_username() const;
+    [[nodiscard]] std::string offload_password() const;
+    /// <summary>True while any registered model has a file only on the NAS.</summary>
+    [[nodiscard]] bool any_offloaded() const;
+    [[nodiscard]] bool on_nas_or_moving(const std::string& model_name) const;
+    /// <summary>Why the NAS folder cannot become root now; empty when it can.</summary>
+    [[nodiscard]] std::string offload_root_change_reason(const std::filesystem::path& root) const;
+    /// <summary>First wait before a failed transfer is tried again; it doubles to at most five minutes.</summary>
+    void set_retry_delay(std::chrono::milliseconds delay);
     /// <summary>Queues a verified move of the models' own files to the NAS folder.</summary>
-    foundation::Result<std::uint64_t> offload(const std::vector<std::string>& models,
-                                              const std::unordered_set<std::string>& keep_local = {});
+    foundation::Result<std::uint64_t> offload(const std::vector<std::string>& models);
     /// <summary>Queues a verified copy back; a matching queued restore is reused.</summary>
     foundation::Result<std::uint64_t> restore(const std::vector<std::string>& models);
     foundation::Result<void> cancel_transfer(std::uint64_t id);
     [[nodiscard]] bool is_offloaded(const std::string& model_name) const;
     [[nodiscard]] std::vector<StoreTransfer> transfers() const;
-    [[nodiscard]] nlohmann::json storage(const std::unordered_set<std::string>& keep_local = {}) const;
+    [[nodiscard]] nlohmann::json storage(const std::unordered_set<std::string>& default_models = {}) const;
 
     [[nodiscard]] std::vector<StoreDownload> downloads() const;
     [[nodiscard]] std::vector<StoreQuantization> quantizations() const;
@@ -175,6 +194,18 @@ private:
         std::uint64_t size{0};
         std::string sha256;
     };
+    struct NasSettings {
+        std::filesystem::path root;
+        std::string username;
+        std::string password;
+    };
+    /// <summary>A file whose NAS copy and local file were verified by a transfer that has not finished.</summary>
+    struct Copied {
+        std::filesystem::path local;
+        std::filesystem::file_time_type modified{};
+        OffloadedFile entry;
+    };
+    struct NasProbe;
     struct OffloadPlan {
         std::vector<std::filesystem::path> files;
         std::vector<std::string> affected;
@@ -183,15 +214,22 @@ private:
     [[nodiscard]] std::optional<OffloadedFile> offloaded_file(const std::filesystem::path& path) const;
     [[nodiscard]] std::vector<std::filesystem::path> model_files(const model::ModelInfo& info) const;
     [[nodiscard]] OffloadPlan plan_offload(const std::vector<std::string>& models) const;
-    [[nodiscard]] std::string offload_block_reason(
-        const std::string& model_name, const std::unordered_set<std::string>& keep_local) const;
+    [[nodiscard]] std::string offload_block_reason(const std::string& model_name) const;
     [[nodiscard]] bool in_transfer(const std::string& model_name) const;
     [[nodiscard]] std::optional<std::uint64_t> queued_restore(const std::vector<std::string>& models) const;
     [[nodiscard]] std::optional<std::uint64_t> queued_restore_locked(const std::vector<std::string>& models) const;
     std::uint64_t queue_transfer(const std::string& kind, const std::vector<std::string>& models,
                                  std::uint64_t bytes_total);
     void transfer_loop();
-    void add_transfer_bytes(std::uint64_t id, std::uint64_t bytes);
+    void add_transfer_bytes(std::uint64_t id, std::uint64_t bytes, bool moved);
+    [[nodiscard]] NasSettings nas_settings() const;
+    void start_transfer_worker_locked();
+    [[nodiscard]] std::uint64_t transfer_size(const std::string& kind, const std::vector<std::string>& models) const;
+    void load_queue();
+    void save_queue();
+    void resume_queued();
+    /// <summary>Deletes the partial copies of a transfer the owner cancelled.</summary>
+    void remove_partials(const StoreTransfer& job);
     foundation::Result<void> run_offload(const StoreTransfer& job);
     foundation::Result<void> run_restore(const StoreTransfer& job);
     void load_ledger();
@@ -259,7 +297,17 @@ private:
     nlohmann::json unloaded_entries_{nlohmann::json::object()};
     std::mutex manifest_mutex_;
     std::uint64_t next_id_{1};
-    std::filesystem::path offload_root_;
+    NasSettings nas_;
+    std::shared_ptr<NasProbe> nas_probe_;
+    /// Transfers read from disk that wait for the NAS folder to be known.
+    std::vector<std::pair<std::string, std::vector<std::string>>> pending_transfers_;
+    /// Cancelled transfers whose partial copies the worker still has to delete.
+    std::vector<StoreTransfer> cancelled_cleanup_;
+    /// Used by the transfer worker only.
+    std::map<std::uint64_t, std::vector<Copied>> verified_;
+    std::mutex queue_file_mutex_;
+    std::chrono::milliseconds retry_delay_{5000};
+    std::optional<double> last_speed_;
     std::map<std::string, OffloadedFile> ledger_;
     bool ledger_unreadable_{false};
     std::vector<StoreTransfer> transfers_;
@@ -268,14 +316,33 @@ private:
     bool stopping_{false};
 };
 
+/// <summary>What an interrupted copy_verified leaves behind and reads again.</summary>
+enum class CopyResume {
+    /// Any failure removes destination.partial.
+    None,
+    /// The partial is kept; the part already copied is hashed from the source (moving to the NAS).
+    FromSource,
+    /// The partial is kept; the part already copied is hashed from the partial (bringing a file back).
+    FromPartial,
+};
+
 /// <summary>Copies to destination.partial, re-reads it without the cache, compares SHA-256 and
-/// renames. Returns the hash; never replaces an existing destination.</summary>
+/// renames. Returns the hash; never replaces an existing destination. With resume, an existing
+/// partial is continued, resumed is told how much was kept, and a final mismatch after that copies
+/// the file once more from the start. A mismatch is reported as ParseError.</summary>
 foundation::Result<std::string> copy_verified(
     const std::filesystem::path& source,
     const std::filesystem::path& destination,
     const std::string& expected_sha256 = {},
     const std::shared_ptr<std::atomic<bool>>& cancelled = {},
-    const std::function<void(std::uint64_t)>& progress = {});
+    const std::function<void(std::uint64_t)>& progress = {},
+    CopyResume resume = CopyResume::None,
+    const std::function<void(std::uint64_t)>& resumed = {});
+
+/// <summary>Connects to the NAS folder, then writes, reads, renames and deletes a probe file in it.
+/// The error message is a plain reason for the owner.</summary>
+foundation::Result<void> check_nas_folder(
+    const std::filesystem::path& root, const std::string& username, const std::string& password);
 
 /// <summary>Returns the load answer for a model on the NAS, starting its restore when auto swap is on.</summary>
 std::function<std::optional<EnsureLoadedResult>(const std::string&)> offload_load_gate(

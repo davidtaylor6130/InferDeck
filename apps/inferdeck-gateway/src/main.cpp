@@ -151,7 +151,7 @@ int run_gateway(const fs::path& config_path) {
     std::atomic<ComputeResource> maintenance_resource{ComputeResource::None};
     ModelStore model_store(cfg.model_store_root, cfg.model_store_archive_root,
                            cfg.model_store_hf_token, coordinator, {}, {}, &maintenance_resource);
-    model_store.set_offload_root(cfg.model_store_offload_root);
+    model_store.set_offload_root(cfg.model_store_offload_root, cfg.model_store_offload_username, cfg.model_store_offload_password);
 
     observability::Metrics metrics;
     observability::GpuTelemetry gpu;
@@ -691,7 +691,7 @@ int run_gateway(const fs::path& config_path) {
         if (!cfg.default_model.empty() && registry.has(cfg.default_model)) {
             g_default_model_loading.store(true);
             default_model_loader = start_default_model_loader(
-                coordinator, cfg.default_model, cfg.default_model_preload_delay_ms);
+                coordinator, model_store, cfg.default_model, cfg.default_model_preload_delay_ms);
         }
         LOG_INFO("server_listening", "host={} port={}", cfg.host, cfg.port);
         listen_ok = server.listen_after_bind();

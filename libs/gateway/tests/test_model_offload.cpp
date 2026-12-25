@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include "foundation/sha256.hpp"
 #include "gateway/model_store.hpp"
 
 #include <algorithm>
@@ -7,11 +9,43 @@
 #include <chrono>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <thread>
 
 using namespace inferdeck;
 
 namespace {
+
+/// <summary>A resident model that loads and unloads without a runtime.</summary>
+class ResidentModel final : public model::IModel {
+public:
+    explicit ResidentModel(model::ModelInfo info) : info_(std::move(info)) {}
+    const model::ModelInfo& info() const noexcept override { return info_; }
+    const model::ChatTemplateMeta& chat_template_meta() const noexcept override { return meta_; }
+    foundation::Result<void> load() override { loaded_ = true; return foundation::Ok(); }
+    foundation::Result<void> unload() override { loaded_ = false; return foundation::Ok(); }
+    bool is_loaded() const noexcept override { return loaded_; }
+    int vram_usage_mb() const noexcept override { return 0; }
+    int n_slots() const noexcept override { return 1; }
+    int n_free_slots() const noexcept override { return 1; }
+    foundation::Result<int> acquire_slot() override { return foundation::Result<int>(0); }
+    foundation::Result<void> release_slot(int) override { return foundation::Ok(); }
+    bool slot_busy(int) const noexcept override { return false; }
+    foundation::Result<model::InferenceResult> predict(int, const model::InferenceRequest&) override {
+        return foundation::Err<model::InferenceResult>(foundation::ErrorCode::Internal, "not used");
+    }
+
+private:
+    model::ModelInfo info_;
+    model::ChatTemplateMeta meta_{};
+    std::atomic<bool> loaded_{false};
+};
+
+void register_resident_runtime(model::ModelRegistry& registry) {
+    registry.register_factory("llama_cpp", [](const model::ModelInfo& info) {
+        return std::make_unique<ResidentModel>(info);
+    });
+}
 
 std::filesystem::path offload_test_root() {
     static std::atomic<int> suffix{0};
@@ -41,6 +75,33 @@ std::filesystem::path remote_copy(const std::filesystem::path& nas, const std::s
     return {};
 }
 
+/// <summary>Returns the transfer as it was when first seen in that state, so a retry cannot change it.</summary>
+std::optional<gateway::StoreTransfer> wait_for_state(const gateway::ModelStore& store, std::uint64_t id,
+                                                     const std::string& state) {
+    for (int attempt = 0; attempt < 500; ++attempt) {
+        for (const gateway::StoreTransfer& transfer : store.transfers()) {
+            if (transfer.id == id && transfer.state == state) return transfer;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    return std::nullopt;
+}
+
+std::filesystem::path nas_path(const std::filesystem::path& nas, const std::filesystem::path& local) {
+    std::string drive = local.root_name().string();
+    std::erase(drive, ':');
+    return nas / drive / local.relative_path();
+}
+
+/// <summary>Bytes that differ every 4 MB, so a copy continued at the wrong place cannot pass.</summary>
+std::string large_content() {
+    std::string content(32 * 1024 * 1024, '\0');
+    for (std::size_t index = 0; index < content.size(); ++index) {
+        content[index] = static_cast<char>((index / 4096 + index) % 251);
+    }
+    return content;
+}
+
 model::ModelInfo offload_info(const std::string& name, const std::filesystem::path& gguf) {
     model::ModelInfo info;
     info.name = name;
@@ -51,7 +112,10 @@ model::ModelInfo offload_info(const std::string& name, const std::filesystem::pa
 gateway::StoreTransfer wait_for_transfer(const gateway::ModelStore& store, std::uint64_t id) {
     for (int attempt = 0; attempt < 500; ++attempt) {
         for (const gateway::StoreTransfer& transfer : store.transfers()) {
-            if (transfer.id == id && transfer.state != "queued" && transfer.state != "running") return transfer;
+            if (transfer.id == id && transfer.state != "queued" && transfer.state != "running" &&
+                transfer.state != "waiting") {
+                return transfer;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds{10});
     }
@@ -110,7 +174,6 @@ TEST_CASE("Offload never deletes a local file it cannot verify", "[model-store][
         store.set_offload_root(root / "no-such-share");
         CHECK_FALSE(store.offload({"m"}));
         store.set_offload_root(root / "nas");
-        CHECK_FALSE(store.offload({"m"}, {"m"}));
 
         const auto first = store.offload({"m"});
         REQUIRE(first);
@@ -260,6 +323,210 @@ TEST_CASE("Shared files move when every model using them is chosen", "[model-sto
         REQUIRE(wait_for_transfer(store, *both).state == "completed");
         CHECK(store.is_offloaded("deep"));
         CHECK(store.is_offloaded("fast"));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("An interrupted copy continues from its partial and gives identical bytes", "[model-store][offload]") {
+    const auto root = offload_test_root();
+    const std::string content = large_content();
+    const auto source = write_file(root / "models" / "model.gguf", content);
+    const auto destination = root / "nas" / "model.gguf";
+    const auto mode = GENERATE(gateway::CopyResume::FromSource, gateway::CopyResume::FromPartial);
+    const auto hash = foundation::sha256_file(source);
+    REQUIRE(hash);
+    const std::string expected = mode == gateway::CopyResume::FromPartial ? *hash : std::string{};
+    const auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    std::uint64_t first = 0;
+    const auto interrupted = gateway::copy_verified(source, destination, expected, cancelled, [&](std::uint64_t bytes) {
+        first += bytes;
+        if (first >= 24 * 1024 * 1024) cancelled->store(true);
+    }, mode);
+    REQUIRE_FALSE(interrupted);
+    CHECK(std::filesystem::file_size(destination.string() + ".partial") == 24 * 1024 * 1024);
+
+    std::uint64_t copied = 0;
+    std::uint64_t kept = 0;
+    const auto finished = gateway::copy_verified(source, destination, expected, {},
+        [&](std::uint64_t bytes) { copied += bytes; }, mode, [&](std::uint64_t bytes) { kept += bytes; });
+    REQUIRE(finished);
+    CHECK(kept == 8 * 1024 * 1024);
+    // The 24 MB that were left, then the whole file read back.
+    CHECK(copied == 24 * 1024 * 1024 + content.size());
+    CHECK(read_file(destination) == content);
+    CHECK_FALSE(std::filesystem::exists(destination.string() + ".partial"));
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("A corrupted partial is copied again from the start", "[model-store][offload]") {
+    const auto root = offload_test_root();
+    const std::string content = large_content();
+    const auto source = write_file(root / "models" / "model.gguf", content);
+    const auto destination = root / "nas" / "model.gguf";
+    const auto mode = GENERATE(gateway::CopyResume::FromSource, gateway::CopyResume::FromPartial);
+    std::string damaged = content.substr(0, 24 * 1024 * 1024);
+    damaged[100] ^= 1;
+    write_file(destination.string() + ".partial", damaged);
+    const auto expected = foundation::sha256_file(source);
+    REQUIRE(expected);
+    std::uint64_t kept = 0;
+    const auto finished = gateway::copy_verified(source, destination,
+        mode == gateway::CopyResume::FromPartial ? *expected : std::string{}, {}, {}, mode,
+        [&](std::uint64_t bytes) { kept += bytes; });
+    REQUIRE(finished);
+    CHECK(kept == 8 * 1024 * 1024);
+    CHECK(*finished == *expected);
+    CHECK(read_file(destination) == content);
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Cancelling a transfer removes its partial copy", "[model-store][offload]") {
+    const auto root = offload_test_root();
+    const auto first = write_file(root / "models" / "first.gguf", "first");
+    const auto second = write_file(root / "models" / "second.gguf", "second");
+    model::ModelRegistry registry;
+    model::BackendCoordinator coordinator(registry);
+    registry.register_model(offload_info("first", first));
+    registry.register_model(offload_info("second", second));
+    {
+        gateway::ModelStore store(root / "store", "", coordinator);
+        store.set_offload_root(root / "nas");
+        const auto partial = nas_path(root / "nas", second).string() + ".partial";
+        std::uint64_t cancelled = 0;
+        // The first transfer waits at its commit, so the second stays queued.
+        const foundation::Result<void> held = coordinator.run_while_unloaded({}, [&]() -> foundation::Result<void> {
+            REQUIRE(store.offload({"first"}));
+            const auto queued = store.offload({"second"});
+            REQUIRE(queued);
+            cancelled = *queued;
+            write_file(partial, "sec");
+            return store.cancel_transfer(cancelled);
+        });
+        REQUIRE(held);
+        CHECK(wait_for_transfer(store, cancelled).state == "cancelled");
+        for (int attempt = 0; attempt < 500 && std::filesystem::exists(partial); ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        CHECK_FALSE(std::filesystem::exists(partial));
+        CHECK(std::filesystem::exists(second));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("A loaded default model is moved and unloaded at the commit", "[model-store][offload]") {
+    const auto root = offload_test_root();
+    const auto model = write_file(root / "models" / "model.gguf", "weights");
+    model::ModelRegistry registry;
+    register_resident_runtime(registry);
+    model::BackendCoordinator coordinator(registry);
+    registry.register_model(offload_info("m", model));
+    REQUIRE(coordinator.load("m"));
+    {
+        gateway::ModelStore store(root / "store", "", coordinator);
+        store.set_offload_root(root / "nas");
+        const auto entry = store.storage({"m"})["models"][0];
+        CHECK(entry["loaded"] == true);
+        CHECK(entry["isDefault"] == true);
+        CHECK(entry["blockedReason"] == "");
+        const auto offload = store.offload({"m"});
+        REQUIRE(offload);
+        REQUIRE(wait_for_transfer(store, *offload).state == "completed");
+        CHECK_FALSE(coordinator.is_loaded("m"));
+        CHECK_FALSE(std::filesystem::exists(model));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("A move that cannot finish leaves its loaded model in memory", "[model-store][offload]") {
+    const auto root = offload_test_root();
+    const auto model = write_file(root / "models" / "model.gguf", "weights");
+    model::ModelRegistry registry;
+    register_resident_runtime(registry);
+    model::BackendCoordinator coordinator(registry);
+    registry.register_model(offload_info("m", model));
+    REQUIRE(coordinator.load("m"));
+    {
+        gateway::ModelStore store(root / "store", "", coordinator);
+        store.set_retry_delay(std::chrono::milliseconds{20});
+        store.set_offload_root(root / "nas");
+        const auto slot = coordinator.acquire_slot("m");
+        REQUIRE(slot);
+        const auto offload = store.offload({"m"});
+        REQUIRE(offload);
+        REQUIRE(wait_for_state(store, *offload, "waiting"));
+        CHECK_FALSE(store.offload_root_change_reason({}).empty());
+        CHECK(store.offload_root_change_reason(root / "nas").empty());
+        registry.register_model(offload_info("also-uses-it", model));
+        REQUIRE(coordinator.release_slot("m", *slot));
+        CHECK(wait_for_transfer(store, *offload).state != "running");
+        CHECK(coordinator.is_loaded("m"));
+        CHECK(std::filesystem::exists(model));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Restoring a file that is gone from the NAS fails instead of waiting", "[model-store][offload]") {
+    const auto root = offload_test_root();
+    const auto model = write_file(root / "models" / "model.gguf", "weights");
+    model::ModelRegistry registry;
+    model::BackendCoordinator coordinator(registry);
+    registry.register_model(offload_info("m", model));
+    {
+        gateway::ModelStore store(root / "store", "", coordinator);
+        store.set_offload_root(root / "nas");
+        const auto offload = store.offload({"m"});
+        REQUIRE(offload);
+        REQUIRE(wait_for_transfer(store, *offload).state == "completed");
+        CHECK(store.any_offloaded());
+        std::filesystem::remove(nas_path(root / "nas", model));
+        const auto restore = store.restore({"m"});
+        REQUIRE(restore);
+        CHECK(wait_for_transfer(store, *restore).state == "failed");
+        registry.unregister_model("m");
+        CHECK_FALSE(store.any_offloaded());
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("A busy model waits without blocking others and survives a rebuilt store", "[model-store][offload]") {
+    const auto root = offload_test_root();
+    const auto busy = write_file(root / "models" / "busy.gguf", "busy");
+    const auto idle = write_file(root / "models" / "idle.gguf", "idle");
+    model::ModelRegistry registry;
+    register_resident_runtime(registry);
+    model::BackendCoordinator coordinator(registry);
+    registry.register_model(offload_info("busy", busy));
+    registry.register_model(offload_info("idle", idle));
+    REQUIRE(coordinator.load("busy"));
+    const auto slot = coordinator.acquire_slot("busy");
+    REQUIRE(slot);
+    {
+        gateway::ModelStore store(root / "store", "", coordinator);
+        store.set_retry_delay(std::chrono::milliseconds{20});
+        store.set_offload_root(root / "nas");
+        const auto waiting = store.offload({"busy"});
+        REQUIRE(waiting);
+        REQUIRE(wait_for_state(store, *waiting, "waiting"));
+        const auto other = store.offload({"idle"});
+        REQUIRE(other);
+        CHECK(wait_for_transfer(store, *other).state == "completed");
+        CHECK(std::filesystem::exists(busy));
+        CHECK(coordinator.is_loaded("busy"));
+    }
+    CHECK(nlohmann::json::parse(read_file(root / "store" / "transfers.json")).size() == 1);
+    {
+        gateway::ModelStore store(root / "store", "", coordinator);
+        store.set_retry_delay(std::chrono::milliseconds{20});
+        store.set_offload_root(root / "nas");
+        REQUIRE(store.transfers().size() == 1);
+        const std::uint64_t id = store.transfers().front().id;
+        const auto retried = wait_for_state(store, id, "waiting");
+        REQUIRE(retried);
+        CHECK(retried->error == "waiting for running requests to finish");
+        REQUIRE(coordinator.release_slot("busy", *slot));
+        REQUIRE(wait_for_state(store, id, "completed"));
+        CHECK_FALSE(std::filesystem::exists(busy));
+        CHECK_FALSE(coordinator.is_loaded("busy"));
     }
     std::filesystem::remove_all(root);
 }

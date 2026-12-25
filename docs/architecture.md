@@ -187,7 +187,7 @@ The model store uses Hugging Face metadata and resolver endpoints through native
 
 Removal is limited to store-managed paths. Loaded or active models cannot be removed. Archive moves a managed artifact into `model_store.archive_root`; permanent delete removes it after an explicit dashboard confirmation.
 
-Offload is separate from archive: it moves a registered model's files to `model_store.offload_root` and keeps the model registered. `GET model-store/storage` lists candidates coldest first with transfer progress; `POST model-store/offload` and `restore` take `{"models": [...]}`; `POST model-store/transfers/:id/cancel` stops one. A single worker copies, re-reads and compares SHA-256 before any local file is deleted, and deletes only while the model is unloaded and idle. Finished NAS copies are never deleted. A request for an offloaded model returns 503 `model_restoring` with `Retry-After` and starts the restore, or 503 `model_offloaded` when auto swap is off.
+Offload is separate from archive: it moves a registered model's files to `model_store.offload_root` and keeps the model registered. `GET model-store/storage` lists candidates coldest first with transfer progress; `POST model-store/offload` and `restore` take `{"models": [...]}`; `POST model-store/transfers/:id/cancel` stops one. A single worker copies, re-reads and compares SHA-256 before any local file is deleted. Every model can be moved: at commit `BackendCoordinator::run_after_unloading` unloads loaded models with lifecycle locks held, and a model with running requests makes the transfer wait without copying again. Interrupted copies continue from `<destination>.partial`, failures from an unavailable NAS or disk are retried with backoff, and unfinished transfers are persisted in `transfers.json`. `POST model-store/nas` sets the folder and login without a reload. Finished NAS copies are never deleted. A request for an offloaded model returns 503 `model_restoring` with `Retry-After` and starts the restore, or 503 `model_offloaded` when auto swap is off.
 
 ## Configuration
 
@@ -211,7 +211,7 @@ Each model can enable `optimization.schedule` with `window_start` and `window_en
 
 Model Settings owns runtime, capacity, pricing, sampler, and optimization controls. A completed optimization run is only a recommendation until the user selects **Use these values** and saves; **Discard results**, **Rerun**, closing, and cancellation never alter the active profile. Icon-only load, unload, settings, and close actions expose keyboard focus, accessible names, and tooltips.
 
-Each AI section owns a route-scoped Model Store with Discover, Downloads, and Installed views. Discover queries Hugging Face for locally compatible artifacts, defaults to trending results, and supports search, popularity or recency sorting, gated-model opt-in, and relevant runtime or VRAM filters. Repository inspection revalidates the exact standalone artifact or complete native bundle before installation. Archive and permanent delete remain explicit, confirmed actions and refuse loaded or active models.
+Each AI section owns a route-scoped Model Store with Discover, Downloads, and Installed views. Discover queries Hugging Face for locally compatible artifacts, defaults to trending results, and supports search, popularity or recency sorting, gated-model opt-in, and relevant runtime or VRAM filters. Repository inspection revalidates the exact standalone artifact or complete native bundle before installation. Moving to the NAS and permanent delete are explicit, confirmed actions; permanent delete refuses loaded or active models. The Storage page offers the same moves on a map of every drive.
 
 ## Post-training boundary
 
@@ -250,7 +250,7 @@ clear the other's resource state.
 - **Peak TPS** and peak prompt-processing speed are maxima from comparable successful requests with measured phase timings, never configured estimates.
 - A missing duration produces an unavailable dashboard value rather than a fabricated zero-speed measurement.
 
-The LLM Usage range selector drives the chart, summary totals, per-model requests and tokens, weighted throughput, peaks, and cost through the same hourly, daily, or monthly buckets. The table headers are keyboard-sortable, expose `aria-sort`, start alphabetically for model names and highest-first for numeric columns, and reverse on a second activation. Lifetime data is only shown where it is labelled lifetime.
+The Text usage range selector drives the chart, summary totals, per-model requests and tokens, weighted throughput, peaks, and cost through the same hourly, daily, or monthly buckets. The table headers are keyboard-sortable, expose `aria-sort`, start alphabetically for model names and highest-first for numeric columns, and reverse on a second activation. Lifetime data is only shown where it is labelled lifetime.
 
 SQLite uses WAL mode and schema version 4. Schema 4 adds swap identity fields. Before migration, SQLite creates a `stats.db.backup-v<old-version>` backup with `.backup` and applies the migration in one transaction. Older binaries reject newer schemas. Rollback must restore the matching executable, configuration, and database; post-backup history is lost, so preserve the newer database separately.
 Prepared insert statements remain open for the database lifetime. Dashboard

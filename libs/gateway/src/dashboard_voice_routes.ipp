@@ -167,7 +167,18 @@
                 if (voice) voices.push_back(voice_json(*voice));
             }
         }
-        write_json(resp, 200, {{"object", "list"}, {"data", std::move(voices)}});
+        const auto artifact = [](const model::ModelInfo& info, const char* key) {
+            const auto found = info.artifacts.find(key);
+            return found == info.artifacts.end() ? std::string{} : found->second;
+        };
+        nlohmann::json models = nlohmann::json::array();
+        for (const std::string& name : deps.gw.coordinator.registry().list()) {
+            const auto info = deps.gw.coordinator.registry().get_info_result(name);
+            if (!info || info->runtime != "zonos3") continue;
+            models.push_back({{"name", name}, {"voice", artifact(*info, "voice")},
+                              {"cloning", !artifact(*info, "speaker_encoder").empty() && !artifact(*info, "voices").empty()}});
+        }
+        write_json(resp, 200, {{"object", "list"}, {"data", std::move(voices)}, {"models", std::move(models)}});
     }));
 
     server.Delete(R"(^/api/inferdeck/v1/voices/([^/]+)$)", wrap([deps, voice_directories](

@@ -11,16 +11,18 @@
             return;
         }
         const std::string& desired = snapshot->has_active ? snapshot->active : snapshot->base;
+        const bool running = deps.config_repository->is_running(
+            snapshot->active_revision, deps.running_config_revision);
         write_json(resp, 200, {
             {"yaml", mask_config_secrets(snapshot->base)},
             {"revision", snapshot->base_revision},
             {"activeYaml", mask_config_secrets(desired)},
             {"activeRevision", snapshot->active_revision},
-            {"runningRevision", deps.running_config_revision},
+            {"runningRevision", running ? snapshot->active_revision : deps.running_config_revision},
             {"hasActiveProfile", snapshot->has_active},
-            {"usingActiveProfile", deps.using_active_config},
+            {"usingActiveProfile", deps.using_active_config || (running && snapshot->has_active)},
             {"fallbackReason", deps.config_fallback_reason},
-            {"restartRequired", deps.running_config_revision != snapshot->active_revision},
+            {"restartRequired", !running},
             {"secretSentinel", "__INFERDECK_SECRET__"},
         });
     }));
