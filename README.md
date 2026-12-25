@@ -63,7 +63,7 @@ workloads run locally without a cloud inference dependency.
 
 **The current priority is unattended server use on Windows with AMD GPUs.**
 Performance, stability, remote operation and clear dashboard controls come
-first. Linux and Docker also work, and a macOS build is prepared;
+first. Linux and Docker also work, and macOS builds;
 [docs/platforms.md](docs/platforms.md) says what works on each. The longer-term goal is an installation with model
 recommendations and setup suited to the actual hardware. See the
 [build-out plan](#build-out-plan) for the order and completion criteria.

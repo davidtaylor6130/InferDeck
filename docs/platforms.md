@@ -4,21 +4,21 @@ InferDeck runs on Windows, Linux (also in Docker) and macOS. Windows with an AMD
 GPU is the main platform and the only one with releases. Build the others from
 source.
 
-The macOS build and its CI job are written, but no Mac has run them yet. "Works" means
-a real request was answered.
+CI builds and tests Windows, Linux and macOS. "Works" means a real request was answered.
+On macOS no model has run yet.
 
 ## Runtimes
 
 | Runtime | Windows x64 | Linux x64 | macOS arm64 |
 |---|---|---|---|
-| Gateway and dashboard | Works | Works, also in Docker | Not built yet |
-| `llama_cpp` (text, embeddings) | Works, Vulkan | Works on CPU. Vulkan works on a software device, see [GPU status](#gpu-status) | Metal, not built yet |
-| `jev_style` (decisions) | Works, Vulkan | Builds, starts, no model tested | Metal, not built yet |
-| `stable_diffusion_cpp` (images) | Works, Vulkan | Builds, starts, no model tested | Metal, not built yet |
-| `ltx_video_cpp` (video) | Works, Vulkan | Builds, starts, no model tested | Metal, not built yet |
-| `ace_step_cpp` (music) | Works, Vulkan | Builds, starts, no model tested | Metal, not built yet |
-| `whisper_cpp` (transcription) | Works | Works on CPU, tested with a test model only | Not built yet |
-| `sherpa_onnx` (speech, transcription) | Works, CPU | Works, CPU | CPU, not built yet |
+| Gateway and dashboard | Works | Works, also in Docker | Builds, tests pass in CI |
+| `llama_cpp` (text, embeddings) | Works, Vulkan | Works on CPU. Vulkan works on a software device, see [GPU status](#gpu-status) | Metal, builds, no model tested |
+| `jev_style` (decisions) | Works, Vulkan | Builds, starts, no model tested | Metal, builds, no model tested |
+| `stable_diffusion_cpp` (images) | Works, Vulkan | Builds, starts, no model tested | Metal, builds, no model tested |
+| `ltx_video_cpp` (video) | Works, Vulkan | Builds, starts, no model tested | Metal, builds, no model tested |
+| `ace_step_cpp` (music) | Works, Vulkan | Builds, starts, no model tested | Metal, builds, no model tested |
+| `whisper_cpp` (transcription) | Works | Works on CPU, tested with a test model only | Builds, no model tested |
+| `sherpa_onnx` (speech, transcription) | Works, CPU | Works, CPU | CPU, builds, no model tested |
 | `windows_sapi` (speech) | Works | Not possible: SAPI is part of Windows | Not possible: SAPI is part of Windows |
 | `radiance` (text) | Works, AMD HIP | Not possible: the engine is a Windows DLL and is not ported | Not possible: needs AMD HIP |
 
@@ -117,13 +117,14 @@ use the GPU; run the gateway directly there.
 
 ## GPU status
 
-No GPU has run the Linux or macOS build yet. Tested so far:
+No real GPU has answered a request on Linux or macOS yet. Tested so far:
 
 - Linux Vulkan: the llama.cpp provider builds and answers chat requests on Mesa's
   software Vulkan device. Real AMD, Intel and NVIDIA cards are untested, and so are
   the two Docker GPU files.
 - Linux GPU readings: the AMD reader is tested with sample driver files. The NVIDIA
   reader is untested.
-- `CUDA`, `HIP` on Linux, and `METAL` have never been built.
+- `METAL` builds and passes the tests in CI, but no model has run on it.
+- `CUDA`, and `HIP` on Linux, have never been built.
 
 Test one real request of each type before you rely on a GPU build.
