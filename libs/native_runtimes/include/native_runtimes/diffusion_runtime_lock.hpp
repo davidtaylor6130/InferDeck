@@ -12,6 +12,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <filesystem>
 #endif
 
 #include <stable-diffusion.h>
@@ -35,17 +42,40 @@ public:
 private:
     HANDLE handle_;
 };
+#else
+/// The image and video providers share no symbols, so a lock file of this process keeps them apart.
+/// The system releases it when the process ends for any reason.
+class DiffusionRuntimeMutex {
+public:
+    DiffusionRuntimeMutex() {
+        std::error_code error;
+        const std::filesystem::path path = std::filesystem::temp_directory_path(error) /
+            ("inferdeck-diffusion-" + std::to_string(getpid()) + ".lock");
+        file_ = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (file_ < 0) foundation::LOG_WARN("diffusion_lock_unavailable", "path={}", path.string());
+    }
+    DiffusionRuntimeMutex(const DiffusionRuntimeMutex&) = delete;
+    DiffusionRuntimeMutex& operator=(const DiffusionRuntimeMutex&) = delete;
+    ~DiffusionRuntimeMutex() { if (file_ >= 0) ::close(file_); }
+    void lock() {
+        threads_.lock();
+        while (file_ >= 0 && ::flock(file_, LOCK_EX) != 0 && errno == EINTR) {}
+    }
+    void unlock() {
+        if (file_ >= 0) ::flock(file_, LOCK_UN);
+        threads_.unlock();
+    }
+
+private:
+    std::mutex threads_;
+    int file_{-1};
+};
+#endif
 
 inline DiffusionRuntimeMutex& diffusion_runtime_mutex() {
     static DiffusionRuntimeMutex mutex;
     return mutex;
 }
-#else
-inline std::mutex& diffusion_runtime_mutex() {
-    static std::mutex mutex;
-    return mutex;
-}
-#endif
 
 /// <summary>
 /// Routes stable-diffusion.cpp messages into the gateway log. Warnings and

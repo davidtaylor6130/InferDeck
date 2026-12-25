@@ -1,9 +1,13 @@
 #include <catch2/catch_test_macros.hpp>
+#include "native_runtimes/diffusion_runtime_lock.hpp"
 #include "native_runtimes/image_memory_policy.hpp"
 #include "native_runtimes/ltx_video_backend.hpp"
 #include "native_runtimes/ltx_video_encoder.hpp"
 #include <stable-diffusion.h>
+#include <atomic>
+#include <chrono>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 enum class Failure { None, Throw, Cancel };
@@ -108,4 +112,21 @@ TEST_CASE("LTX backend cleans cancellation and recovers") {
     CHECK(recovered->content_type == inferdeck::native_runtimes::ltx_video_content_type());
     CHECK(recovered->output_video_seconds > 0.0);
     CHECK(callback == nullptr);
+}
+
+TEST_CASE("Separate providers of one process share the diffusion lock", "[ltx-video][lock]") {
+    inferdeck::native_runtimes::DiffusionRuntimeMutex image_provider;
+    inferdeck::native_runtimes::DiffusionRuntimeMutex video_provider;
+    std::atomic<bool> entered{false};
+    image_provider.lock();
+    std::thread waiter([&] {
+        video_provider.lock();
+        entered = true;
+        video_provider.unlock();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    CHECK_FALSE(entered);
+    image_provider.unlock();
+    waiter.join();
+    CHECK(entered);
 }
