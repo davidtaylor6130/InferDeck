@@ -1,6 +1,6 @@
 # InferDeck - Changelog
 
-## [1.7.0] - Unreleased
+## [1.7.0] - 2026-12-25
 
 ### Upgrading
 Replace the same files as for 1.6.0. `providers\zonos3\` is new. No setting was
