@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - claude/inferdeck-multiplatform-mesh-jptvey
 
 permissions:
   contents: read
