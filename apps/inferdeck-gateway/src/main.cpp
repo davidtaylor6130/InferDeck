@@ -48,6 +48,7 @@
 #include "gateway/deadline_server.hpp"
 #include "gateway/dashboard_routes.hpp"
 #include "gateway/config_repository.hpp"
+#include "gateway/gpu_backend.hpp"
 #include "gateway/metrics_builder.hpp"
 #include "gateway/media_routes.hpp"
 #include "gateway/model_store.hpp"

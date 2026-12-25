@@ -4,6 +4,7 @@ nlohmann::json g_provider_report = nlohmann::json::object();
 void install_gateway_providers(const inferdeck::gateway::GatewayConfig& cfg,
                                model::ModelRegistry& registry)
 {
+    model::set_default_model_compute(inferdeck::gateway::default_model_compute());
     for (const std::string& rejected : g_plugins.rejected)
     {
         foundation::LOG_ERROR("provider_plugin_rejected", "{}", rejected);

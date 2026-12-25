@@ -10,6 +10,14 @@ using inferdeck::model::ModelInfo;
 
 namespace {
 
+// Route tests register models without a compute, so they need the one this build accepts.
+[[maybe_unused]] const bool k_default_compute_set = [] {
+    if (compiled_gpu_backend() != "CPU") {
+        inferdeck::model::set_default_model_compute(inferdeck::gateway::default_model_compute());
+    }
+    return true;
+}();
+
 ModelInfo info_with(inferdeck::model::ModelCompute compute) {
     ModelInfo info{};
     info.name = "probe";
@@ -19,9 +27,9 @@ ModelInfo info_with(inferdeck::model::ModelCompute compute) {
 
 }
 
-TEST_CASE("compiled backend is a known Vulkan/HIP selector value") {
+TEST_CASE("compiled backend is a known selector value") {
     const auto backend = compiled_gpu_backend();
-    CHECK((backend == "VULKAN" || backend == "HIP"));
+    CHECK((backend == "VULKAN" || backend == "HIP" || backend == "CUDA" || backend == "METAL" || backend == "CPU"));
 }
 
 TEST_CASE("backend diagnostics report compiled backend and device list") {
@@ -33,12 +41,14 @@ TEST_CASE("backend diagnostics report compiled backend and device list") {
 }
 
 TEST_CASE("model compute validation matches the compiled backend") {
-    const bool is_hip = compiled_gpu_backend() == "HIP";
+    const std::string backend = compiled_gpu_backend();
+    const bool gpu_build = backend != "CPU";
     CHECK_FALSE(validate_model_compute(info_with(ModelCompute::Cpu)).has_value());
     CHECK_FALSE(validate_model_compute(info_with(ModelCompute::Mixed)).has_value());
-    CHECK(validate_model_compute(info_with(ModelCompute::VulkanGpu)).has_value() == is_hip);
-    CHECK(validate_model_compute(info_with(ModelCompute::RocmGpu)).has_value() == !is_hip);
-    CHECK(validate_model_compute(info_with(ModelCompute::CudaGpu)).has_value());
+    CHECK(validate_model_compute(info_with(ModelCompute::VulkanGpu)).has_value() == (gpu_build && backend != "VULKAN"));
+    CHECK(validate_model_compute(info_with(ModelCompute::RocmGpu)).has_value() == (gpu_build && backend != "HIP"));
+    CHECK(validate_model_compute(info_with(ModelCompute::CudaGpu)).has_value() == (gpu_build && backend != "CUDA"));
+    CHECK(validate_model_compute(info_with(ModelCompute::MetalGpu)).has_value() == (gpu_build && backend != "METAL"));
 }
 
 TEST_CASE("ggml backend selection does not override another runtime", "[radiance]")

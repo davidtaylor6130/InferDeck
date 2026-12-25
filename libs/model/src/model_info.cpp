@@ -1,8 +1,16 @@
 #include "model/model_info.hpp"
 
 #include <algorithm>
+#include <atomic>
 
 namespace inferdeck::model {
+namespace {
+
+std::atomic<ModelCompute> g_default_compute{ModelCompute::VulkanGpu};
+
+}
+
+void set_default_model_compute(ModelCompute value) { g_default_compute.store(value); }
 
 std::string to_string(ModelRole value) {
     switch (value) {
@@ -21,6 +29,7 @@ std::string to_string(ModelCompute value) {
         case ModelCompute::VulkanGpu: return "vulkan_gpu";
         case ModelCompute::CudaGpu: return "cuda_gpu";
         case ModelCompute::RocmGpu: return "rocm_gpu";
+        case ModelCompute::MetalGpu: return "metal_gpu";
         case ModelCompute::Mixed: return "mixed";
     }
     return "cpu";
@@ -49,6 +58,7 @@ std::optional<ModelCompute> parse_model_compute(const std::string& value) {
     if (value == "vulkan_gpu") return ModelCompute::VulkanGpu;
     if (value == "cuda_gpu") return ModelCompute::CudaGpu;
     if (value == "rocm_gpu") return ModelCompute::RocmGpu;
+    if (value == "metal_gpu") return ModelCompute::MetalGpu;
     if (value == "mixed") return ModelCompute::Mixed;
     return std::nullopt;
 }
@@ -83,7 +93,7 @@ void normalize_model_resources(ModelInfo& info) {
             info.runtime == "sherpa_onnx" ||
             info.runtime == "windows_sapi";
         info.compute = cpu_native ? ModelCompute::Cpu
-                                  : ModelCompute::VulkanGpu;
+                                  : g_default_compute.load();
         info.residency =
             cpu_native ? ResidencyPolicy::Always : ResidencyPolicy::Managed;
         info.eviction_eligible = info.residency != ResidencyPolicy::Always;
