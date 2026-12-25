@@ -194,7 +194,9 @@ foundation::Result<void> BackendCoordinator::load_with_lock_deadline(
         if (instance->estimate_vram_mb(instance->n_slots()) > 0) {
             invalidate_vram_observation_locked(name);
             ++resource_generation_;
-            foundation::LOG_INFO("model_placed", "model={} gpu={}", name, gpu_locked(name)->name);
+            if (info->compute != ModelCompute::Cpu) {
+                foundation::LOG_INFO("model_placed", "model={} gpu={}", name, gpu_locked(name)->name);
+            }
         }
     }
     cv_.notify_all();

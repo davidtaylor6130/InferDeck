@@ -95,7 +95,7 @@ std::filesystem::path nas_path(const std::filesystem::path& nas, const std::file
 
 /// <summary>Bytes that differ every 4 MB, so a copy continued at the wrong place cannot pass.</summary>
 std::string large_content() {
-    std::string content(32 * 1024 * 1024, '\0');
+    std::string content(80 * 1024 * 1024, '\0');
     for (std::size_t index = 0; index < content.size(); ++index) {
         content[index] = static_cast<char>((index / 4096 + index) % 251);
     }
@@ -340,10 +340,10 @@ TEST_CASE("An interrupted copy continues from its partial and gives identical by
     std::uint64_t first = 0;
     const auto interrupted = gateway::copy_verified(source, destination, expected, cancelled, [&](std::uint64_t bytes) {
         first += bytes;
-        if (first >= 24 * 1024 * 1024) cancelled->store(true);
+        if (first >= 72 * 1024 * 1024) cancelled->store(true);
     }, mode);
     REQUIRE_FALSE(interrupted);
-    CHECK(std::filesystem::file_size(destination.string() + ".partial") == 24 * 1024 * 1024);
+    CHECK(std::filesystem::file_size(destination.string() + ".partial") == 72 * 1024 * 1024);
 
     std::uint64_t copied = 0;
     std::uint64_t kept = 0;
@@ -351,8 +351,8 @@ TEST_CASE("An interrupted copy continues from its partial and gives identical by
         [&](std::uint64_t bytes) { copied += bytes; }, mode, [&](std::uint64_t bytes) { kept += bytes; });
     REQUIRE(finished);
     CHECK(kept == 8 * 1024 * 1024);
-    // The 24 MB that were left, then the whole file read back.
-    CHECK(copied == 24 * 1024 * 1024 + content.size());
+    // The 72 MB that were left, then the whole file read back.
+    CHECK(copied == 72 * 1024 * 1024 + content.size());
     CHECK(read_file(destination) == content);
     CHECK_FALSE(std::filesystem::exists(destination.string() + ".partial"));
     std::filesystem::remove_all(root);
@@ -364,7 +364,7 @@ TEST_CASE("A corrupted partial is copied again from the start", "[model-store][o
     const auto source = write_file(root / "models" / "model.gguf", content);
     const auto destination = root / "nas" / "model.gguf";
     const auto mode = GENERATE(gateway::CopyResume::FromSource, gateway::CopyResume::FromPartial);
-    std::string damaged = content.substr(0, 24 * 1024 * 1024);
+    std::string damaged = content.substr(0, 72 * 1024 * 1024);
     damaged[100] ^= 1;
     write_file(destination.string() + ".partial", damaged);
     const auto expected = foundation::sha256_file(source);

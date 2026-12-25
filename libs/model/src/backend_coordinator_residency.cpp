@@ -113,7 +113,8 @@ std::vector<ResidencyInfo> BackendCoordinator::residency() const {
                        resizing_models_.contains(name),
                        info.concurrency_auto, backend->context_pool_capacity(),
                        resizing_models_.contains(name) || backend->execution_healthy(),
-                       backend->estimate_vram_mb(backend->n_slots()) > 0 ? gpu_locked(name)->name : std::string{}});
+                       backend->info().compute != ModelCompute::Cpu && backend->estimate_vram_mb(backend->n_slots()) > 0
+                           ? gpu_locked(name)->name : std::string{}});
     }
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
     return out;

@@ -2150,6 +2150,24 @@ TEST_CASE("BackendCoordinator: a device setting holds before the cards are known
     CHECK(coordinator.residency().front().gpu == small);
 }
 
+TEST_CASE("BackendCoordinator: a CPU model is not reported on a graphics card",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> { return std::make_unique<IModelMock>(i); });
+    auto info = make_info("helper");
+    info.compute = GENERATE(ModelCompute::Cpu, ModelCompute::VulkanGpu);
+    info.role = ModelRole::Media;
+    info.admission_pool = "helper";
+    info.resource_metadata_explicit = true;
+    info.vram_required_mb = 900;
+    reg.register_model(info);
+    BackendCoordinator coordinator(reg);
+    coordinator.update_gpu_memory({{"AMD Radeon AI PRO R9700", -1, 32000}}, std::chrono::steady_clock::now());
+    REQUIRE(coordinator.swap_to("helper"));
+    REQUIRE(coordinator.residency().size() == 1);
+    CHECK(coordinator.residency().front().gpu.empty() == (info.compute == ModelCompute::Cpu));
+}
+
 TEST_CASE("BackendCoordinator: the configured budget never exceeds the card that is fitted",
           "[model][coordinator][residency][gpu]") {
     ModelRegistry reg;

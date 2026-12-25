@@ -641,9 +641,11 @@ struct FileHandle {
 };
 
 constexpr DWORD kCopyChunk = 4 * 1024 * 1024;
+/// <summary>How much a copy writes between flushes, and so the most that a lost connection can leave unwritten.</summary>
+constexpr std::uint64_t kFlushInterval = 64ULL * 1024 * 1024;
 
 /// <summary>Adds up to limit bytes of input to hash, writing each chunk to output when there is one.
-/// Returns the bytes read.</summary>
+/// Output is flushed every kFlushInterval. Returns the bytes read.</summary>
 Result<std::uint64_t> pump_handle(HANDLE input, HANDLE output,
                                   const std::filesystem::path& name,
                                   const std::shared_ptr<std::atomic<bool>>& cancelled,
@@ -668,7 +670,8 @@ Result<std::uint64_t> pump_handle(HANDLE input, HANDLE output,
         hash.update(buffer.get(), read);
         DWORD written = 0;
         if (output != INVALID_HANDLE_VALUE &&
-            (!WriteFile(output, buffer.get(), read, &written, nullptr) || written != read)) {
+            (!WriteFile(output, buffer.get(), read, &written, nullptr) || written != read ||
+             ((total + read) % kFlushInterval == 0 && !FlushFileBuffers(output)))) {
             return Err<std::uint64_t>(ErrorCode::IoError, "cannot write the copy of " + name.string() +
                                       " (Windows error " + std::to_string(GetLastError()) + ")");
         }
@@ -696,11 +699,10 @@ bool seek_to(HANDLE file, std::uint64_t offset) {
     return SetFilePointerEx(file, position, nullptr, FILE_BEGIN) != 0;
 }
 
-/// <summary>Where a copy continues: the last whole chunk that fits, stepped back 16 MB.</summary>
+/// <summary>Where a copy continues: the last whole chunk that fits, stepped back by what may not have been flushed.</summary>
 std::uint64_t resume_offset(std::uint64_t size) {
-    constexpr std::uint64_t step_back = 16ULL * 1024 * 1024;
     const std::uint64_t whole = size / kCopyChunk * kCopyChunk;
-    return whole > step_back ? whole - step_back : 0;
+    return whole > kFlushInterval ? whole - kFlushInterval : 0;
 }
 #endif
 
@@ -784,10 +786,11 @@ Result<std::string> copy_verified(const std::filesystem::path& source,
         if (input.value == INVALID_HANDLE_VALUE || !GetFileSizeEx(input.value, &source_size)) {
             return Err<std::string>(ErrorCode::IoError, "cannot open " + source.string());
         }
-        // Written through, so a cancel or shutdown never waits for gigabytes of cached data to reach a slow share.
+        // Not written through: many NAS drives then commit every write to disk, which takes about a second each.
+        // The regular flush keeps a cancel or shutdown from waiting for gigabytes of cached data.
         FileHandle output{CreateFileW(partial.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                       from_zero ? CREATE_ALWAYS : OPEN_ALWAYS,
-                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr)};
+                                      FILE_ATTRIBUTE_NORMAL, nullptr)};
         LARGE_INTEGER partial_size{};
         if (output.value == INVALID_HANDLE_VALUE || !GetFileSizeEx(output.value, &partial_size)) {
             return Err<std::string>(ErrorCode::IoError, "cannot create " + partial.string());
