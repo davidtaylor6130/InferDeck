@@ -14,10 +14,7 @@
 
 #include <sqlite3.h>
 
-#ifdef _WIN32
-#include <windows.h>
-#include <bcrypt.h>
-#endif
+#include "foundation/platform.hpp"
 
 namespace inferdeck::gateway {
 namespace {
@@ -25,7 +22,9 @@ namespace {
 using foundation::Err;
 using foundation::ErrorCode;
 using foundation::Ok;
-using Hash = std::array<unsigned char, 32>;
+using foundation::secure_random;
+using foundation::sha256;
+using Hash = foundation::Sha256Digest;
 
 struct ActiveApiKey {
     ApiKeyRecord record;
@@ -49,72 +48,6 @@ bool valid_name(const std::string& name) {
 
 bool valid_priority(int priority) {
     return priority >= -100 && priority <= 100;
-}
-
-foundation::Result<std::vector<unsigned char>> secure_random(
-    std::size_t size) {
-#ifdef _WIN32
-    std::vector<unsigned char> bytes(size);
-    const NTSTATUS status = BCryptGenRandom(
-        nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
-        BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    if (status < 0) {
-        return Err<std::vector<unsigned char>>(
-            ErrorCode::Internal, "cannot generate API key material");
-    }
-    return Ok(std::move(bytes));
-#else
-    (void)size;
-    return Err<std::vector<unsigned char>>(
-        ErrorCode::Unavailable,
-        "secure API key generation requires the Windows build");
-#endif
-}
-
-foundation::Result<Hash> sha256(std::string_view value) {
-#ifdef _WIN32
-    BCRYPT_ALG_HANDLE algorithm = nullptr;
-    BCRYPT_HASH_HANDLE hash_handle = nullptr;
-    DWORD object_size = 0;
-    DWORD hash_size = 0;
-    DWORD received = 0;
-    if (BCryptOpenAlgorithmProvider(
-            &algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0 ||
-        BCryptGetProperty(
-            algorithm, BCRYPT_OBJECT_LENGTH,
-            reinterpret_cast<PUCHAR>(&object_size), sizeof(object_size),
-            &received, 0) < 0 ||
-        BCryptGetProperty(
-            algorithm, BCRYPT_HASH_LENGTH,
-            reinterpret_cast<PUCHAR>(&hash_size), sizeof(hash_size),
-            &received, 0) < 0 ||
-        hash_size != Hash{}.size()) {
-        if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
-        return Err<Hash>(ErrorCode::Internal, "cannot initialize SHA-256");
-    }
-    std::vector<unsigned char> object(object_size);
-    Hash digest{};
-    if (BCryptCreateHash(
-            algorithm, &hash_handle, object.data(), object_size,
-            nullptr, 0, 0) < 0 ||
-        BCryptHashData(
-            hash_handle,
-            reinterpret_cast<PUCHAR>(const_cast<char*>(value.data())),
-            static_cast<ULONG>(value.size()), 0) < 0 ||
-        BCryptFinishHash(
-            hash_handle, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) {
-        if (hash_handle) BCryptDestroyHash(hash_handle);
-        BCryptCloseAlgorithmProvider(algorithm, 0);
-        return Err<Hash>(ErrorCode::Internal, "cannot hash API credential");
-    }
-    BCryptDestroyHash(hash_handle);
-    BCryptCloseAlgorithmProvider(algorithm, 0);
-    return Ok(digest);
-#else
-    (void)value;
-    return Err<Hash>(ErrorCode::Unavailable,
-                     "SHA-256 requires the Windows build");
-#endif
 }
 
 std::string hex_encode(const unsigned char* data, std::size_t size) {

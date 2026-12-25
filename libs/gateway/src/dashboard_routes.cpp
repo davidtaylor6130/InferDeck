@@ -7,6 +7,7 @@
 #include "gateway/gpu_backend.hpp"
 
 #include "foundation/logging.hpp"
+#include "foundation/platform.hpp"
 #include "optimize/profile_optimizer.hpp"
 #include <yaml-cpp/yaml.h>
 
@@ -28,16 +29,9 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <vector>
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace inferdeck::gateway {
 
@@ -126,7 +120,7 @@ nlohmann::json gpu_hardware_json(const observability::GpuStats& gpu) {
     const double total_mb = gpu.vram_total_mb;
     const double memory_percent = total_mb > 0.0 ? std::clamp((gpu.vram_mb / total_mb) * 100.0, 0.0, 100.0) : 0.0;
     nlohmann::json gpu_json = {
-        {"name", gpu.gpu_name.empty() ? "Windows GPU" : gpu.gpu_name},
+        {"name", gpu.gpu_name.empty() ? std::string(platform_name()) + " GPU" : gpu.gpu_name},
         {"backend", gpu.provider},
         {"utilization", gpu.utilization_pct},
         {"usage", gpu.utilization_pct},
@@ -155,24 +149,17 @@ nlohmann::json gpu_hardware_json(const observability::GpuStats& gpu) {
 
 nlohmann::json system_hardware_json() {
     nlohmann::json out = nlohmann::json::object();
-#ifdef _WIN32
-    MEMORYSTATUSEX mem{};
-    mem.dwLength = sizeof(mem);
-    if (GlobalMemoryStatusEx(&mem)) {
-        const auto used = mem.ullTotalPhys - mem.ullAvailPhys;
+    if (const std::optional<SystemMemory> memory = system_memory()) {
         out["memory"] = {
-            {"used", static_cast<double>(used)},
-            {"total", static_cast<double>(mem.ullTotalPhys)},
-            {"percentage", static_cast<double>(mem.dwMemoryLoad)}
+            {"used", static_cast<double>(memory->total_bytes - memory->available_bytes)},
+            {"total", static_cast<double>(memory->total_bytes)},
+            {"percentage", memory->used_percent}
         };
     }
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
     out["cpu"] = {
-        {"name", "Windows host CPU"},
-        {"logicalProcessors", static_cast<unsigned int>(info.dwNumberOfProcessors)}
+        {"name", std::string(platform_name()) + " host CPU"},
+        {"logicalProcessors", std::thread::hardware_concurrency()}
     };
-#endif
     return out;
 }
 

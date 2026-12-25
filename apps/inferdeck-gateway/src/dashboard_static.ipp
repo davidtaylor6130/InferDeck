@@ -20,15 +20,7 @@ std::string read_file(const fs::path& path) {
     return buf.str();
 }
 
-fs::path executable_dir() {
-#ifdef _WIN32
-    char module_path[MAX_PATH]{};
-    if (GetModuleFileNameA(nullptr, module_path, static_cast<DWORD>(sizeof(module_path))) > 0) {
-        return fs::path(module_path).parent_path();
-    }
-#endif
-    return fs::current_path();
-}
+using foundation::executable_dir;
 
 fs::path find_dashboard_static_dir() {
     std::vector<fs::path> candidates = {

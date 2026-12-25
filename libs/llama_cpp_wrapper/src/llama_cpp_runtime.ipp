@@ -271,12 +271,9 @@ Result<void> LlamaCppModel::load(
            cfg_.mtp_draft_tokens,
            cfg_.mtp_max_active_requests,
            cfg_.swa_full);
-#ifdef _WIN32
   if (gpu_compute_unavailable(info_.compute, gpu_device_count(mparams))) {
-    MEMORYSTATUSEX memory{};
-    memory.dwLength = sizeof(memory);
-    if (GlobalMemoryStatusEx(&memory)) {
-      const auto available_mb = static_cast<std::int64_t>(memory.ullAvailPhys / (1024 * 1024));
+    if (const std::optional<foundation::SystemMemory> memory = foundation::system_memory()) {
+      const auto available_mb = static_cast<std::int64_t>(memory->available_bytes / (1024 * 1024));
       if (!cpu_fallback_fits(info_.vram_required_mb, available_mb)) {
         LOG_ERROR("llama_gpu_unavailable_load_refused", "model={} required_mb={} available_ram_mb={}",
                   info_.name, info_.vram_required_mb, available_mb);
@@ -287,7 +284,6 @@ Result<void> LlamaCppModel::load(
       }
     }
   }
-#endif
   log_memory_snapshot("llama_model_load_memory_before", info_.name);
 
   model_ = llama_model_load_from_file(resolved_gguf_path_.string().c_str(), mparams);

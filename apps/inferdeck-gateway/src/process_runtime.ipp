@@ -160,3 +160,16 @@ LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ex) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 #endif
+
+/// Installs the crash and stop handlers. Windows also needs its own crash filter and console events;
+/// elsewhere the system writes the core dump.
+void install_process_handlers() {
+    std::set_terminate(my_terminate_handler);
+#ifdef _WIN32
+    SymInitialize(GetCurrentProcess(), NULL, TRUE);
+    SetUnhandledExceptionFilter(CrashHandler);
+    SetConsoleCtrlHandler(console_control_handler, TRUE);
+#endif
+    std::signal(SIGINT, signal_handler);
+    std::signal(SIGTERM, signal_handler);
+}

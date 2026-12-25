@@ -41,6 +41,7 @@
 #include "foundation/json_utils.hpp"
 #include "foundation/logging.hpp"
 #include "foundation/path_utils.hpp"
+#include "foundation/platform.hpp"
 #include "gateway/api_key_store.hpp"
 #include "gateway/auth.hpp"
 #include "gateway/cors.hpp"
@@ -190,7 +191,7 @@ int run_gateway(const fs::path& config_path) {
     gpu.set_helper_path(cfg.adlx_helper_path);
     gpu.set_poll_interval(std::chrono::milliseconds(cfg.telemetry_poll_ms));
     gpu.start();
-    LOG_INFO("gpu_telemetry_started", "provider=windows_pdh_dxgi poll_ms={}",
+    LOG_INFO("gpu_telemetry_started", "platform={} poll_ms={}", foundation::platform_name(),
              cfg.telemetry_poll_ms);
 
     foundation::EventBus events;
@@ -772,13 +773,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::set_terminate(my_terminate_handler);
-#ifdef _WIN32
-    SymInitialize(GetCurrentProcess(), NULL, TRUE);
-    SetUnhandledExceptionFilter(CrashHandler);
-    SetConsoleCtrlHandler(console_control_handler, TRUE);
-#endif
-    std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
+    install_process_handlers();
 
     install_gpu_lost_handler();
     start_process_watchdog();

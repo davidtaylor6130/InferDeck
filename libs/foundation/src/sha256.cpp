@@ -10,6 +10,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <openssl/evp.h>
 #endif
 
 namespace inferdeck::foundation {
@@ -63,15 +65,37 @@ Result<std::string> sha256_file(
     BCryptDestroyHash(hash);
     BCryptCloseAlgorithmProvider(algorithm, 0);
     if (status < 0) return Err<std::string>(ErrorCode::IoError, "cannot finish the checksum of " + path.string());
+#else
+    const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+    if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
+        return Err<std::string>(ErrorCode::Internal, "cannot initialize SHA-256");
+    }
+    std::ifstream input(path, std::ios::binary);
+    std::vector<char> buffer(1024 * 1024);
+    while (input) {
+        if (cancelled && cancelled->load()) {
+            return Err<std::string>(ErrorCode::Cancelled, "cancelled during checksum validation");
+        }
+        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const std::streamsize count = input.gcount();
+        if (count > 0 && EVP_DigestUpdate(context.get(), buffer.data(), static_cast<std::size_t>(count)) != 1) {
+            return Err<std::string>(ErrorCode::IoError, "cannot hash " + path.string());
+        }
+    }
+    if (!input.eof()) {
+        return Err<std::string>(ErrorCode::IoError, "cannot read " + path.string() + " for checksum validation");
+    }
+    std::vector<unsigned char> digest(EVP_MAX_MD_SIZE);
+    unsigned int digest_size = 0;
+    if (EVP_DigestFinal_ex(context.get(), digest.data(), &digest_size) != 1) {
+        return Err<std::string>(ErrorCode::IoError, "cannot finish the checksum of " + path.string());
+    }
+    digest.resize(digest_size);
+#endif
     std::ostringstream output;
     output << std::hex << std::setfill('0');
     for (unsigned char byte : digest) output << std::setw(2) << static_cast<int>(byte);
     return Ok(output.str());
-#else
-    (void)path;
-    (void)cancelled;
-    return Err<std::string>(ErrorCode::Unavailable, "SHA-256 validation requires the Windows build");
-#endif
 }
 
 }

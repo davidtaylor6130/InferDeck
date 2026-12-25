@@ -10,14 +10,20 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
 #include <process.h>
 #define getpid() _getpid()
+#else
+#include <unistd.h>
+#endif
 
 #include "foundation/async.hpp"
 #include "foundation/event_bus.hpp"
 #include "foundation/json_utils.hpp"
 #include "foundation/logging.hpp"
 #include "foundation/path_utils.hpp"
+#include "foundation/platform.hpp"
+#include "foundation/sha256.hpp"
 #include "foundation/result.hpp"
 
 using namespace inferdeck::foundation;
@@ -353,4 +359,37 @@ TEST_CASE("EventBus zero queue request remains bounded and usable", "[event_bus]
     REQUIRE(event);
     CHECK(event->name == "second");
     CHECK(event->data == "2");
+}
+
+TEST_CASE("Platform reports the executable folder and host memory", "[foundation][platform]") {
+    CHECK(std::filesystem::is_directory(executable_dir()));
+    CHECK(executable_dir().is_absolute());
+    const auto memory = system_memory();
+    REQUIRE(memory);
+    CHECK(memory->total_bytes > 0);
+    CHECK(memory->available_bytes <= memory->total_bytes);
+}
+
+TEST_CASE("SHA-256 of text and files match the published test vector", "[foundation][platform]") {
+    const auto digest = sha256("abc");
+    REQUIRE(digest);
+    CHECK((*digest)[0] == 0xba);
+    CHECK((*digest)[31] == 0xad);
+    const auto path = std::filesystem::temp_directory_path() /
+        ("inferdeck-sha-" + std::to_string(getpid()));
+    std::ofstream(path, std::ios::binary) << "abc";
+    const auto file_digest = sha256_file(path);
+    std::filesystem::remove(path);
+    REQUIRE(file_digest);
+    CHECK(*file_digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK_FALSE(sha256_file(path));
+}
+
+TEST_CASE("Secure random returns fresh bytes of the requested size", "[foundation][platform]") {
+    const auto first = secure_random(32);
+    const auto second = secure_random(32);
+    REQUIRE(first);
+    REQUIRE(second);
+    CHECK(first->size() == 32);
+    CHECK(*first != *second);
 }
