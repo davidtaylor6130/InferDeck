@@ -1,0 +1,12 @@
+# AMD and Intel GPUs through the Mesa Vulkan drivers in the image.
+services:
+  inferdeck:
+    image: inferdeck:vulkan
+    build:
+      args:
+        INFERDECK_GPU_BACKEND: VULKAN
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      # The group that owns /dev/dri/renderD128 on the host: stat -c %g /dev/dri/renderD128
+      - "${INFERDECK_RENDER_GID:-992}"

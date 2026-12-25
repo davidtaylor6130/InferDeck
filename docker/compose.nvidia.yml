@@ -1,0 +1,17 @@
+# NVIDIA GPUs through Vulkan. Needs the NVIDIA driver and the NVIDIA Container Toolkit on the host.
+services:
+  inferdeck:
+    image: inferdeck:vulkan
+    build:
+      args:
+        INFERDECK_GPU_BACKEND: VULKAN
+    environment:
+      # "graphics" mounts the driver's Vulkan files, "utility" mounts NVML for telemetry.
+      NVIDIA_DRIVER_CAPABILITIES: compute,graphics,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

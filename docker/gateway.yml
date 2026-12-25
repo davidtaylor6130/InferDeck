@@ -1,0 +1,39 @@
+# First-start configuration of the container. The entry point copies it to
+# /data/config/gateway.yml and fills in a random token and the published port.
+schema_version: 1
+
+server:
+  host: "0.0.0.0"
+  port: 11434
+
+logging:
+  level: "info"
+
+auth:
+  required: false
+  token: ""
+  api_keys_db: "/data/state/api-keys.db"
+
+# The container sees every client as remote, so the dashboard signs in with this token.
+control:
+  allow_remote: true
+  token: "CONTROL_TOKEN"
+  origins:
+    - "http://localhost:PUBLISHED_PORT"
+    - "http://127.0.0.1:PUBLISHED_PORT"
+
+state:
+  file: "/data/state/state.json"
+
+model_store:
+  root: "/models/store"
+  archive_root: "/models/archive"
+
+observability:
+  stats_db: "/data/state/stats.db"
+  telemetry_poll_ms: 1000
+
+gateway:
+  auto_swap: true
+
+model_registry: []

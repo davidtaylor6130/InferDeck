@@ -1,0 +1,28 @@
+# CPU by default. For a GPU add the override file, see docs/platforms.md:
+#   docker compose -f docker-compose.yml -f docker/compose.vulkan.yml up --build -d
+services:
+  inferdeck:
+    image: inferdeck:local
+    build:
+      context: .
+      args:
+        INFERDECK_GPU_BACKEND: CPU
+        INFERDECK_BUILD_REVISION: ${INFERDECK_BUILD_REVISION:-0000000000000000000000000000000000000000}
+    ports:
+      # Only this computer by default. Set INFERDECK_BIND=0.0.0.0 to serve the network.
+      - "${INFERDECK_BIND:-127.0.0.1}:${INFERDECK_PORT:-11434}:11434"
+    environment:
+      # Used once, for the first configuration. INFERDECK_ORIGIN is the address you type in the
+      # browser when it is not localhost, for example http://my-server:11434.
+      INFERDECK_PORT: ${INFERDECK_PORT:-11434}
+      INFERDECK_ORIGIN: ${INFERDECK_ORIGIN:-}
+    volumes:
+      - ${INFERDECK_MODELS:-models}:/models
+      - data:/data
+    restart: unless-stopped
+    # The gateway finishes active requests before it stops.
+    stop_grace_period: 140s
+
+volumes:
+  models:
+  data:
