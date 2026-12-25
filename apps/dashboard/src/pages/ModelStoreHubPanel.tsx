@@ -17,6 +17,7 @@ import {
 import { Badge, Button, EmptyState, Notice, PageHeader, Segmented, Switch } from '../components/ui';
 import { modelBelongsToSection, sectionLabel, type DashboardSection } from '../dashboardSections';
 import { useGateway } from '../gateway';
+import { functionLosses, guardLoss } from '../storage';
 import { morphName, storeHref } from '../routes';
 import { stagger } from '../components/motion';
 import type { Tone } from '../types';
@@ -65,6 +66,7 @@ const SHELVES: Record<ShelfId, Shelf> = {
 const SECTION_SHELVES: Record<DashboardSection, ShelfId[]> = {
   llm: ['trending', 'coding', 'vision', 'small', 'popular', 'recent'],
   dictation: ['trending', 'popular', 'recent'],
+  speech: ['trending', 'popular', 'recent'],
   image: ['trending', 'popular', 'recent'],
   music: ['trending', 'popular', 'recent'],
   video: ['trending', 'popular', 'recent'],
@@ -101,7 +103,7 @@ const toneDot: Record<Tone, string> = {
 };
 
 export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: string }> = ({ section, repo }) => {
-  const { status } = useGateway();
+  const { status, models } = useGateway();
   const { confirm, toast } = useFeedback();
   const initial = storeScope[section];
   const [activeTab, setActiveTab] = useState<StoreTab>('discover');
@@ -180,23 +182,24 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
     }
   };
 
-  const retire = async (model: string, action: 'archive' | 'remove') => {
-    const ok = await confirm(action === 'archive'
-      ? { title: `Archive ${model}?`, detail: 'It moves to the archive folder and is removed from InferDeck. InferDeck cannot restore it for you.', confirmLabel: 'Archive' }
-      : { title: `Delete ${model}?`, detail: 'The downloaded files are deleted permanently. This cannot be undone.', confirmLabel: 'Delete', destructive: true });
+  const remove = async (model: string) => {
+    const ok = await confirm(guardLoss(
+      { title: `Delete ${model}?`, detail: 'The downloaded files are deleted permanently. This cannot be undone.', confirmLabel: 'Delete', lossLabel: 'Turn off and delete', destructive: true },
+      functionLosses([model], models, null), 'you install another one',
+    ));
     if (!ok) return;
     setError('');
     try {
-      await removeStoreModel(model, action);
+      await removeStoreModel(model);
       await refresh();
-      toast(action === 'archive' ? `${model} archived` : `${model} deleted`);
+      toast(`${model} deleted`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
 
   const unregister = async (model: string) => {
-    if (!(await confirm({ title: `Remove ${model} from InferDeck?`, detail: "Its files stay on disk. You can add it back later.", confirmLabel: "Remove", destructive: true }))) return;
+    if (!(await confirm(guardLoss({ title: `Remove ${model} from InferDeck?`, detail: "Its files stay on disk. You can add it back later.", confirmLabel: "Remove", lossLabel: 'Turn off and remove', destructive: true }, functionLosses([model], models, null), 'you add it back or install another one')))) return;
     setError('');
     try {
       await unregisterConfiguredModel(model);
@@ -238,10 +241,13 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
     <div className="space-y-6">
       {!repo && <PageHeader
         title={`Get ${label} models`}
-        subtitle={section !== 'dictation' && vramTotalMb
+        subtitle={section !== 'dictation' && section !== 'speech' && vramTotalMb
           ? `Browse models from Hugging Face that run on this server's ${Math.round(vramTotalMb / 1024)} GB GPU.`
           : `Browse ${label.toLowerCase()} models from Hugging Face that run inside InferDeck.`}
-        actions={<a href={`#models/${section}`} className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong bg-panel-slate shadow-card px-3 text-sm font-medium text-text-primary hover:bg-elevated-slate sm:min-h-8">Your models</a>}
+        actions={<>
+          <a href="#storage" className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong bg-panel-slate shadow-card px-3 text-sm font-medium text-text-primary hover:bg-elevated-slate sm:min-h-8">Storage</a>
+          <a href={`#models/${section}`} className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong bg-panel-slate shadow-card px-3 text-sm font-medium text-text-primary hover:bg-elevated-slate sm:min-h-8">Your models</a>
+        </>}
       />}
 
       {!repo && <Segmented
@@ -287,24 +293,6 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
               <Button type="submit" tone="blue" disabled={searchBusy} className="sm:min-h-11 sm:px-5">Search</Button>
             </form>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-text-secondary">
-              {section === 'dictation' && (
-                <div className="inline-flex divide-x divide-line-strong overflow-hidden rounded-md border border-line-strong" role="group" aria-label="Speech service">
-                  {[
-                    { id: 'audio_transcription', label: 'Speech to text', runtime: 'whisper_cpp' },
-                    { id: 'audio_speech', label: 'Text to speech', runtime: 'sherpa_onnx' },
-                  ].map(option => (
-                    <button
-                      key={option.id}
-                      type="button"
-                      aria-pressed={modality === option.id}
-                      onClick={() => { setModality(option.id); setRuntime(option.runtime); search(query, option.runtime, option.id); }}
-                      className={`min-h-9 px-3 text-sm sm:min-h-7 ${modality === option.id ? 'bg-elevated-slate text-text-primary' : 'text-text-muted hover:text-text-primary'}`}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              )}
               {section === 'llm' && vramTotalMb > 0 && (
                 <span className="flex items-center gap-2">
                   <Switch checked={fitsOnly} label="Only show models that fit this GPU" onChange={setFitsOnly} />
@@ -316,7 +304,7 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
                   <span className="inline-block transition-transform group-open:rotate-90" aria-hidden="true">›</span> Compatibility
                 </summary>
                 <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2">
-                  <span className="text-text-muted">Runtime <span className="text-text-primary">{section === 'dictation' ? (runtime === 'whisper_cpp' ? 'whisper.cpp' : 'sherpa-onnx') : storeScope[section].runtimeLabel}</span></span>
+                  <span className="text-text-muted">Runtime <span className="text-text-primary">{storeScope[section].runtimeLabel}</span></span>
                   <span className="flex items-center gap-2 text-text-muted">
                     <Switch checked label="Local runtime only" onChange={() => {}} disabled />
                     Local runtime only
@@ -397,7 +385,7 @@ export const ModelStoreHubPanel: React.FC<{ section: DashboardSection; repo?: st
           entries={scopedLibrary}
           sort={serverSort}
           onSort={setServerSort}
-          onRetire={(model, action) => { void retire(model, action); }}
+          onDelete={model => { void remove(model); }}
           onUnregister={model => { void unregister(model); }}
         />
       )}

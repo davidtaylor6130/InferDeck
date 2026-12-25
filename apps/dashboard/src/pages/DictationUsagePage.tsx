@@ -20,7 +20,8 @@ import {
 } from '../cost';
 import {
   bucketUsageForSection,
-  modelNameLooksLikeDictation,
+  modelNameLooksLikeSection,
+  sectionLabel,
   modelsForSection,
   usageForSection,
 } from '../dashboardSections';
@@ -38,7 +39,7 @@ const DICTATION_COLUMNS: UsageColumn<DictationUsageRow>[] = [
   { key: 'cost', label: 'Est. API cost', strong: true, value: row => row.avoided, render: row => formatCurrency(row.avoided) },
 ];
 
-export const DictationUsagePage: React.FC = () => {
+export const DictationUsagePage: React.FC<{ section?: 'dictation' | 'speech' }> = ({ section = 'dictation' }) => {
   const { status, models } = useGateway();
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [defaults, setDefaults] = useState<{ defaults: CostDefaults; fallback: ModelCostConfig }>({ defaults: {}, fallback: DEFAULT_COST_CONFIG });
@@ -60,30 +61,30 @@ export const DictationUsagePage: React.FC = () => {
     return () => { active = false; };
   }, []);
 
-  const speechModels = useMemo(() => modelsForSection(models, 'dictation'), [models]);
+  const speechModels = useMemo(() => modelsForSection(models, section), [models, section]);
   const speechIds = useMemo(() => new Set(speechModels.map(model => model.id)), [speechModels]);
   const usage = useMemo(
-    () => usageForSection(status?.tokenUsage ?? [], models, 'dictation'),
-    [status?.tokenUsage, models],
+    () => usageForSection(status?.tokenUsage ?? [], models, section),
+    [status?.tokenUsage, models, section],
   );
   const monthly = useMemo(
-    () => bucketUsageForSection(status?.monthlyTokenUsage ?? [], models, 'dictation'),
-    [status?.monthlyTokenUsage, models],
+    () => bucketUsageForSection(status?.monthlyTokenUsage ?? [], models, section),
+    [status?.monthlyTokenUsage, models, section],
   );
   const daily = useMemo(
-    () => bucketUsageForSection(status?.dailyTokenUsage ?? [], models, 'dictation'),
-    [status?.dailyTokenUsage, models],
+    () => bucketUsageForSection(status?.dailyTokenUsage ?? [], models, section),
+    [status?.dailyTokenUsage, models, section],
   );
   const hourly = useMemo(
-    () => bucketUsageForSection(status?.hourlyTokenUsage ?? [], models, 'dictation'),
-    [status?.hourlyTokenUsage, models],
+    () => bucketUsageForSection(status?.hourlyTokenUsage ?? [], models, section),
+    [status?.hourlyTokenUsage, models, section],
   );
   const speechJobs = useMemo(
     () => jobs.filter(job => {
       const model = job.resolvedModel || job.model;
-      return speechIds.has(model) || modelNameLooksLikeDictation(model);
+      return speechIds.has(model) || modelNameLooksLikeSection(model) === section;
     }),
-    [jobs, speechIds],
+    [jobs, speechIds, section],
   );
   const modelNames = useMemo(() => {
     const names = new Set<string>();
@@ -148,19 +149,19 @@ export const DictationUsagePage: React.FC = () => {
   return (
     <div className="space-y-8">
       <UsageHeader
-        label="Dictation usage"
+        label={`${sectionLabel(section)} usage`}
         range={range}
         onRange={setRange}
         headline={`${totalRequests.toLocaleString()} speech request${totalRequests === 1 ? '' : 's'} ${USAGE_RANGE_PHRASE[range]}`}
-        detail={<>{formatAudio(audioSeconds)} of audio transcribed and {formatCharacters(characters)} spoken, worth about <span className="font-medium text-text-primary">{formatCurrency(estimatedCost)}</span> at hosted API prices. Totals come from the persisted SQL ledger.</>}
+        detail={<>{section === 'speech' ? `${formatCharacters(characters)} spoken` : `${formatAudio(audioSeconds)} of audio transcribed`}, worth about <span className="font-medium text-text-primary">{formatCurrency(estimatedCost)}</span> at hosted API prices. Totals come from the persisted SQL ledger.</>}
       />
 
       <Panel>
         <SectionTitle title="Request volume" aside={TOKEN_RANGE_LABELS[range]} />
         <UsageLineChart
           labels={rangeSeries.months}
-          series={[{ label: 'Dictation', color: 'rgb(var(--series-1))', values: rangeSeries.requests }]}
-          ariaLabel={`Dictation requests for ${TOKEN_RANGE_LABELS[range]}`}
+          series={[{ label: sectionLabel(section), color: 'rgb(var(--series-1))', values: rangeSeries.requests }]}
+          ariaLabel={`${sectionLabel(section)} requests for ${TOKEN_RANGE_LABELS[range]}`}
         />
 
         <details className="mt-4 border-t border-border-slate pt-3">
@@ -190,18 +191,18 @@ export const DictationUsagePage: React.FC = () => {
       </Panel>
 
       <UsageTable
-        label="dictation"
+        label={section}
         aside="lifetime"
         rows={usageDetails}
         columns={DICTATION_COLUMNS}
         share={row => row.requests}
-        emptyTitle="No persisted dictation usage"
+        emptyTitle={`No persisted ${section} usage`}
       />
 
       <Panel>
-        <SectionTitle title="Recent dictation requests" aside={`latest ${speechJobs.length}`} />
+        <SectionTitle title={`Recent ${section} requests`} aside={`latest ${speechJobs.length}`} />
         {speechJobs.length === 0 ? (
-          <div className="mt-3"><EmptyState title="No recent dictation requests" /></div>
+          <div className="mt-3"><EmptyState title={`No recent ${section} requests`} /></div>
         ) : (
           <div className="mt-3 divide-y divide-border-slate">
             {speechJobs.slice(0, 25).map(job => (

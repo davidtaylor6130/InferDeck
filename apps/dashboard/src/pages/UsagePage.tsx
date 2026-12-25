@@ -30,7 +30,7 @@ import { MediaGenerationUsagePage } from './MediaGenerationUsagePage';
 import { DecisionUsagePage } from './DecisionUsagePage';
 
 export const UsagePage: React.FC<{ section?: DashboardSection }> = ({ section = 'llm' }) => {
-  if (section === 'dictation') return <DictationUsagePage />;
+  if (section === 'dictation' || section === 'speech') return <DictationUsagePage key={section} section={section} />;
   if (section === 'image' || section === 'music' || section === 'video') {
     return <MediaGenerationUsagePage section={section} />;
   }
@@ -170,7 +170,7 @@ const LlmUsagePage: React.FC = () => {
     <div className="space-y-8">
       <header aria-label={`Summary for ${TOKEN_RANGE_LABELS[range]}`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-text-muted">LLM usage</p>
+          <p className="text-sm text-text-muted">Text usage</p>
           <UsageRangeTabs value={range} onChange={setRange} />
         </div>
         <h1 className="mt-2 text-2xl font-semibold text-text-primary sm:text-[28px] sm:leading-9">
@@ -229,7 +229,7 @@ const LlmUsagePage: React.FC = () => {
       </section>
 
       <UsageTable
-        label="LLM"
+        label="text"
         aside={TOKEN_RANGE_LABELS[range]}
         rows={periodUsage}
         columns={LLM_COLUMNS}

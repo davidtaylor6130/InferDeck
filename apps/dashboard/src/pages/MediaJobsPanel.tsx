@@ -10,7 +10,11 @@ import { Badge, Button, EmptyState, GroupList, Notice, ProgressBar } from '../co
 
 import { usePolling } from '../usePolling';
 
-const DICTATION_MODALITIES = ['audio_speech', 'audio_transcription'];
+const DICTATION_MODALITIES = ['audio_transcription'];
+export const SPEECH_JOBS = {
+  modalities: ['audio_speech'], title: 'Speech jobs', emptyTitle: 'No speech jobs yet',
+  emptyDetail: 'Text to speech requests appear here while the gateway processes them.',
+};
 
 interface MediaJobsPanelProps {
   modalities?: string[];
