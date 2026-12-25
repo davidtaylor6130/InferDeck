@@ -23,6 +23,7 @@ apps/gateway-service/public/
 
 # Third-party deps are now proper git submodules — not ignored
 runtime/llama-*/
+runtime/sherpa-onnx-*/
 build-asan/
 build-*/
 *.gguf

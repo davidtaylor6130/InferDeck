@@ -72,11 +72,20 @@ if("${_defines}" MATCHES "INFERDECK_HAS_SHERPA_ONNX")
     inferdeck_add_provider(inferdeck-provider-sherpa_onnx RUNTIME sherpa_onnx
         SOURCES sherpa_onnx_provider.cpp LIBRARIES native_runtimes)
     target_compile_definitions(inferdeck-provider-sherpa_onnx PRIVATE INFERDECK_PROVIDER_VERSION="${PROJECT_VERSION}")
-    set(_sherpa_runtime
-        "${INFERDECK_SHERPA_ONNX_RUNTIME_DIR}/sherpa-onnx-c-api.dll"
-        "${INFERDECK_SHERPA_ONNX_RUNTIME_DIR}/onnxruntime.dll"
-        "${INFERDECK_SHERPA_ONNX_RUNTIME_DIR}/onnxruntime_providers_shared.dll"
-        "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/libmp3lame.DLL")
+    if(WIN32)
+        set(_sherpa_runtime
+            "${INFERDECK_SHERPA_ONNX_RUNTIME_DIR}/sherpa-onnx-c-api.dll"
+            "${INFERDECK_SHERPA_ONNX_RUNTIME_DIR}/onnxruntime.dll"
+            "${INFERDECK_SHERPA_ONNX_RUNTIME_DIR}/onnxruntime_providers_shared.dll"
+            "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/libmp3lame.DLL")
+    else()
+        file(GLOB _sherpa_runtime
+            "${INFERDECK_SHERPA_ONNX_ROOT}/lib/libsherpa-onnx-c-api${CMAKE_SHARED_LIBRARY_SUFFIX}"
+            "${INFERDECK_SHERPA_ONNX_ROOT}/lib/libonnxruntime*${CMAKE_SHARED_LIBRARY_SUFFIX}")
+        set_target_properties(inferdeck-provider-sherpa_onnx PROPERTIES
+            BUILD_WITH_INSTALL_RPATH ON
+            INSTALL_RPATH "$<IF:$<PLATFORM_ID:Darwin>,@loader_path,$ORIGIN>")
+    endif()
     add_custom_command(TARGET inferdeck-provider-sherpa_onnx POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_sherpa_runtime}
                 "$<TARGET_FILE_DIR:inferdeck-provider-sherpa_onnx>"
