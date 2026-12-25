@@ -87,6 +87,10 @@ if(INFERDECK_BUILD_TESTS)
     set_tests_properties(tts_config_tests PROPERTIES LABELS "unit")
     if(WIN32)
         find_program(INFERDECK_POWERSHELL_EXECUTABLE powershell.exe REQUIRED)
+    else()
+        find_program(INFERDECK_POWERSHELL_EXECUTABLE pwsh)
+    endif()
+    if(INFERDECK_POWERSHELL_EXECUTABLE)
         add_test(NAME build_provenance
             COMMAND "${INFERDECK_POWERSHELL_EXECUTABLE}" -NoProfile
                     -ExecutionPolicy Bypass
