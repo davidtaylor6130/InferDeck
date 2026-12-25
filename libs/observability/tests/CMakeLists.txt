@@ -15,6 +15,10 @@ target_link_libraries(observability_tests PRIVATE
     Catch2::Catch2WithMain
 )
 target_include_directories(observability_tests PRIVATE .)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(observability_tests PRIVATE test_gpu_reader_linux.cpp)
+    target_include_directories(observability_tests PRIVATE ../src)
+endif()
 
 if(MSVC)
     target_compile_options(observability_tests PRIVATE /W4 /utf-8 /bigobj /Z7)

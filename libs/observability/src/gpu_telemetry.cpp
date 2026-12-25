@@ -19,6 +19,8 @@
 #include <wrl/client.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#elif defined(__linux__)
+#include "gpu_reader_linux.hpp"
 #endif
 
 namespace inferdeck::observability {
@@ -354,10 +356,13 @@ void GpuTelemetry::run_loop() {
       s.provider = "windows_pdh_dxgi";
       s.reason = "windows_gpu_counters_unavailable";
     }
+#elif defined(__linux__)
+    const auto sampled_at = s.sampled_at;
+    s = detail::read_linux_gpu();
+    s.sampled_at = sampled_at;
 #else
-    s.available = false;
     s.provider = "none";
-    s.reason = "gpu_telemetry_windows_only";
+    s.reason = "gpu_telemetry_unsupported_platform";
 #endif
     s.timestamp_unix_ms = now_ms();
     {
