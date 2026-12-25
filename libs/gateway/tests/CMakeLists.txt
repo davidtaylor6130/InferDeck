@@ -12,6 +12,10 @@ add_executable(route_tests
     test_config_repository.cpp
 )
 
+if(NOT WIN32)
+    target_sources(route_tests PRIVATE test_model_store_transport.cpp)
+endif()
+
 add_executable(auth_tests
     test_auth.cpp
     test_api_key_store.cpp

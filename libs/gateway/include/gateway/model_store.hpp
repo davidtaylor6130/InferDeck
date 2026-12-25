@@ -198,9 +198,9 @@ private:
     std::unordered_map<std::uint64_t, std::shared_ptr<std::atomic<bool>>> worker_done_;
     std::unordered_map<std::string, std::uint64_t> reserved_names_;
     std::unordered_set<std::uint64_t> committing_installs_;
-    nlohmann::json installed_{nlohmann::json::object()};
+    nlohmann::json installed_ = nlohmann::json::object();
     /// Manifest entries that could not be loaded; saved back unchanged.
-    nlohmann::json unloaded_entries_{nlohmann::json::object()};
+    nlohmann::json unloaded_entries_ = nlohmann::json::object();
     std::mutex manifest_mutex_;
     std::uint64_t next_id_{1};
 };

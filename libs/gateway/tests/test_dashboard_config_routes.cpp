@@ -1089,7 +1089,8 @@ TEST_CASE("Model discovery reports an alias's resolved target and its limits",
         const auto response = client.Get("/api/inferdeck/v1/models");
         REQUIRE(response);
         REQUIRE(response->status == 200);
-        for (const auto& entry : nlohmann::json::parse(response->body)["models"]) {
+        const nlohmann::json body = nlohmann::json::parse(response->body);
+        for (const auto& entry : body["models"]) {
             if (entry["id"] == id) return entry;
         }
         FAIL("missing discovery entry " << id);

@@ -51,7 +51,7 @@ struct MediaJob {
     std::string model;
     std::string modality;
     std::string prompt;
-    nlohmann::json parameters{nlohmann::json::object()};
+    nlohmann::json parameters = nlohmann::json::object();
     int progress{0};
     std::string state{"running"};
     std::string error;

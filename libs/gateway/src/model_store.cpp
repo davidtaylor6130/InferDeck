@@ -23,7 +23,10 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
-#include <bcrypt.h>
+#else
+#include <charconv>
+#include <cstdlib>
+#include <httplib.h>
 #endif
 
 namespace inferdeck::gateway {

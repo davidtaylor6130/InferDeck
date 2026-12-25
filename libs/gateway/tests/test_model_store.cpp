@@ -1336,7 +1336,6 @@ TEST_CASE("Model store never registers a corrupt artifact", "[model-store]") {
     std::filesystem::remove_all(root);
 }
 
-#ifdef _WIN32
 TEST_CASE("Model store honors cancellation after the last download callback",
           "[model-store][cancellation]") {
     model::ModelRegistry registry;
@@ -1597,7 +1596,6 @@ TEST_CASE("Model store owns CPU maintenance while quantization is active",
     }
     std::filesystem::remove_all(root);
 }
-#endif
 
 TEST_CASE("Model store contains unexpected worker exceptions",
           "[model-store]") {
@@ -1765,7 +1763,6 @@ TEST_CASE("Model store keeps valid models when one manifest entry is bad",
         CHECK(store.installed().contains("other"));
         CHECK_FALSE(store.installed().contains("a-bad"));
         CHECK(registry.has("good"));
-#ifdef _WIN32
         const auto install = store.install("owner/text-GGUF", "model.gguf",
                                            "llama_cpp", "text", "new-model");
         REQUIRE(install);
@@ -1777,7 +1774,6 @@ TEST_CASE("Model store keeps valid models when one manifest entry is bad",
         CHECK(saved.contains("good"));
         CHECK(saved.contains("new-model"));
         CHECK(saved["a-bad"] == bad);
-#endif
     }
     std::filesystem::remove_all(root);
 }
@@ -1827,7 +1823,6 @@ TEST_CASE("Model store bounds retained terminal job history",
     std::filesystem::remove_all(root);
 }
 
-#ifdef _WIN32
 TEST_CASE("Model store serializes concurrent manifest updates",
           "[model-store]") {
     model::ModelRegistry registry;
@@ -1861,7 +1856,6 @@ TEST_CASE("Model store serializes concurrent manifest updates",
     }
     std::filesystem::remove_all(root);
 }
-#endif
 
 TEST_CASE("Model store archives and permanently deletes managed artifacts",
           "[model-store][retire]") {
@@ -1901,7 +1895,6 @@ TEST_CASE("Model store archives and permanently deletes managed artifacts",
     std::filesystem::remove_all(root);
 }
 
-#ifdef _WIN32
 TEST_CASE("Archiving by copy removes the source only after a verified copy",
           "[model-store][retire]") {
     const auto root = test_root();
@@ -1927,7 +1920,6 @@ TEST_CASE("Archiving by copy removes the source only after a verified copy",
     CHECK_FALSE(std::filesystem::exists(root / "archive" / "model.partial"));
     std::filesystem::remove_all(root);
 }
-#endif
 
 #ifdef _WIN32
 TEST_CASE("Model store moves a model folder to another drive",
