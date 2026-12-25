@@ -30,14 +30,34 @@ foreach(target IN ITEMS provider_codec provider provider_sdk)
     endif()
 endforeach()
 
+# A Windows DLL shares no symbols with other DLLs. ELF and Mach-O merge equal C++
+# symbols of all loaded libraries, so two providers would share one spdlog and
+# one ggml state. Exporting only the entry points keeps every provider private.
+function(inferdeck_isolate_provider target)
+    if(APPLE)
+        target_link_options(${target} PRIVATE "LINKER:-exported_symbol,_inferdeck_provider_v*")
+    elseif(UNIX)
+        set(_map "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/provider_exports.map")
+        target_link_options(${target} PRIVATE "LINKER:--version-script=${_map}")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${_map}")
+    endif()
+endfunction()
+
 # inferdeck_add_provider(<target> RUNTIME <name> SOURCES ... [LIBRARIES ...])
 # Builds <name>.provider.dll from SDK sources into its own folder,
 # bin/<config>/providers/<name>, next to the gateway. Libraries the DLL imports
-# go in the same folder (see libs/provider/runtimes).
+# go in the same folder (see libs/provider/runtimes). Single-config generators
+# such as Ninja put the gateway in bin/, so providers go in bin/providers.
+get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_multi_config)
+    set(INFERDECK_PROVIDER_ROOT "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/providers" CACHE INTERNAL "")
+else()
+    set(INFERDECK_PROVIDER_ROOT "${CMAKE_BINARY_DIR}/bin/providers" CACHE INTERNAL "")
+endif()
 function(inferdeck_add_provider target)
     cmake_parse_arguments(ARG "" "RUNTIME;OUTPUT_DIRECTORY" "SOURCES;LIBRARIES" ${ARGN})
     if(NOT ARG_OUTPUT_DIRECTORY)
-        set(ARG_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/providers/${ARG_RUNTIME}")
+        set(ARG_OUTPUT_DIRECTORY "${INFERDECK_PROVIDER_ROOT}/${ARG_RUNTIME}")
         set(ARG_INSTALL ON)
     endif()
     add_library(${target} MODULE ${ARG_SOURCES})
@@ -46,6 +66,7 @@ function(inferdeck_add_provider target)
             LIBRARY DESTINATION providers/${ARG_RUNTIME} RUNTIME DESTINATION providers/${ARG_RUNTIME})
     endif()
     target_link_libraries(${target} PRIVATE provider_sdk ${ARG_LIBRARIES})
+    inferdeck_isolate_provider(${target})
     set_target_properties(${target} PROPERTIES
         PREFIX ""
         OUTPUT_NAME "${ARG_RUNTIME}.provider"
@@ -88,6 +109,9 @@ set_target_properties(inferdeck-provider-echo-min PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/provider-examples"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/provider-examples")
 
+inferdeck_isolate_provider(inferdeck-provider-echo-v1)
+inferdeck_isolate_provider(inferdeck-provider-echo-min)
+
 # Validates a provider library before it is installed. See docs/providers.md.
 add_executable(inferdeck-provider-check tools/provider_check.cpp)
 target_link_libraries(inferdeck-provider-check PRIVATE provider model foundation)
@@ -117,4 +141,10 @@ if(INFERDECK_BUILD_TESTS)
              $<TARGET_FILE:inferdeck-provider-echo-v1>
              --artifact image=$<TARGET_FILE:inferdeck-provider-echo-v1>)
     set_tests_properties(provider_tests provider_check_echo provider_check_echo_v1 PROPERTIES LABELS "unit")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME provider_exports_only_entry_point COMMAND sh -c
+                 "test \"$(${CMAKE_NM} -D --defined-only \"$1\" | awk '{print $3}')\" = inferdeck_provider_v2"
+                 sh $<TARGET_FILE:inferdeck-provider-echo>)
+        set_tests_properties(provider_exports_only_entry_point PROPERTIES LABELS "unit")
+    endif()
 endif()

@@ -1,0 +1,4 @@
+{
+    global: inferdeck_provider_v1; inferdeck_provider_v2;
+    local: *;
+};

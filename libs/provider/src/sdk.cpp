@@ -543,16 +543,16 @@ std::string contract_manifest(const std::string& runtime, const std::string& ver
                                                             contract->speculative_types.end())}}.dump();
 }
 
-const inferdeck_provider_v2* provider_table(Definition (*define)())
+const inferdeck_provider_table_v2* provider_table(Definition (*define)())
 {
     try
     {
         static Definition definition = define();
-        static const inferdeck_provider_v2 table = []
+        static const inferdeck_provider_table_v2 table = []
         {
             g_definition = &definition;
-            return inferdeck_provider_v2{
-                sizeof(inferdeck_provider_v2), INFERDECK_PROVIDER_ABI_VERSION_2, definition.manifest_json.c_str(),
+            return inferdeck_provider_table_v2{
+                sizeof(inferdeck_provider_table_v2), INFERDECK_PROVIDER_ABI_VERSION_2, definition.manifest_json.c_str(),
                 sdk_init, sdk_shutdown, sdk_create, sdk_destroy, sdk_load, sdk_unload, sdk_query,
                 sdk_acquire_slot, sdk_release_slot, sdk_request_cancel, sdk_reset_all_slots, sdk_resize_slots,
                 sdk_reclaim_idle_context, sdk_invoke, sdk_provider_invoke};

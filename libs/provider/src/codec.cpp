@@ -77,7 +77,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(ModelRole, {
 NLOHMANN_JSON_SERIALIZE_ENUM(ModelCompute, {
     {ModelCompute::VulkanGpu, "vulkan_gpu"}, {ModelCompute::Cpu, "cpu"},
     {ModelCompute::CudaGpu, "cuda_gpu"}, {ModelCompute::RocmGpu, "rocm_gpu"},
-    {ModelCompute::Mixed, "mixed"}})
+    {ModelCompute::MetalGpu, "metal_gpu"}, {ModelCompute::Mixed, "mixed"}})
 NLOHMANN_JSON_SERIALIZE_ENUM(ResidencyPolicy, {
     {ResidencyPolicy::Managed, "managed"}, {ResidencyPolicy::Always, "always"},
     {ResidencyPolicy::OnDemand, "on_demand"}})

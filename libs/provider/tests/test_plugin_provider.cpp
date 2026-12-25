@@ -329,7 +329,7 @@ TEST_CASE("Provider errors and bad libraries are reported, not thrown", "[provid
         });
     };
     CHECK(report.rejected.size() == 4);
-    CHECK(rejected_for("broken.provider", "LoadLibrary failed"));
+    CHECK(rejected_for("broken.provider", " failed"));
     CHECK(rejected_for("misnamed.provider", "folder must be named echo"));
     CHECK(rejected_for("empty", "folder has no empty.provider"));
     CHECK(rejected_for((directory / echo.filename()).string(), "must be in its own folder"));

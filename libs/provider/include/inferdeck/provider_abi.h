@@ -203,7 +203,7 @@ typedef enum inferdeck_query {
 
 /* Optional members may be NULL; the host then uses the default documented in
  * docs/providers.md. */
-typedef struct inferdeck_provider_v2 {
+struct inferdeck_provider_v2 {
     uint32_t struct_size;
     uint32_t abi_version;
     const char* manifest_json;
@@ -248,17 +248,21 @@ typedef struct inferdeck_provider_v2 {
     int32_t (*provider_invoke)(const char* operation, const char* request_json,
                                const inferdeck_blob* blobs, size_t blob_count,
                                const inferdeck_call_v2* call);
-} inferdeck_provider_v2;
+};
+
+/* The entry point function has the same name as the struct, so code uses this
+ * name for the type. */
+typedef struct inferdeck_provider_v2 inferdeck_provider_table_v2;
 
 /* Smallest provider table the host accepts: everything up to and including
  * invoke. This value is frozen; later members (provider_invoke and any added
  * after it) are optional and recognised only when struct_size covers them. */
-#define INFERDECK_PROVIDER_V2_MIN_SIZE offsetof(inferdeck_provider_v2, provider_invoke)
+#define INFERDECK_PROVIDER_V2_MIN_SIZE offsetof(inferdeck_provider_table_v2, provider_invoke)
 
-typedef const inferdeck_provider_v2* (*inferdeck_provider_entry_v2)(void);
+typedef const inferdeck_provider_table_v2* (*inferdeck_provider_entry_v2)(void);
 
 #ifdef INFERDECK_PROVIDER_BUILD_V2
-INFERDECK_PROVIDER_EXPORT const inferdeck_provider_v2* inferdeck_provider_v2(void);
+INFERDECK_PROVIDER_EXPORT const inferdeck_provider_table_v2* inferdeck_provider_v2(void);
 #endif
 
 #ifdef __cplusplus
