@@ -1,6 +1,7 @@
 #include "native_runtimes/ltx_video_backend.hpp"
 
 #include "native_runtimes/diffusion_runtime_lock.hpp"
+#include "native_runtimes/image_memory_policy.hpp"
 #include "native_runtimes/ltx_video_encoder.hpp"
 
 #include <stable-diffusion.h>
@@ -105,7 +106,7 @@ LTXVideoBackend::LTXVideoBackend(model::ModelInfo info)
       embeddings_connectors_path_(artifact(info_, "embeddings_connectors")),
       vae_path_(artifact(info_, "vae")),
       audio_vae_path_(artifact(info_, "audio_vae")),
-      backend_(artifact(info_, "backend", "diffusion=vulkan0,te=cpu")),
+      backend_(diffusion_backend(artifact(info_, "backend", "diffusion=vulkan0,te=cpu"))),
       max_vram_(artifact(info_, "max_vram")) {}
 
 LTXVideoBackend::~LTXVideoBackend() {

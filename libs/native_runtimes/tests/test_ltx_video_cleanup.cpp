@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include "native_runtimes/image_memory_policy.hpp"
 #include "native_runtimes/ltx_video_backend.hpp"
 #include "native_runtimes/ltx_video_encoder.hpp"
 #include <stable-diffusion.h>
@@ -74,7 +75,7 @@ TEST_CASE("LTX backend cleans native allocations after exception") {
     failure = Failure::Throw; freed_images = 0; freed_audio = 0; observed_backend.clear();
     auto backend = inferdeck::native_runtimes::make_ltx_video_backend(fixture_info());
     REQUIRE(backend->load());
-    CHECK(observed_backend == "diffusion=vulkan0,te=cpu");
+    CHECK(observed_backend == inferdeck::native_runtimes::diffusion_backend("diffusion=vulkan0,te=cpu"));
     auto* video = dynamic_cast<inferdeck::model::IVideoBackend*>(backend.get());
     REQUIRE(video);
     inferdeck::model::VideoGenerationRequest request;
@@ -91,7 +92,7 @@ TEST_CASE("LTX backend cleans cancellation and recovers") {
     failure = Failure::Cancel; freed_images = 0; freed_audio = 0;
     auto backend = inferdeck::native_runtimes::make_ltx_video_backend(fixture_info());
     REQUIRE(backend->load());
-    CHECK(observed_backend == "diffusion=vulkan0,te=cpu");
+    CHECK(observed_backend == inferdeck::native_runtimes::diffusion_backend("diffusion=vulkan0,te=cpu"));
     auto* video = dynamic_cast<inferdeck::model::IVideoBackend*>(backend.get());
     REQUIRE(video);
     inferdeck::model::VideoGenerationRequest request;

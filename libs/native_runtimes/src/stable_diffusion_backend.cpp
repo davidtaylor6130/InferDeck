@@ -88,7 +88,7 @@ public:
           default_guidance_scale_(std::max(0.0f, static_cast<float>(std::atof(artifact(info_, "guidance_scale", "7.0").c_str())))),
           vae_path_(artifact(info_, "vae")), clip_l_path_(artifact(info_, "clip_l")),
           clip_g_path_(artifact(info_, "clip_g")), t5xxl_path_(artifact(info_, "t5xxl")),
-          backend_(artifact(info_, "backend", "vulkan")), max_vram_(artifact(info_, "max_vram")) {}
+          backend_(diffusion_backend(artifact(info_, "backend", "vulkan"))), max_vram_(artifact(info_, "max_vram")) {}
 
     ~StableDiffusionBackend() override {
         std::lock_guard generation_lock(generation_mutex);
