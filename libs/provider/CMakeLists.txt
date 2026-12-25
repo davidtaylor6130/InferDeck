@@ -36,6 +36,8 @@ endforeach()
 function(inferdeck_isolate_provider target)
     if(APPLE)
         target_link_options(${target} PRIVATE "LINKER:-exported_symbol,_inferdeck_provider_v*")
+        # The gateway looks for .provider.dylib; CMake names a MODULE .so on macOS.
+        set_target_properties(${target} PROPERTIES SUFFIX ".dylib")
     elseif(UNIX)
         set(_map "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/provider_exports.map")
         target_link_options(${target} PRIVATE "LINKER:--version-script=${_map}")
