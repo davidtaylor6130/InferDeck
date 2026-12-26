@@ -46,7 +46,7 @@ RUN cmake -S . -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 
 FROM ${BASE_IMAGE}
 ARG INFERDECK_GPU_BACKEND=CPU
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libgomp1 libstdc++6 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libdrm-common libgomp1 libstdc++6 \
     && if [ "$INFERDECK_GPU_BACKEND" = VULKAN ]; then \
         apt-get install -y --no-install-recommends libvulkan1 libxext6 mesa-vulkan-drivers; fi \
     && rm -rf /var/lib/apt/lists/* \
