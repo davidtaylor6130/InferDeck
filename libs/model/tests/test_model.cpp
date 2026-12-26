@@ -2010,6 +2010,26 @@ TEST_CASE("BackendCoordinator: a model on a second card does not disturb the fir
         CHECK(coordinator.acquire_slot("decision", options));
         coordinator.release_priority_session("voice", token);
     }
+    SECTION("the load report estimates the wait for memory per card") {
+        coordinator.set_swap_hysteresis(std::chrono::seconds{15}, std::chrono::seconds{60});
+        const auto chat_lease = coordinator.acquire_slot("chat");
+        REQUIRE(chat_lease);
+        std::map<std::string, ModelReport> models;
+        for (ModelReport& model : coordinator.report()) models[model.name] = std::move(model);
+        CHECK(models.size() == 7);
+        CHECK(models["chat"].loaded);
+        CHECK(models["chat"].active == 1);
+        CHECK_FALSE(models["large"].loaded);
+        CHECK(models["small"].make_room_ms == 0.0);
+        REQUIRE(models["large"].make_room_ms);
+        CHECK(*models["large"].make_room_ms > 10000.0);
+        CHECK_FALSE(models["other"].make_room_ms);
+        REQUIRE(coordinator.release_slot("chat", *chat_lease));
+        const std::vector<ModelReport> one = coordinator.report("other");
+        REQUIRE(one.size() == 1);
+        CHECK(one[0].make_room_ms);
+        CHECK(coordinator.report("unknown").empty());
+    }
     SECTION("a card that is not fitted is ignored") {
         CHECK(coordinator.swap_to("missing"));
         CHECK(coordinator.is_loaded("chat"));

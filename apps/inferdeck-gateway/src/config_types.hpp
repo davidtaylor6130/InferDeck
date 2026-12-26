@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "gateway/mesh.hpp"
 #include "model/model_registry.hpp"
 
 namespace inferdeck::gateway {
@@ -63,6 +64,8 @@ struct GatewayConfig {
     std::string model_store_offload_username{};
     std::string model_store_offload_password{};
     std::string model_store_hf_token{};
+    /// The mesh is off while its secret is empty.
+    MeshConfig mesh{};
 };
 
 }

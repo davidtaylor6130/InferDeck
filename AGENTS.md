@@ -5,14 +5,17 @@
 
 ## What is InferDeck?
 
-A local AI gateway. Single Windows `.exe` that runs LLMs in-process via
-llama.cpp (Vulkan), exposes an OpenAI-compatible HTTP API on
+A local AI gateway. One native executable (Windows first, also Linux, Docker and
+macOS, see `docs/platforms.md`) that runs LLMs in-process via llama.cpp (Vulkan), exposes an OpenAI-compatible HTTP API on
 `:11434/v1/`, and serves a React dashboard on `:11434/`.
 
 **Hard constraint:** Everything in-process. NO subprocess. NO
 `llama-server.exe` proxy. NO orphan processes. This is non-negotiable
 because the user is on Windows and orphan `llama-server.exe` processes
 have been a pain point.
+
+"In-process" applies to every engine on this machine. A mesh peer is another
+complete InferDeck installation on another machine, not a helper process.
 
 ## Project Structure
 
@@ -69,6 +72,9 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
 # Build the gateway
 cmake --build build --target inferdeck-gateway --config Release -j
+
+# Linux and macOS: docs/platforms.md (Ninja, vcpkg, scripts/setup-audio-runtimes.sh)
+# Docker: docker compose up --build
 
 # Dashboard (output goes to apps/inferdeck-gateway/static/, commit it)
 pnpm --filter dashboard build
@@ -224,6 +230,17 @@ Validate DLLs with `inferdeck-provider-check`; `GET
 `not_installed`. Stub-backed ctest checks cannot see a native ABI mismatch, so
 one real GPU request per modality is mandatory after a runtime upgrade.
 
+## Platform code
+
+- Operating system calls go through `libs/foundation/include/foundation/platform.hpp`
+  (`platform_windows.cpp`, `platform_posix.cpp`). Do not add `#ifdef _WIN32` where the
+  standard library or that header is enough.
+- Providers export only their entry point outside Windows
+  (`inferdeck_isolate_provider`). Without it, ELF shares ggml and logger state
+  between providers.
+- Never write `nlohmann::json value{other}`: GCC wraps `other` in an array, MSVC
+  copies it. Use `=`.
+
 ## Design rules learned the hard way (do not regress)
 
 - KV-cache reuse must use longest-common-prefix matching, never message
@@ -244,7 +261,11 @@ one real GPU request per modality is mandatory after a runtime upgrade.
 ## Don'ts
 
 - **NO subprocess.** Don't call `llama-server.exe`. Don't `system()` or `popen()`.
-- **NO proxy design.** Use the llama.cpp library directly.
+- **NO proxy design.** Use the llama.cpp library directly. The one exception is
+  the mesh (ADR 0003): a gateway may relay a complete inference request to
+  another InferDeck gateway listed in `mesh.peers`. It must never start that
+  process, relay to `llama-server` or any other engine, split a request or model
+  across machines, or relay a request that was itself relayed.
 - **NO MMProj load on demand.** mmproj stays loaded for vision models.
 - **MTP is adaptive, not globally concurrent.** The selected Qwen3.6-27B
   profile uses MTP for one runnable request, switches to ordinary continuous

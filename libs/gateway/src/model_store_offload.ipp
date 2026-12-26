@@ -123,7 +123,7 @@ std::optional<ModelStore::OffloadedFile> ModelStore::offloaded_file(
     const std::filesystem::path& path) const {
     std::lock_guard lock(mutex_);
     if (ledger_.empty()) return std::nullopt;
-    const auto found = ledger_.find(lower(local_key(path)));
+    const auto found = ledger_.find(foundation::path_key(local_key(path)));
     if (found == ledger_.end()) return std::nullopt;
     return found->second;
 }
@@ -141,7 +141,7 @@ bool ModelStore::on_nas_or_moving(const std::string& model_name) const {
 std::string ModelStore::offload_root_change_reason(const std::filesystem::path& root) const {
     const NasSettings current = nas_settings();
     if (current.root.empty() ||
-        lower(root.lexically_normal().string()) == lower(current.root.lexically_normal().string())) {
+        foundation::path_key(root.lexically_normal().string()) == foundation::path_key(current.root.lexically_normal().string())) {
         return {};
     }
     {
@@ -161,7 +161,7 @@ std::vector<std::filesystem::path> ModelStore::model_files(const model::ModelInf
             if (std::filesystem::is_symlink(part, error)) continue;
             if (!std::filesystem::is_regular_file(part, error) && !offloaded_file(part)) continue;
             const std::filesystem::path canonical = local_key(part);
-            if (seen.insert(lower(canonical.string())).second) files.push_back(canonical);
+            if (seen.insert(foundation::path_key(canonical.string())).second) files.push_back(canonical);
         }
     };
     add(info.gguf_path);
@@ -204,11 +204,11 @@ ModelStore::OffloadPlan ModelStore::plan_offload(const std::vector<std::string>&
         const auto info = coordinator_.registry().get_info_result(name);
         if (!info) continue;
         for (const std::string& kept : {info->draft_model_path, info->chat_template_path}) {
-            if (!kept.empty()) stays_local.insert(lower(local_key(kept)));
+            if (!kept.empty()) stays_local.insert(foundation::path_key(local_key(kept)));
         }
         const bool counts = requested(name) || !is_offloaded(name);
         if (!counts) continue;
-        for (const auto& file : model_files(*info)) users[lower(file.string())].push_back(name);
+        for (const auto& file : model_files(*info)) users[foundation::path_key(file.string())].push_back(name);
     }
     OffloadPlan plan;
     std::unordered_set<std::string> seen;
@@ -218,7 +218,7 @@ ModelStore::OffloadPlan ModelStore::plan_offload(const std::vector<std::string>&
         const auto info = coordinator_.registry().get_info_result(name);
         if (!info) continue;
         for (const auto& file : model_files(*info)) {
-            const std::string key = lower(file.string());
+            const std::string key = foundation::path_key(file.string());
             std::error_code error;
             if (!std::filesystem::is_regular_file(file, error) || stays_local.contains(key) ||
                 (!root.empty() && foundation::is_path_within(root, file))) {
@@ -267,10 +267,10 @@ Result<std::uint64_t> ModelStore::offload(const std::vector<std::string>& models
     const NasSettings nas = nas_settings();
     std::error_code error;
     if (!std::filesystem::is_directory(nas.root, error)) {
-        const unsigned long code = connect_share(nas.root, nas.username, nas.password);
+        const unsigned long code = foundation::connect_share(nas.root, nas.username, nas.password);
         if (!std::filesystem::is_directory(nas.root, error)) {
             return Err<std::uint64_t>(ErrorCode::Unavailable,
-                "the NAS folder is not reachable" + (code != 0 ? ": " + nas_reason(code) : std::string{}));
+                "the NAS folder is not reachable" + (code != 0 ? ": " + foundation::share_error(code) : std::string{}));
         }
     }
     const OffloadPlan plan = plan_offload(models);
@@ -312,7 +312,7 @@ Result<std::uint64_t> ModelStore::restore(const std::vector<std::string>& models
             std::error_code error;
             const auto entry = offloaded_file(file);
             if (!entry || std::filesystem::is_regular_file(file, error) ||
-                !seen.insert(lower(file.string())).second) {
+                !seen.insert(foundation::path_key(file.string())).second) {
                 continue;
             }
             const std::string drive = file.root_name().string();
@@ -396,7 +396,7 @@ std::uint64_t ModelStore::transfer_size(const std::string& kind,
         for (const auto& file : model_files(*info)) {
             std::error_code error;
             const auto entry = offloaded_file(file);
-            if (entry && !std::filesystem::is_regular_file(file, error) && seen.insert(lower(file.string())).second) {
+            if (entry && !std::filesystem::is_regular_file(file, error) && seen.insert(foundation::path_key(file.string())).second) {
                 total += entry->size;
             }
         }
@@ -622,10 +622,10 @@ Result<void> ModelStore::run_offload(const StoreTransfer& job) {
         const auto modified = std::filesystem::last_write_time(file, error);
         if (error) return Err<void>(ErrorCode::IoError, "cannot read " + file.string());
         if (!std::filesystem::is_directory(nas.root, error)) {
-            const unsigned long code = connect_share(nas.root, nas.username, nas.password);
+            const unsigned long code = foundation::connect_share(nas.root, nas.username, nas.password);
             if (!std::filesystem::is_directory(nas.root, error)) {
                 return Err<void>(ErrorCode::Unavailable,
-                    "the NAS folder is not reachable" + (code != 0 ? ": " + nas_reason(code) : std::string{}));
+                    "the NAS folder is not reachable" + (code != 0 ? ": " + foundation::share_error(code) : std::string{}));
             }
         }
         const auto earlier = std::ranges::find(copied, file, &Copied::local);
@@ -705,7 +705,7 @@ Result<void> ModelStore::run_offload(const StoreTransfer& job) {
         if (!still_possible) return still_possible;
         {
             std::lock_guard lock(mutex_);
-            for (const Copied* file : removals) ledger_[lower(file->entry.local)] = file->entry;
+            for (const Copied* file : removals) ledger_[foundation::path_key(file->entry.local)] = file->entry;
         }
         const auto saved = save_ledger();
         if (!saved) return saved;
@@ -726,7 +726,7 @@ Result<void> ModelStore::run_restore(const StoreTransfer& job) {
     std::error_code reachable;
     if (!nas.root.empty() && !std::filesystem::is_directory(nas.root, reachable)) {
         // The copy below reports the failure; this only logs on again after a restart or a dropped session.
-        (void)connect_share(nas.root, nas.username, nas.password);
+        (void)foundation::connect_share(nas.root, nas.username, nas.password);
     }
     std::vector<Copied>& copied = verified_[job.id];
     for (const std::string& name : job.models) {
@@ -777,7 +777,7 @@ void ModelStore::load_ledger() {
     if (valid) {
         for (const auto& item : ledger.items()) {
             try {
-                ledger_[lower(item.key())] = {item.key(), item.value().at("remote").get<std::string>(),
+                ledger_[foundation::path_key(item.key())] = {item.key(), item.value().at("remote").get<std::string>(),
                                               item.value().at("size").get<std::uint64_t>(),
                                               item.value().at("sha256").get<std::string>()};
             } catch (const std::exception&) {
@@ -832,7 +832,7 @@ nlohmann::json ModelStore::storage(const std::unordered_set<std::string>& defaul
                 std::error_code error;
                 bool found = std::filesystem::is_directory(nas.root, error);
                 if (!found) {
-                    (void)connect_share(nas.root, nas.username, nas.password);
+                    (void)foundation::connect_share(nas.root, nas.username, nas.password);
                     found = std::filesystem::is_directory(nas.root, error);
                 }
                 std::optional<std::uint64_t> available;
@@ -870,7 +870,7 @@ nlohmann::json ModelStore::storage(const std::unordered_set<std::string>& defaul
             const bool moves = std::ranges::find(plan.files, file) != plan.files.end();
             const std::uint64_t size = local ? local_file_size(file) : entry ? entry->size : 0;
             if (moves) movable += size;
-            if (file.has_root_name()) drives.try_emplace(lower(file.root_name().string()), file.root_path());
+            if (file.has_root_name()) drives.try_emplace(foundation::path_key(file.root_name().string()), file.root_path());
             files.push_back({{"path", file.string()}, {"size", size},
                              {"location", local ? "local" : "nas"}, {"movable", moves}});
         }

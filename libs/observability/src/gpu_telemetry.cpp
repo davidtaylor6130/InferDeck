@@ -22,6 +22,8 @@
 #include <wrl/client.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#elif defined(__linux__)
+#include "gpu_reader_linux.hpp"
 #endif
 
 namespace inferdeck::observability {
@@ -319,26 +321,29 @@ void GpuTelemetry::run_loop() {
         }
         s.cards.push_back(std::move(card));
       }
-      if (!s.cards.empty()) {
-        const GpuCard& largest = s.cards.front();
-        s.gpu_name = largest.name;
-        s.utilization_pct = largest.utilization_pct;
-        s.vram_mb = largest.vram_mb;
-        s.vram_total_mb = largest.vram_total_mb;
-        s.process_vram_mb = largest.process_vram_mb;
-        s.vram_usage_valid = largest.vram_usage_valid;
-        s.reason = "vram_total_mb=" + std::to_string(static_cast<int>(largest.vram_total_mb));
-      }
     } else {
       s.available = false;
       s.provider = "windows_pdh_dxgi";
       s.reason = "windows_gpu_counters_unavailable";
     }
+#elif defined(__linux__)
+    const auto sampled_at = s.sampled_at;
+    s = detail::read_linux_gpus();
+    s.sampled_at = sampled_at;
 #else
-    s.available = false;
     s.provider = "none";
-    s.reason = "gpu_telemetry_windows_only";
+    s.reason = "gpu_telemetry_unsupported_platform";
 #endif
+    if (!s.cards.empty()) {
+      const GpuCard& largest = s.cards.front();
+      s.gpu_name = largest.name;
+      s.utilization_pct = largest.utilization_pct;
+      s.vram_mb = largest.vram_mb;
+      s.vram_total_mb = largest.vram_total_mb;
+      s.process_vram_mb = largest.process_vram_mb;
+      s.vram_usage_valid = largest.vram_usage_valid;
+      s.reason = "vram_total_mb=" + std::to_string(static_cast<int>(largest.vram_total_mb));
+    }
     s.timestamp_unix_ms = now_ms();
     {
       std::lock_guard lk(mtx_);

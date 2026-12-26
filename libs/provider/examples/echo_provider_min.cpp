@@ -24,7 +24,7 @@ int32_t unreachable_provider_invoke(const char*, const char*, const inferdeck_bl
     return INFERDECK_INTERNAL;
 }
 
-inferdeck_provider_v2 g_table = {
+inferdeck_provider_table_v2 g_table = {
     INFERDECK_PROVIDER_V2_MIN_SIZE, INFERDECK_PROVIDER_ABI_VERSION_2,
     R"({"runtime":"echo_min","version":"1.0.0","modalities":{"text":["chat_completions"]},"model_source":"none"})",
     nullptr, nullptr, create, destroy, lifecycle, lifecycle, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -32,7 +32,7 @@ inferdeck_provider_v2 g_table = {
 
 }
 
-extern "C" INFERDECK_PROVIDER_EXPORT const struct inferdeck_provider_v2* inferdeck_provider_v2(void)
+extern "C" INFERDECK_PROVIDER_EXPORT const inferdeck_provider_table_v2* inferdeck_provider_v2(void)
 {
     return &g_table;
 }

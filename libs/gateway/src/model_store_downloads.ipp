@@ -67,20 +67,18 @@ Result<std::uint64_t> ModelStore::enqueue(std::vector<StoreFile> artifacts,
                 ErrorCode::AlreadyExists,
                 "model name is already installed, registered, or being installed");
         }
-#ifdef _WIN32
         for (const auto& [name, _] : reserved_names_) {
             if (lower(name) == lower(model_name)) {
                 return Err<std::uint64_t>(ErrorCode::AlreadyExists,
-                    "model name collides with an active installation on Windows");
+                    "model name collides with an active installation");
             }
         }
         for (const auto& entry : installed_.items()) {
             if (lower(entry.key()) == lower(model_name)) {
                 return Err<std::uint64_t>(ErrorCode::AlreadyExists,
-                    "model name collides with an installed model on Windows");
+                    "model name collides with an installed model");
             }
         }
-#endif
         id = next_id_++;
         reserved_names_.emplace(model_name, id);
         StoreDownload job;
@@ -149,20 +147,18 @@ Result<void> ModelStore::start(std::uint64_t id, bool resuming) {
                 ErrorCode::AlreadyExists,
                 "model name is already installed, registered, or being installed");
         }
-#ifdef _WIN32
         for (const auto& [name, owner] : reserved_names_) {
             if (owner != id && lower(name) == lower(job->second.model_name)) {
                 return Err<void>(ErrorCode::AlreadyExists,
-                    "model name collides with an active installation on Windows");
+                    "model name collides with an active installation");
             }
         }
         for (const auto& entry : installed_.items()) {
             if (lower(entry.key()) == lower(job->second.model_name)) {
                 return Err<void>(ErrorCode::AlreadyExists,
-                    "model name collides with an installed model on Windows");
+                    "model name collides with an installed model");
             }
         }
-#endif
         if (auto worker = workers_.find(id); worker != workers_.end()) {
             previous = std::move(worker->second);
             workers_.erase(worker);

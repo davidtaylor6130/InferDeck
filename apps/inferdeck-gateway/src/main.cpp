@@ -41,12 +41,16 @@
 #include "foundation/json_utils.hpp"
 #include "foundation/logging.hpp"
 #include "foundation/path_utils.hpp"
+#include "foundation/platform.hpp"
 #include "gateway/api_key_store.hpp"
 #include "gateway/auth.hpp"
 #include "gateway/cors.hpp"
 #include "gateway/deadline_server.hpp"
+#include "gateway/inference_routes.hpp"
+#include "gateway/mesh.hpp"
 #include "gateway/dashboard_routes.hpp"
 #include "gateway/config_repository.hpp"
+#include "gateway/gpu_backend.hpp"
 #include "gateway/metrics_builder.hpp"
 #include "gateway/media_routes.hpp"
 #include "gateway/model_gpu.hpp"
@@ -96,6 +100,7 @@ std::string g_active_config_rejection;
 #include "decision_routes.ipp"
 #include "gateway/health_json.hpp"
 #include "default_model_runtime.ipp"
+#include "mesh_runtime.ipp"
 int run_gateway(const fs::path& config_path) {
     using namespace inferdeck;
     using namespace inferdeck::foundation;
@@ -191,7 +196,7 @@ int run_gateway(const fs::path& config_path) {
     gpu.set_helper_path(cfg.adlx_helper_path);
     gpu.set_poll_interval(std::chrono::milliseconds(cfg.telemetry_poll_ms));
     gpu.start();
-    LOG_INFO("gpu_telemetry_started", "provider=windows_pdh_dxgi poll_ms={}",
+    LOG_INFO("gpu_telemetry_started", "platform={} poll_ms={}", foundation::platform_name(),
              cfg.telemetry_poll_ms);
 
     foundation::EventBus events;
@@ -294,6 +299,8 @@ int run_gateway(const fs::path& config_path) {
         std::string(inferdeck::gateway::kControlApiBase) + "/dashboard/session";
 
     std::atomic<int> responses_in_flight{0};
+    const std::unique_ptr<Mesh> mesh = create_mesh(cfg, deps, model_store, gpu, responses_in_flight);
+    if (mesh) deps.peer_models = [&mesh] { return mesh->peer_models(); };
     DeadlineServer server(server_request_read_deadline, std::chrono::milliseconds{cfg.transcription_upload_timeout_ms});
     server.set_read_timeout(server_read_timeout);
     server.set_write_timeout(server_write_timeout);
@@ -440,7 +447,7 @@ int run_gateway(const fs::path& config_path) {
         log_response_committed(req, id, status);
     });
 
-    RouteWrapper wrap = [&](httplib::Server::Handler handler) -> httplib::Server::Handler {
+    RouteWrapper guard = [&](httplib::Server::Handler handler) -> httplib::Server::Handler {
         return [&, handler](const httplib::Request& req,
                             httplib::Response& resp) {
             const auto principal = classify_route(req.method, req.path);
@@ -474,6 +481,14 @@ int run_gateway(const fs::path& config_path) {
                 write_error(resp, resp.status, "internal_error", "unknown exception");
             }
         };
+    };
+
+    // Routes on the mesh listener use only the guard, so a relayed request is never relayed again.
+    RouteWrapper wrap = [&](httplib::Server::Handler handler) -> httplib::Server::Handler {
+        if (!mesh) return guard(std::move(handler));
+        return guard([&mesh, handler](const httplib::Request& req, httplib::Response& resp) {
+            if (!mesh->relay(req, resp)) handler(req, resp);
+        });
     };
 
     server.Post(dashboard_session_path,
@@ -540,80 +555,13 @@ int run_gateway(const fs::path& config_path) {
                          httplib::Response& resp) {
         handle_swap_cancel(req, resp, deps);
     }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::ChatCompletions).pattern),
-                wrap([&](const httplib::Request& req,
-                                                 httplib::Response& resp) {
-        handle_chat_completions(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::Embeddings).pattern),
-                wrap([&](const httplib::Request& req,
-                                           httplib::Response& resp) {
-        handle_embeddings(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::Responses).pattern),
-                wrap([&](const httplib::Request& req,
-                                          httplib::Response& resp) {
-        handle_responses(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::ImageGenerations).pattern),
-                wrap([&](const httplib::Request& req,
-                                                        httplib::Response& resp) {
-        handle_image_generations(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::AudioSpeech).pattern),
-                wrap([&](const httplib::Request& req,
-                                                   httplib::Response& resp) {
-        handle_audio_speech(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::AudioTranscriptions).pattern),
-                wrap([&](const httplib::Request& req,
-                                                           httplib::Response& resp) {
-        handle_audio_transcriptions(req, resp, deps);
-    }));
-    server.Post(std::string(inferdeck_route(InferDeckRoute::VideoGenerations).pattern), wrap([&](const httplib::Request& req, httplib::Response& resp) { handle_video_generations(req, resp, deps); }));
-    server.Post(std::string(inferdeck_route(
-                    InferDeckRoute::MediaVideoGenerations).pattern),
-                wrap([&](const httplib::Request& req,
-                         httplib::Response& resp) {
-        handle_video_generations(req, resp, deps);
-    }));
-    server.Post(control_api_pattern("/audio/generations"),
-                wrap([&](const httplib::Request& req,
-                         httplib::Response& resp) {
-        handle_audio_generations(req, resp, deps);
-    }));
+    register_inference_routes(server, wrap, deps,
+                              cfg.openai_derivative_compatibility_enabled ? &derivative_deps : nullptr);
     register_media_control_routes(server, wrap, deps);
     register_decision_routes(server, wrap, deps);
-    if (cfg.openai_derivative_compatibility_enabled) {
-        server.Post(std::string(openai_derivative_route(
-                        OpenAIDerivativeRoute::ChatCompletions).pattern),
-                    wrap([&](const httplib::Request& req,
-                             httplib::Response& resp) {
-            handle_chat_completions(req, resp, derivative_deps);
-        }));
-        server.Post(std::string(openai_derivative_route(
-                        OpenAIDerivativeRoute::Responses).pattern),
-                    wrap([&](const httplib::Request& req,
-                             httplib::Response& resp) {
-            handle_responses(req, resp, derivative_deps);
-        }));
-        server.Post(std::string(openai_derivative_route(
-                        OpenAIDerivativeRoute::Embeddings).pattern),
-                    wrap([&](const httplib::Request& req,
-                             httplib::Response& resp) {
-            handle_embeddings(req, resp, derivative_deps);
-        }));
-        server.Post(std::string(openai_derivative_route(
-                        OpenAIDerivativeRoute::ImageGenerations).pattern),
-                    wrap([&](const httplib::Request& req,
-                             httplib::Response& resp) {
-            handle_image_generations(req, resp, derivative_deps);
+    if (mesh) {
+        server.Get(control_api_pattern("/mesh"), wrap([&mesh](const httplib::Request&, httplib::Response& resp) {
+            write_json(resp, 200, mesh->describe());
         }));
     }
     server.Get(control_api_pattern("/metrics"),
@@ -694,10 +642,12 @@ int run_gateway(const fs::path& config_path) {
                 coordinator, model_store, cfg.default_model, cfg.default_model_preload_delay_ms);
         }
         LOG_INFO("server_listening", "host={} port={}", cfg.host, cfg.port);
+        if (mesh) mesh->start(guard);
         listen_ok = server.listen_after_bind();
     }
     reload_monitor_stop.store(true);
     if (reload_monitor.joinable()) reload_monitor.join();
+    if (mesh) mesh->stop_listener();
     g_server = nullptr; g_coordinator.store(nullptr);
 
     ShutdownStateMachine shutdown;
@@ -774,13 +724,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::signal(SIGABRT, abort_handler);
-#ifdef _WIN32
-    SymInitialize(GetCurrentProcess(), NULL, TRUE);
-    SetUnhandledExceptionFilter(CrashHandler);
-    SetConsoleCtrlHandler(console_control_handler, TRUE);
-#endif
-    std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
+    install_process_handlers();
 
     install_gpu_lost_handler();
     start_process_watchdog();

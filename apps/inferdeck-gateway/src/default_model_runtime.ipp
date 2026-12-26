@@ -130,6 +130,19 @@ void abort_handler(int) {
     }
 }
 
+/// Installs the crash and stop handlers. Windows also needs its own crash filter and console events;
+/// elsewhere the system writes the core dump.
+void install_process_handlers() {
+    std::signal(SIGABRT, abort_handler);
+#ifdef _WIN32
+    SymInitialize(GetCurrentProcess(), NULL, TRUE);
+    SetUnhandledExceptionFilter(CrashHandler);
+    SetConsoleCtrlHandler(console_control_handler, TRUE);
+#endif
+    std::signal(SIGINT, signal_handler);
+    std::signal(SIGTERM, signal_handler);
+}
+
 void install_gpu_lost_handler() {
     inferdeck::provider::set_fatal_device_handler([](const std::string& runtime, const std::string& message) {
         if (g_gpu_lost_restart.exchange(true)) return;

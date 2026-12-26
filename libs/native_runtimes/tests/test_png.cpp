@@ -34,6 +34,19 @@ TEST_CASE("Native image runtime tiles VAE decode above 512 pixels",
     CHECK(image_vae_tile_size(1024, 1024) == 256);
 }
 
+TEST_CASE("Diffusion profiles use the GPU backend of the build", "[native-runtimes][image]") {
+    using inferdeck::native_runtimes::diffusion_backend;
+    CHECK(diffusion_backend("cpu") == "cpu");
+    CHECK(diffusion_backend("diffusion=cuda1,te=cpu") == "diffusion=cuda1,te=cpu");
+    const std::string mapped = diffusion_backend("diffusion=vulkan0,vae=vulkan");
+#ifdef INFERDECK_COMPILED_GPU_BACKEND
+    const std::string compiled = INFERDECK_COMPILED_GPU_BACKEND;
+    if (compiled == "CPU") CHECK(mapped == "diffusion=cpu,vae=cpu");
+    if (compiled == "METAL") CHECK(mapped == "diffusion=metal,vae=metal");
+    if (compiled == "VULKAN") CHECK(mapped == "diffusion=vulkan0,vae=vulkan");
+#endif
+}
+
 TEST_CASE("Native image runtime avoids oversized Vulkan convolution buffers",
           "[native-runtimes][image]") {
     using inferdeck::native_runtimes::image_use_direct_convolution;

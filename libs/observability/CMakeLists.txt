@@ -31,6 +31,9 @@ endif()
 
 if(WIN32)
     target_link_libraries(observability PUBLIC pdh dxgi)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(observability PRIVATE src/gpu_reader_linux.cpp)
+    target_link_libraries(observability PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 if(INFERDECK_BUILD_TESTS)

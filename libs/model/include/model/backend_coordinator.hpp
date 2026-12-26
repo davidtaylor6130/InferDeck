@@ -77,6 +77,22 @@ struct ResidencyInfo {
     std::string gpu{};
 };
 
+/// <summary>Load, queue and measured costs of one registered model. A cost of zero means not measured yet.</summary>
+struct ModelReport {
+    std::string name;
+    bool loaded{false};
+    bool healthy{true};
+    int slots{1};
+    int free_slots{0};
+    int active{0};
+    int queued{0};
+    double load_ms{0.0};
+    double request_ms{0.0};
+    double prompt_ms_per_token{0.0};
+    /// Time to free memory for a model that is not loaded; empty while a running request blocks it.
+    std::optional<double> make_room_ms{0.0};
+};
+
 struct ModelIdentitySnapshot {
     std::string requested;
     std::string resolved;
@@ -124,6 +140,7 @@ public:
         std::string requested = {}, std::string resolved = {}) const;
     [[nodiscard]] std::vector<std::string> get_loaded_models() const;
     [[nodiscard]] std::vector<ResidencyInfo> residency() const;
+    [[nodiscard]] std::vector<ModelReport> report(const std::string& only = {}) const;
     [[nodiscard]] std::vector<std::string> unhealthy_models() const;
     [[nodiscard]] std::vector<std::string> degraded_models() const;
     [[nodiscard]] int get_vram_usage() const;
@@ -314,6 +331,7 @@ private:
     std::vector<CapacityOption> capacity_options_locked(
         const std::string& name, const GpuPool* gpu,
         const std::unordered_set<std::string>& resize_failures, bool& reserved) const;
+    std::optional<double> make_room_ms_locked(const std::string& name, const ModelInfo& info) const;
     bool observe_gpu_locked(GpuPool& gpu, const GpuMemory& memory, time_point sampled_at);
     /// <summary>Free memory now, or what would be free if each model in `planned` had that many slots
     /// (zero means unloaded).</summary>

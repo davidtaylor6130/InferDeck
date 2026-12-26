@@ -16,6 +16,13 @@ set(GATEWAY_SOURCES
     src/model_quantizer.cpp
     src/audio_decoder.cpp
     src/media_routes.cpp
+    src/inference_routes.cpp
+    src/mesh.cpp
+    src/mesh_choice.cpp
+    src/mesh_conversations.cpp
+    src/mesh_exchange.cpp
+    src/mesh_relay.cpp
+    src/mesh_tls.cpp
     src/profile_benchmark.cpp
     src/profile_benchmark_scheduler.cpp
     src/config_repository.cpp
@@ -46,6 +53,9 @@ target_link_libraries(gateway
         yaml-cpp::yaml-cpp
         unofficial::sqlite3::sqlite3
 )
+
+# A mesh client waits this long for a peer to accept a request before it sends the body.
+target_compile_definitions(gateway PUBLIC CPPHTTPLIB_EXPECT_100_TIMEOUT_MSECOND=10000)
 
 if(WIN32)
     target_link_libraries(gateway PRIVATE winhttp bcrypt)

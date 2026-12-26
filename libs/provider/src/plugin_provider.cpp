@@ -36,9 +36,9 @@
 
 namespace inferdeck::provider {
 
-static_assert(INFERDECK_PROVIDER_V2_MIN_SIZE == offsetof(inferdeck_provider_v2, invoke) + sizeof(void*));
-static_assert(sizeof(inferdeck_provider_v2) == INFERDECK_PROVIDER_V2_MIN_SIZE + sizeof(void*));
-static_assert(offsetof(inferdeck_provider_v2, struct_size) == 0);
+static_assert(INFERDECK_PROVIDER_V2_MIN_SIZE == offsetof(inferdeck_provider_table_v2, invoke) + sizeof(void*));
+static_assert(sizeof(inferdeck_provider_table_v2) == INFERDECK_PROVIDER_V2_MIN_SIZE + sizeof(void*));
+static_assert(offsetof(inferdeck_provider_table_v2, struct_size) == 0);
 static_assert(offsetof(inferdeck_call_v2, struct_size) == 0);
 static_assert(offsetof(inferdeck_host_v2, struct_size) == 0);
 static_assert(static_cast<int>(foundation::ErrorCode::Ok) == INFERDECK_OK);
@@ -69,8 +69,8 @@ const std::vector<std::string> k_v1_unsupported = {
 struct Library
 {
     const inferdeck_provider* v1{nullptr};
-    inferdeck_provider_v2 table{};
-    const inferdeck_provider_v2* v2{nullptr};
+    inferdeck_provider_table_v2 table{};
+    const inferdeck_provider_table_v2* v2{nullptr};
     std::string runtime;
     std::vector<std::string> unsupported;
     std::deque<std::string> host_jsons;
@@ -962,7 +962,7 @@ private:
 
     std::shared_ptr<const Library> library_;
     const inferdeck_provider* v1_;
-    const inferdeck_provider_v2* v2_;
+    const inferdeck_provider_table_v2* v2_;
     void* instance_;
     model::ModelInfo info_;
     model::ChatTemplateMeta template_meta_;
@@ -995,12 +995,13 @@ std::unique_ptr<model::IBackend> create_backend(const std::shared_ptr<const Libr
     return std::make_unique<PluginBackend>(library, instance, info);
 }
 
+/// Runs shutdown() once for every initialized provider.
 void shutdown_libraries()
 {
     std::lock_guard lock(g_libraries_mutex);
     for (const std::shared_ptr<Library>& library : g_libraries)
     {
-        if (library->initialized && library->v2->shutdown)
+        if (std::exchange(library->initialized, false) && library->v2->shutdown)
         {
             (void)guard([&] { library->v2->shutdown(); return 0; });
         }
@@ -1033,8 +1034,9 @@ foundation::Result<void> initialize_library(Library& library, const std::vector<
     if (initialized && !library.initialized)
     {
         library.initialized = true;
-        static std::once_flag registered;
-        std::call_once(registered, [] { std::atexit(shutdown_libraries); });
+        // Exit handlers run in reverse order. Outside Windows they share one list with the destructors of
+        // provider statics, so the newest registration is the one that runs while every provider is intact.
+        std::atexit(shutdown_libraries);
     }
     return initialized;
 }
@@ -1099,7 +1101,7 @@ foundation::Result<OpenedLibrary> open_library(const std::filesystem::path& libr
     void* module = dlopen(absolute.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module)
     {
-        return foundation::Err<OpenedLibrary>(ErrorCode::IoError, dlerror());
+        return foundation::Err<OpenedLibrary>(ErrorCode::IoError, std::string("dlopen failed: ") + dlerror());
     }
     opened.module = module;
     opened.v2 = dlsym(module, INFERDECK_PROVIDER_ENTRY_POINT_V2);
@@ -1160,7 +1162,7 @@ foundation::Result<model::ProviderDescriptor> load_plugin_provider(const std::fi
     const char* manifest_text = nullptr;
     if (entry->v2)
     {
-        const inferdeck_provider_v2* api = reinterpret_cast<inferdeck_provider_entry_v2>(entry->v2)();
+        const inferdeck_provider_table_v2* api = reinterpret_cast<inferdeck_provider_entry_v2>(entry->v2)();
         if (!api)
         {
             return invalid("entry point returned no provider table");
@@ -1179,8 +1181,8 @@ foundation::Result<model::ProviderDescriptor> load_plugin_provider(const std::fi
         {
             return invalid("acquire_slot, release_slot, and query must be provided together");
         }
-        std::memcpy(&library->table, api, std::min<size_t>(api->struct_size, sizeof(inferdeck_provider_v2)));
-        library->table.struct_size = static_cast<uint32_t>(std::min<size_t>(api->struct_size, sizeof(inferdeck_provider_v2)));
+        std::memcpy(&library->table, api, std::min<size_t>(api->struct_size, sizeof(inferdeck_provider_table_v2)));
+        library->table.struct_size = static_cast<uint32_t>(std::min<size_t>(api->struct_size, sizeof(inferdeck_provider_table_v2)));
         library->v2 = &library->table;
         manifest_text = api->manifest_json;
     }

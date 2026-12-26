@@ -147,9 +147,7 @@ nlohmann::json ModelStore::library() const {
     auto normalized_path = [](const std::filesystem::path& path) {
         std::error_code error;
         auto normalized = std::filesystem::weakly_canonical(path, error).string();
-#ifdef _WIN32
-        normalized = lower(std::move(normalized));
-#endif
+        normalized = foundation::path_key(std::move(normalized));
         return error ? std::string{} : normalized;
     };
 

@@ -209,6 +209,11 @@ TEST_CASE("Config masking keeps the text when a credential is empty",
     CHECK(masked.find("root: models") != std::string::npos);
     CHECK(inferdeck::gateway::restore_config_secrets(masked, empty_token) == empty_token);
 
+    const std::string mesh = "mesh:\n  name: desk\n  secret: private-token\n";
+    const auto masked_mesh = inferdeck::gateway::mask_config_secrets(mesh);
+    CHECK(masked_mesh.find("private-token") == std::string::npos);
+    CHECK(inferdeck::gateway::restore_config_secrets(masked_mesh, mesh) == mesh);
+
     const std::string next_line_token = "control:\n  token:\n    private-token\n";
     const auto masked_next_line = inferdeck::gateway::mask_config_secrets(next_line_token);
     CHECK_FALSE(masked_next_line.empty());
@@ -244,3 +249,20 @@ TEST_CASE("ConfigRepository restores masked secrets independently of routes",
     REQUIRE(saved.find("# keep operator note") != std::string::npos);
     REQUIRE(saved.find("# keep token note") != std::string::npos);
 }
+
+#ifndef _WIN32
+TEST_CASE("Saved configuration files stay private", "[config][repository][permissions]") {
+    using std::filesystem::perms;
+    ConfigFiles files;
+    std::filesystem::permissions(files.base, perms::owner_read | perms::owner_write | perms::group_read);
+    ConfigRepository repository(files.base, files.active,
+        [](const std::string&) { return Ok(); }, [] { return Ok(); });
+    const auto before = repository.snapshot();
+    REQUIRE(before);
+    REQUIRE(repository.write_base(before->base_revision, "schema_version: 1\nvalue: new\n"));
+    CHECK(std::filesystem::status(files.base).permissions() ==
+          (perms::owner_read | perms::owner_write | perms::group_read));
+    REQUIRE(repository.write_active(repository.snapshot()->active_revision, "schema_version: 1\nvalue: active\n"));
+    CHECK(std::filesystem::status(files.active).permissions() == (perms::owner_read | perms::owner_write));
+}
+#endif

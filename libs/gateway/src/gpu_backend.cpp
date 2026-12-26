@@ -12,6 +12,14 @@ std::string compiled_gpu_backend() {
 #endif
 }
 
+model::ModelCompute default_model_compute() {
+    const std::string compiled = compiled_gpu_backend();
+    if (compiled == "CPU") return model::ModelCompute::Cpu;
+    if (compiled == "CUDA") return model::ModelCompute::CudaGpu;
+    if (compiled == "METAL") return model::ModelCompute::MetalGpu;
+    return model::ModelCompute::VulkanGpu;
+}
+
 nlohmann::json gpu_backend_diagnostics() {
     nlohmann::json devices = nlohmann::json::array();
     const auto reply = model::invoke_provider_operation("llama_cpp", "devices", "{}");
@@ -33,27 +41,24 @@ std::optional<std::string> validate_model_compute(
     const model::ModelInfo& info) {
     if (info.runtime != "llama_cpp") return std::nullopt;
     const std::string compiled = compiled_gpu_backend();
-    const bool is_hip = compiled == "HIP";
+    // A CPU build runs GPU models on the CPU and health reports them as degraded, like a GPU build without a GPU.
+    if (compiled == "CPU") return std::nullopt;
+    const auto mismatch = [&](const std::string& required) -> std::optional<std::string> {
+        return "model '" + info.name + "' requires the " + required +
+               " GPU backend but this build uses " + compiled;
+    };
     switch (info.compute) {
         case model::ModelCompute::Cpu:
         case model::ModelCompute::Mixed:
             return std::nullopt;
         case model::ModelCompute::VulkanGpu:
-            if (is_hip) {
-                return "model '" + info.name +
-                       "' requires the Vulkan GPU backend but this build uses HIP";
-            }
-            return std::nullopt;
+            return compiled == "VULKAN" ? std::nullopt : mismatch("Vulkan");
         case model::ModelCompute::RocmGpu:
-            if (!is_hip) {
-                return "model '" + info.name +
-                       "' requires the HIP/ROCm GPU backend but this build uses " +
-                       compiled;
-            }
-            return std::nullopt;
+            return compiled == "HIP" ? std::nullopt : mismatch("HIP/ROCm");
         case model::ModelCompute::CudaGpu:
-            return "model '" + info.name +
-                   "' requires the CUDA GPU backend, which no InferDeck build provides";
+            return compiled == "CUDA" ? std::nullopt : mismatch("CUDA");
+        case model::ModelCompute::MetalGpu:
+            return compiled == "METAL" ? std::nullopt : mismatch("Metal");
     }
     return std::nullopt;
 }

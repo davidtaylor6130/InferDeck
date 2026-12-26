@@ -5,6 +5,7 @@ add_library(foundation STATIC
     src/logging.cpp
     src/json_utils.cpp
     src/sha256.cpp
+    $<IF:$<BOOL:${WIN32}>,src/platform_windows.cpp,src/platform_posix.cpp>
 )
 
 target_include_directories(foundation PUBLIC
@@ -18,7 +19,10 @@ target_link_libraries(foundation PUBLIC
 )
 
 if(WIN32)
-    target_link_libraries(foundation PRIVATE bcrypt)
+    target_link_libraries(foundation PRIVATE bcrypt mpr)
+else()
+    find_package(OpenSSL REQUIRED)
+    target_link_libraries(foundation PRIVATE OpenSSL::Crypto)
 endif()
 
 set_target_properties(foundation PROPERTIES

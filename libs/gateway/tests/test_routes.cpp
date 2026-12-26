@@ -5285,8 +5285,10 @@ TEST_CASE("ensure_model_loaded: caller cancellation interrupts a slow swap wait"
     deps.auto_swap = true;
     deps.swap_tracker = &tracker;
     std::atomic<bool> cancelled{false};
+    std::chrono::steady_clock::time_point cancelled_at{};
     std::jthread cancel([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds{20});
+        cancelled_at = std::chrono::steady_clock::now();
         cancelled.store(true);
     });
     const auto started = std::chrono::steady_clock::now();
@@ -5294,11 +5296,13 @@ TEST_CASE("ensure_model_loaded: caller cancellation interrupts a slow swap wait"
     const auto result = ensure_model_loaded(
         deps, "a", started + std::chrono::seconds{1},
         [&] { return cancelled.load(); });
-    const auto elapsed = std::chrono::steady_clock::now() - started;
+    const auto returned = std::chrono::steady_clock::now();
+    const bool still_loading = tracker.snapshot().swapping;
 
     REQUIRE_FALSE(result.ok);
     CHECK(result.error_code == ErrorCode::Cancelled);
-    CHECK(elapsed < std::chrono::milliseconds{200});
+    CHECK(returned - cancelled_at < std::chrono::milliseconds{180});
+    CHECK(still_loading);
     tracker.join();
 }
 
@@ -5753,7 +5757,6 @@ TEST_CASE("health body keeps ok true for CPU fallback and ranks reasons", "[heal
   CHECK(backoff["reason"] == "gpu_lost_backoff");
 }
 
-#ifdef _WIN32
 namespace {
 
 std::filesystem::path offloaded_route_model(TestServer& ts, ModelStore& store,
@@ -5851,4 +5854,3 @@ TEST_CASE("A model loaded during the copy is unloaded before its files go", "[ro
     }
     std::filesystem::remove_all(root);
 }
-#endif

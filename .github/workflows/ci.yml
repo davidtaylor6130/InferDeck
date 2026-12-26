@@ -119,3 +119,44 @@ jobs:
         run: cmake --build build --config Release --parallel
       - shell: pwsh
         run: ctest --test-dir build -C Release --output-on-failure -L 'unit|integration'
+
+  native-unix:
+    name: Native build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+          - name: macOS
+            os: macos-15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: true
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: ci-vcpkg-${{ matrix.os }}-${{ hashFiles('vcpkg.json') }}
+      - name: Install build tools
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install autoconf automake libtool nasm ninja
+          else
+            sudo apt-get update
+            sudo apt-get install -y autoconf automake libtool nasm ninja-build
+          fi
+      - name: Install vcpkg at the manifest baseline
+        run: |
+          baseline="$(sed -n 's/.*"builtin-baseline": "\(.*\)".*/\1/p' vcpkg.json)"
+          git init -q "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" fetch -q --depth 1 https://github.com/microsoft/vcpkg "$baseline"
+          git -C "$RUNNER_TEMP/vcpkg" checkout -q FETCH_HEAD
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+      - name: Configure
+        run: |
+          runtimes="$(scripts/setup-audio-runtimes.sh)"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake" -DINFERDECK_BUILD_TESTS=ON -DINFERDECK_REQUIRE_STABLE_DIFFUSION_CPP=ON -DINFERDECK_REQUIRE_ACESTEP_CPP=ON -DINFERDECK_REQUIRE_WHISPER_CPP=ON -DINFERDECK_REQUIRE_SHERPA_ONNX=ON $runtimes
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure -L 'unit|integration'

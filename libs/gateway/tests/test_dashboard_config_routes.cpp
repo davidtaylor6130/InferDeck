@@ -1094,7 +1094,8 @@ TEST_CASE("Model discovery reports an alias's resolved target and its limits",
         const auto response = client.Get("/api/inferdeck/v1/models");
         REQUIRE(response);
         REQUIRE(response->status == 200);
-        for (const auto& entry : nlohmann::json::parse(response->body)["models"]) {
+        const nlohmann::json body = nlohmann::json::parse(response->body);
+        for (const auto& entry : body["models"]) {
             if (entry["id"] == id) return entry;
         }
         FAIL("missing discovery entry " << id);
@@ -2246,7 +2247,6 @@ TEST_CASE("The NAS folder is checked, saved and never returns its password",
         CHECK(shown->body.find("nas-secret") == std::string::npos);
     }
 
-#ifdef _WIN32
     const auto offload = store.offload({"m"});
     REQUIRE(offload);
     for (int attempt = 0; attempt < 500 && !store.is_offloaded("m"); ++attempt) {
@@ -2259,5 +2259,4 @@ TEST_CASE("The NAS folder is checked, saved and never returns its password",
     CHECK(set({{"root", (config.root / "nas2").string()}})->status == 409);
     CHECK(set({{"root", nas.string()}})->status == 200);
     CHECK(store.offload_root() == nas);
-#endif
 }

@@ -21,6 +21,28 @@ inline constexpr auto server_request_read_deadline = std::chrono::seconds{30};
 inline constexpr auto server_write_timeout = std::chrono::seconds{30};
 inline constexpr auto server_keep_alive_timeout = std::chrono::seconds{5};
 
+inline constexpr std::size_t max_json_nesting = 128;
+
+/// <summary>True when JSON is nested so deeply that reading it recursively is unsafe.</summary>
+inline bool json_too_deep(std::string_view text) {
+    std::size_t depth = 0;
+    bool in_string = false;
+    for (std::size_t index = 0; index < text.size(); ++index) {
+        const char value = text[index];
+        if (in_string) {
+            if (value == '\\') ++index;
+            else if (value == '"') in_string = false;
+        } else if (value == '"') {
+            in_string = true;
+        } else if (value == '[' || value == '{') {
+            if (++depth > max_json_nesting) return true;
+        } else if ((value == ']' || value == '}') && depth > 0) {
+            --depth;
+        }
+    }
+    return false;
+}
+
 enum class ContentPolicy {
     None,
     Json,

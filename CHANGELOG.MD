@@ -1,5 +1,18 @@
 # InferDeck - Changelog
 
+## [Unreleased]
+
+### Added
+- InferDeck builds and runs on Linux and in Docker. It also builds on macOS
+  with Metal, where no model has run yet. [docs/platforms.md](docs/platforms.md) lists what works on each system.
+- `INFERDECK_GPU_BACKEND` also accepts `CPU`, `METAL` and `CUDA`, and models accept
+  `compute: metal_gpu`. Windows builds still use Vulkan by default.
+- On Linux every AMD and NVIDIA card has its own memory accounting, and models can
+  move to a mounted NAS folder.
+- Several InferDeck machines can share work. With a `mesh` block, a machine passes a
+  whole request to another one that finishes it clearly earlier or is the only one with
+  the model. It is off by default. See [docs/mesh.md](docs/mesh.md).
+
 ## [1.7.0] - 2026-12-25
 
 ### Upgrading

@@ -175,10 +175,10 @@ function Invoke-RawResponse {
     }
 }
 
-$process = Start-Process -FilePath $gatewayPath `
+$windowOption = if ($env:OS -eq 'Windows_NT') { @{ WindowStyle = 'Hidden' } } else { @{} }
+$process = Start-Process @windowOption -FilePath $gatewayPath `
     -ArgumentList @('-c', $configPath) `
     -WorkingDirectory (Get-Location).Path `
-    -WindowStyle Hidden `
     -RedirectStandardOutput $stdoutPath `
     -RedirectStandardError $stderrPath `
     -PassThru

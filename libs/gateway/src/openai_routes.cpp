@@ -78,9 +78,7 @@ foundation::Result<int> acquire_for_request(
     };
     model::AcquireSlotOptions options;
     options.timeout = std::chrono::seconds{request_queue_timeout_seconds};
-    options.priority = resolve_request_priority(
-        deps.api_keys.get(), header_value(req, "Authorization"), priority,
-        deps.public_data_plane_access);
+    options.priority = request_priority(req, deps, priority, deps.public_data_plane_access);
     options.cancelled = cancelled;
     options.prepare = [&deps, &model_name, deadline, cancelled] {
         auto loaded = ensure_model_loaded(

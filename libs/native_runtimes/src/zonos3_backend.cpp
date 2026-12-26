@@ -5,6 +5,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +16,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -131,9 +133,24 @@ template <typename Number>
 std::optional<Number> number(std::string_view text)
 {
     Number value{};
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (error != std::errc{} || end != text.data() + text.size()) return std::nullopt;
-    return value;
+#ifndef __cpp_lib_to_chars
+    // Apple's libc++ parses only integers with from_chars.
+    if constexpr (std::is_floating_point_v<Number>)
+    {
+        const std::string copy(text);
+        if (copy.empty() || copy.find_first_not_of("0123456789.eE-") != std::string::npos) return std::nullopt;
+        char* last = nullptr;
+        value = std::strtof(copy.c_str(), &last);
+        if (*last != '\0') return std::nullopt;
+        return value;
+    }
+    else
+#endif
+    {
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (error != std::errc{} || end != text.data() + text.size()) return std::nullopt;
+        return value;
+    }
 }
 
 /// <summary>Parses "pitch.pitch_range=1.0,mood.valence=1.5" from the model's artifacts.</summary>

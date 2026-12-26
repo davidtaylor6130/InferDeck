@@ -15,8 +15,9 @@ const AccessContext = createContext<DashboardAccessValue | null>(null);
 export const useDashboardAccess = () => useContext(AccessContext);
 
 export const DashboardAccess: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const remote = typeof window !== 'undefined' &&
-    !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname);
+  // A local address can still reach a gateway that sees a remote client, for example in Docker. Its 401 decides.
+  const [remote, setRemote] = useState(() => typeof window !== 'undefined' &&
+    !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname));
   const [phase, setPhase] = useState<AccessPhase>(remote ? 'checking' : 'ready');
   const [mounted, setMounted] = useState(!remote);
   const phaseRef = useRef(phase);
@@ -29,7 +30,11 @@ export const DashboardAccess: React.FC<{ children: React.ReactNode }> = ({ child
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const requireSignIn = useCallback(() => {
-    if (!remote || phaseRef.current !== 'ready') return;
+    if (!remote) {
+      setRemote(true);
+      return;
+    }
+    if (phaseRef.current !== 'ready') return;
     setPhase('required');
     setMessage('Sign in again to continue.');
   }, [remote]);

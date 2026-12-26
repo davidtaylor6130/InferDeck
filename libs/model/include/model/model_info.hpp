@@ -24,6 +24,7 @@ enum class ModelCompute {
     VulkanGpu,
     CudaGpu,
     RocmGpu,
+    MetalGpu,
     Mixed,
 };
 
@@ -32,6 +33,10 @@ enum class ResidencyPolicy {
     Managed,
     OnDemand,
 };
+
+/// Sets the compute of models that do not name one. The gateway sets it once at startup
+/// to the GPU backend it was compiled for.
+void set_default_model_compute(ModelCompute value);
 
 std::string to_string(ModelRole value);
 std::string to_string(ModelCompute value);

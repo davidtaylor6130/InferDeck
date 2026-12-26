@@ -1,6 +1,10 @@
 #include "ggml-vulkan.cpp"
 
-extern "C" GGML_BACKEND_API int inferdeck_ggml_vk_release_idle_cache()
+extern "C" {
+GGML_BACKEND_API int inferdeck_ggml_vk_release_idle_cache();
+}
+
+int inferdeck_ggml_vk_release_idle_cache()
 {
     int nReleasedDevices = 0;
     try

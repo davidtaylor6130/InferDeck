@@ -5,6 +5,7 @@
 #include "gateway/generation_session.hpp"
 #include "gateway/gpu_backend.hpp"
 #include "gateway/request_id.hpp"
+#include "gateway/request_security.hpp"
 #include "foundation/logging.hpp"
 
 #include <algorithm>
@@ -40,27 +41,6 @@ std::int64_t now_ms() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-constexpr std::size_t max_json_nesting = 128;
-
-bool json_nesting_exceeds(std::string_view text, std::size_t limit) {
-    std::size_t depth = 0;
-    bool in_string = false;
-    for (std::size_t index = 0; index < text.size(); ++index) {
-        const char value = text[index];
-        if (in_string) {
-            if (value == '\\') ++index;
-            else if (value == '"') in_string = false;
-        } else if (value == '"') {
-            in_string = true;
-        } else if (value == '[' || value == '{') {
-            if (++depth > limit) return true;
-        } else if ((value == ']' || value == '}') && depth > 0) {
-            --depth;
-        }
-    }
-    return false;
-}
-
 std::string fallback_error_code(int status) {
     if (status < 400) return {};
     if (status == 499) return "cancelled";
@@ -70,6 +50,12 @@ std::string fallback_error_code(int status) {
 }
 
 } // namespace
+
+int request_priority(const httplib::Request& req, const GatewayDeps& deps, int requested, bool public_access) {
+    if (deps.relayed && deps.relayed->priority) return *deps.relayed->priority;
+    return resolve_request_priority(deps.api_keys.get(), header_value(req, "Authorization"), requested,
+                                    public_access);
+}
 
 RequestObservation observe_request(const httplib::Request& req,
                                    const httplib::Response& resp,
@@ -90,6 +76,10 @@ RequestObservation observe_request(const httplib::Request& req,
             observation.api_key_id = key->id;
             observation.api_key_name = key->name;
         }
+    }
+    if (deps.relayed) {
+        observation.principal_class = "mesh_peer";
+        observation.api_key_name = deps.relayed->key_name;
     }
     observation.endpoint = req.path;
     observation.protocol_profile =
@@ -241,7 +231,8 @@ void record_request(const GatewayDeps& deps,
 foundation::Result<ResolvedModelName> resolve_model_name(
     const GatewayDeps& deps, const std::string& requested) {
     auto resolved = deps.coordinator.registry().resolve(
-        requested, [&deps](const std::string& name) { return deps.coordinator.is_ready(name); });
+        deps.relayed ? deps.relayed->model : requested,
+        [&deps](const std::string& name) { return deps.coordinator.is_ready(name); });
     if (!resolved) {
         return foundation::Err<ResolvedModelName>(resolved.error().code,
                                                   resolved.error().message);
@@ -440,7 +431,7 @@ bool require_json_media_type(const httplib::Request& req,
                     "Content-Type must be application/json");
         return false;
     }
-    if (json_nesting_exceeds(req.body, max_json_nesting)) {
+    if (json_too_deep(req.body)) {
         write_error(resp, 400, "invalid_request_error",
                     "request body is nested deeper than " +
                         std::to_string(max_json_nesting) + " levels");
@@ -465,6 +456,14 @@ void handle_models(const httplib::Request& req, httplib::Response& resp,
     for (const auto& alias : deps.coordinator.registry().aliases()) {
         data.push_back({
             {"id", alias.name},
+            {"object", "model"},
+            {"created", created},
+            {"owned_by", "inferdeck"},
+        });
+    }
+    for (const std::string& name : deps.peer_models ? deps.peer_models() : std::vector<std::string>{}) {
+        data.push_back({
+            {"id", name},
             {"object", "model"},
             {"created", created},
             {"owned_by", "inferdeck"},

@@ -39,6 +39,7 @@
 #include "llama.h"
 #include "ggml.h"
 #include "foundation/logging.hpp"
+#include "foundation/platform.hpp"
 #include "base64.hpp"
 #include "chat.h"
 #include "mtmd-helper.h"

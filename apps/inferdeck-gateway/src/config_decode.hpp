@@ -6,6 +6,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "config_mesh.hpp"
 #include "config_types.hpp"
 #include "config_validation.hpp"
 
@@ -94,6 +95,7 @@ inline GatewayConfig decode_config(const YAML::Node& root) {
         }
         if (store["hf_token"]) cfg.model_store_hf_token = store["hf_token"].as<std::string>();
     }
+    cfg.mesh = decode_mesh_config(root["mesh"]);
     if (root["default_model"]) {
         cfg.default_model = root["default_model"].as<std::string>();
     }
