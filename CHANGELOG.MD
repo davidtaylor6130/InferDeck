@@ -32,10 +32,19 @@ removed. Two model settings are now refused:
 - A Voices page plays each ZONOS3 voice and makes a new one from a file or a
   recording. Recording needs HTTPS or localhost.
 - The Health page shows which model uses how much of each graphics card.
+- `speech-to-text` and `text-to-speech` aliases in the example configuration, so
+  the model behind them can change without changing the apps.
 - ZONOS3 can speak with a voice made from a 5 to 60 second clip, through
   `/api/inferdeck/v1/voices`. Adding a voice requires a consent statement.
 
 ### Changed
+- No model is kept in memory permanently. `residency: always` is read as
+  `on_demand`: the model loads on first use and unloads after 10 idle minutes.
+- ZONOS3 accepts `default` and the OpenAI voice names, and speaks them with its
+  configured voice.
+- Long recordings are transcribed in 30-second pieces instead of 60, which is
+  faster with Parakeet. The example configuration adds Parakeet Ultra.
+- Model lists say "Runs on CPU" instead of a graphics card memory size.
 - The dashboard's Dictation section is now Dictation (speech to text) and Speech
   (text to speech), and LLM is called Text.
 - The dashboard's Archive action is replaced by moving the model to the NAS.
