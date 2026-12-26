@@ -28,7 +28,8 @@ speaker. The runtime rejects a projector without that slot.
 
 See `zonos3-mini` in `config/gateway.yml`.
 
-- `voice`: the configured voice name, in any letter case. Clients may also
+- `voice`: the configured voice name, in any letter case. `default` and the OpenAI
+  voice names, such as `alloy`, also use it. Clients may also
   send the ID of a [stored voice](#stored-voices).
 - `controls`: `set.name=dose` pairs separated by commas. Speaker controls
   change the embedding before it is projected. Hidden controls add one vector

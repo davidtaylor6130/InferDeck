@@ -1,12 +1,34 @@
 #pragma once
 
+#include <array>
+#include <cctype>
 #include <cstddef>
+#include <optional>
 #include <regex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace inferdeck::native_runtimes {
+
+/// <summary>
+/// The speaker number a multi-speaker model uses for an OpenAI voice name, in any letter case. Sherpa and ZONOS3 both
+/// accept these names, so a speech alias can move between them without changing its clients.
+/// </summary>
+inline std::optional<int> openai_voice_index(std::string voice)
+{
+    for (char& value : voice) value = static_cast<char>(std::tolower(static_cast<unsigned char>(value)));
+    static constexpr std::array<std::pair<std::string_view, int>, 13> names{{
+        {"alloy", 0}, {"ash", 2}, {"ballad", 1}, {"coral", 7}, {"echo", 3}, {"fable", 4}, {"nova", 5},
+        {"onyx", 0}, {"sage", 8}, {"shimmer", 6}, {"verse", 9}, {"marin", 10}, {"cedar", 11},
+    }};
+    for (const auto& [name, index] : names)
+    {
+        if (name == voice) return index;
+    }
+    return std::nullopt;
+}
 
 /// <summary>
 /// Splits text into pieces of at most limit bytes for a speech model with a

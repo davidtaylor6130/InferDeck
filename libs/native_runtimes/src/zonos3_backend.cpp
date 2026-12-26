@@ -310,12 +310,17 @@ public:
     }
 
 private:
+    /// <summary>True for the configured voice's own name, "default" and the OpenAI voice names.</summary>
     bool configured_voice(const std::string& voice) const
     {
-        return std::ranges::equal(voice, voice_, [](unsigned char left, unsigned char right)
+        const auto same = [&voice](std::string_view name)
         {
-            return std::tolower(left) == std::tolower(right);
-        });
+            return std::ranges::equal(voice, name, [](unsigned char left, unsigned char right)
+            {
+                return std::tolower(left) == std::tolower(right);
+            });
+        };
+        return same(voice_) || same("default") || openai_voice_index(voice).has_value();
     }
 
     /// <summary>The speaker row of an enrolled voice; any unknown name is an invalid argument.</summary>

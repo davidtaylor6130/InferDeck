@@ -1,6 +1,7 @@
 #include "model/fixed_backend.hpp"
 #include "model/imodel.hpp"
 #include "speech_audio.hpp"
+#include "speech_text.hpp"
 
 #include <sherpa-onnx/c-api/c-api.h>
 
@@ -63,15 +64,6 @@ foundation::Result<int> thread_count(const model::ModelInfo& info) {
 
 foundation::Result<int> speaker_id(std::string voice, int speakers) {
     voice = lower(std::move(voice));
-    static constexpr std::array openai_aliases{
-        std::pair{"alloy", 0},
-        std::pair{"ash", 2},     std::pair{"ballad", 1},
-        std::pair{"coral", 7},   std::pair{"echo", 3},
-        std::pair{"fable", 4},   std::pair{"nova", 5},
-        std::pair{"onyx", 0},    std::pair{"sage", 8},
-        std::pair{"shimmer", 6}, std::pair{"verse", 9},
-        std::pair{"marin", 10},  std::pair{"cedar", 11},
-    };
     static constexpr std::array legacy_aliases{
         std::pair{"default", 0},
         std::pair{"m1", 0},      std::pair{"m2", 1},
@@ -81,11 +73,8 @@ foundation::Result<int> speaker_id(std::string voice, int speakers) {
         std::pair{"f4", 8},      std::pair{"f5", 9},
     };
     int value = -1;
-    const auto openai_alias = std::find_if(
-        openai_aliases.begin(), openai_aliases.end(),
-        [&voice](const auto& item) { return item.first == voice; });
-    if (openai_alias != openai_aliases.end()) {
-        value = openai_alias->second < speakers ? openai_alias->second : 0;
+    if (const auto standard = openai_voice_index(voice)) {
+        value = *standard < speakers ? *standard : 0;
     } else {
         const auto legacy_alias = std::find_if(
             legacy_aliases.begin(), legacy_aliases.end(),

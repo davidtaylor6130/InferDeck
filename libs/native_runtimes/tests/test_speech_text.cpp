@@ -4,6 +4,7 @@
 
 #include "../src/speech_text.hpp"
 
+using inferdeck::native_runtimes::openai_voice_index;
 using inferdeck::native_runtimes::split_speech_text;
 
 TEST_CASE("speech text splits at sentences without losing or repeating words", "[speech]")
@@ -33,6 +34,14 @@ TEST_CASE("speech text splits at sentences without losing or repeating words", "
     CHECK(pieces[0] == "First one. Second one.");
     CHECK(pieces[1] == "Third");
     CHECK(split_speech_text(" \n ", 10).empty());
+}
+
+TEST_CASE("OpenAI voice names are known in any letter case", "[speech]")
+{
+    CHECK(openai_voice_index("alloy") == 0);
+    CHECK(openai_voice_index("Nova") == 5);
+    CHECK_FALSE(openai_voice_index("rupert-lively"));
+    CHECK_FALSE(openai_voice_index(""));
 }
 
 TEST_CASE("English amounts and times are rewritten into forms the speech template reads", "[speech]")
