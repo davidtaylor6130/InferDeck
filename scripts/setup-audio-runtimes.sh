@@ -15,9 +15,9 @@ sherpa_version="$(pin Version setup-sherpa-runtime.ps1)"
 header_checksum="$(pin HeaderSha256 setup-sherpa-runtime.ps1)"
 
 case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64) platform=linux-x64-shared checksum=1ef6741535f7af4d69e394fd440a807108036d26ed4f542660191019da5c0daa ;;
-    Linux-aarch64) platform=linux-aarch64-shared-cpu checksum=b54178420e9e6ff6c7f308b5f1cde827215b38393356ee0bd2b7595c648b330b ;;
-    Darwin-*) platform=osx-universal2-shared checksum=5cb77e97dabff363e9cb5a94e20b98de642fff7cb07b0062082ae254e1edfa4c ;;
+    Linux-x86_64) platform=linux-x64-shared checksum=941e4d2617bd6cc7a57c0b5db13d1066cecaf1972c500e885bbfd754d441f4d0 ;;
+    Linux-aarch64) platform=linux-aarch64-shared-cpu checksum=e17a7c8a8871863f7d6ea5521d33b1ac9700dbf5ee131772834fbe17a1eced4e ;;
+    Darwin-*) platform=osx-universal2-shared checksum=b1bc569a86bedb086561a3545eade4516387938b76c5ad28bbff092e61812e2a ;;
     *) echo "sherpa-onnx has no pinned package for $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
 
