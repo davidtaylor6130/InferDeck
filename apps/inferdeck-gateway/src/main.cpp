@@ -46,6 +46,7 @@
 #include "gateway/auth.hpp"
 #include "gateway/cors.hpp"
 #include "gateway/deadline_server.hpp"
+#include "gateway/inference_routes.hpp"
 #include "gateway/dashboard_routes.hpp"
 #include "gateway/config_repository.hpp"
 #include "gateway/gpu_backend.hpp"
@@ -542,82 +543,10 @@ int run_gateway(const fs::path& config_path) {
                          httplib::Response& resp) {
         handle_swap_cancel(req, resp, deps);
     }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::ChatCompletions).pattern),
-                wrap([&](const httplib::Request& req,
-                                                 httplib::Response& resp) {
-        handle_chat_completions(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::Embeddings).pattern),
-                wrap([&](const httplib::Request& req,
-                                           httplib::Response& resp) {
-        handle_embeddings(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::Responses).pattern),
-                wrap([&](const httplib::Request& req,
-                                          httplib::Response& resp) {
-        handle_responses(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::ImageGenerations).pattern),
-                wrap([&](const httplib::Request& req,
-                                                        httplib::Response& resp) {
-        handle_image_generations(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::AudioSpeech).pattern),
-                wrap([&](const httplib::Request& req,
-                                                   httplib::Response& resp) {
-        handle_audio_speech(req, resp, deps);
-    }));
-    server.Post(std::string(strict_openai_route(
-                    StrictOpenAIRoute::AudioTranscriptions).pattern),
-                wrap([&](const httplib::Request& req,
-                                                           httplib::Response& resp) {
-        handle_audio_transcriptions(req, resp, deps);
-    }));
-    server.Post(std::string(inferdeck_route(InferDeckRoute::VideoGenerations).pattern), wrap([&](const httplib::Request& req, httplib::Response& resp) { handle_video_generations(req, resp, deps); }));
-    server.Post(std::string(inferdeck_route(
-                    InferDeckRoute::MediaVideoGenerations).pattern),
-                wrap([&](const httplib::Request& req,
-                         httplib::Response& resp) {
-        handle_video_generations(req, resp, deps);
-    }));
-    server.Post(control_api_pattern("/audio/generations"),
-                wrap([&](const httplib::Request& req,
-                         httplib::Response& resp) {
-        handle_audio_generations(req, resp, deps);
-    }));
+    register_inference_routes(server, wrap, deps,
+                              cfg.openai_derivative_compatibility_enabled ? &derivative_deps : nullptr);
     register_media_control_routes(server, wrap, deps);
     register_decision_routes(server, wrap, deps);
-    if (cfg.openai_derivative_compatibility_enabled) {
-        server.Post(std::string(openai_derivative_route(
-                        OpenAIDerivativeRoute::ChatCompletions).pattern),
-                    wrap([&](const httplib::Request& req,
-                             httplib::Response& resp) {
-            handle_chat_completions(req, resp, derivative_deps);
-        }));
-        server.Post(std::string(openai_derivative_route(
-                        OpenAIDerivativeRoute::Responses).pattern),
-                    wrap([&](const httplib::Request& req,
-                             httplib::Response& resp) {
-            handle_responses(req, resp, derivative_deps);
-        }));
-        server.Post(std::string(openai_derivative_route(
-                        OpenAIDerivativeRoute::Embeddings).pattern),
-                    wrap([&](const httplib::Request& req,
-                             httplib::Response& resp) {
-            handle_embeddings(req, resp, derivative_deps);
-        }));
-        server.Post(std::string(openai_derivative_route(
-                        OpenAIDerivativeRoute::ImageGenerations).pattern),
-                    wrap([&](const httplib::Request& req,
-                             httplib::Response& resp) {
-            handle_image_generations(req, resp, derivative_deps);
-        }));
-    }
     server.Get(control_api_pattern("/metrics"),
                wrap([&](const httplib::Request&,
                         httplib::Response& resp) {

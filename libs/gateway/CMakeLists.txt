@@ -16,6 +16,7 @@ set(GATEWAY_SOURCES
     src/model_quantizer.cpp
     src/audio_decoder.cpp
     src/media_routes.cpp
+    src/inference_routes.cpp
     src/profile_benchmark.cpp
     src/profile_benchmark_scheduler.cpp
     src/config_repository.cpp
