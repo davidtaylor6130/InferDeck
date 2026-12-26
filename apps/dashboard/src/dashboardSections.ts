@@ -1,10 +1,11 @@
 import type { ModelInfo, MonthlyUsageRow, UsageRow } from './types';
 
-export const DASHBOARD_SECTIONS = ['llm', 'dictation', 'image', 'music', 'video', 'decision'] as const;
+export const DASHBOARD_SECTIONS = ['llm', 'dictation', 'speech', 'image', 'music', 'video', 'decision'] as const;
 export type DashboardSection = typeof DASHBOARD_SECTIONS[number];
 
 const DICTATION_MODALITIES = new Set(['audio_transcription', 'audio_speech']);
-const DICTATION_MODEL_NAME = /(?:^|[-_.])(sapi|whisper|parakeet|supertonic|speech|tts|stt|asr)(?:$|[-_.])/i;
+const DICTATION_MODEL_NAME = /(?:^|[-_.])(whisper|parakeet|stt|asr)(?:$|[-_.])/i;
+const SPEECH_MODEL_NAME = /(?:^|[-_.])(sapi|supertonic|zonos\d*|speech|tts)(?:$|[-_.])/i;
 const IMAGE_MODEL_NAME = /(?:^|[-_.])(stable[-_.]?diffusion|sdxl|flux|z[-_.]?image|imagegen)(?:$|[-_.])/i;
 const VIDEO_MODEL_NAME = /(?:^|[-_.])(ltx(?:[-_.]?video|[-_.]?[-0-9.]+)|video[-_.]?generation)(?:$|[-_.])/i;
 const DECISION_MODEL_NAME = /(?:^|[-_.])(jev[-_.]?style)(?:$|[-_.])/i;
@@ -22,7 +23,8 @@ export function modelBelongsToSection(
 }
 
 export function sectionForModality(modality?: string): DashboardSection {
-  if (DICTATION_MODALITIES.has(modality ?? '')) return 'dictation';
+  if (modality === 'audio_transcription') return 'dictation';
+  if (modality === 'audio_speech') return 'speech';
   if (modality === 'image') return 'image';
   if (modality === 'audio_generation') return 'music';
   if (modality === 'video' || modality === 'video_generation') return 'video';
@@ -55,12 +57,14 @@ function usageBelongsToSection(
     : modelNameLooksLikeSection(model) === section;
 }
 
+/** Speech in either direction: both kinds are priced per second or per character instead of per token. */
 export function modelNameLooksLikeDictation(model: string): boolean {
-  return DICTATION_MODEL_NAME.test(model);
+  return DICTATION_MODEL_NAME.test(model) || SPEECH_MODEL_NAME.test(model);
 }
 
 export function modelNameLooksLikeSection(model: string): DashboardSection {
   if (DICTATION_MODEL_NAME.test(model)) return 'dictation';
+  if (SPEECH_MODEL_NAME.test(model)) return 'speech';
   if (IMAGE_MODEL_NAME.test(model)) return 'image';
   if (MUSIC_MODEL_NAME.test(model)) return 'music';
   if (VIDEO_MODEL_NAME.test(model)) return 'video';
@@ -97,9 +101,10 @@ export function modalityLabel(modality?: string): string {
 
 export function sectionLabel(section: DashboardSection): string {
   if (section === 'dictation') return 'Dictation';
+  if (section === 'speech') return 'Speech';
   if (section === 'image') return 'Image';
   if (section === 'music') return 'Music';
   if (section === 'video') return 'Video';
   if (section === 'decision') return 'Decision';
-  return 'LLM';
+  return 'Text';
 }

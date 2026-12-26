@@ -234,7 +234,7 @@ void handle_audio_transcriptions(const httplib::Request& req, httplib::Response&
     int last_slot = -1;
     int chunks_started = 0;
     bool admission_failed = false;
-    auto result = transcribe_in_chunks(*decoded, 60, report,
+    auto result = transcribe_in_chunks(*decoded, 30, report,
         [&](const model::TranscriptionRequest& chunk, const std::function<bool(int)>& chunk_progress)
             -> foundation::Result<model::TranscriptionResult> {
             const bool later_chunk = chunks_started++ > 0;
@@ -254,9 +254,11 @@ void handle_audio_transcriptions(const httplib::Request& req, httplib::Response&
         const bool cancelled = job->cancelled->load() ||
             result.error().code == foundation::ErrorCode::Cancelled;
         const int status = cancelled ? 408 : status_for(result.error().code);
-        write_error(resp, status,
-                    admission_failed ? "transcription_admission_failed" : "transcription_failed",
-                    result.error().message);
+        if (!admission_failed || !write_if_offloaded(resp, deps, runtime_model)) {
+            write_error(resp, status,
+                        admission_failed ? "transcription_admission_failed" : "transcription_failed",
+                        result.error().message);
+        }
         record_media(deps, model_name, 0, cancelled ? 499 : status, last_slot,
                      input_audio_seconds, 0, observation);
         finish_job(job, cancelled ? "cancelled" : "failed");

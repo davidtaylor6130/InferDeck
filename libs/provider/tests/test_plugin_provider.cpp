@@ -251,6 +251,7 @@ TEST_CASE("The codec round-trips model settings and requests", "[provider][codec
     info.mtp_draft_tokens = 7;
     info.sampling.dry_multiplier = 0.5f;
     info.compute = model::ModelCompute::Cpu;
+    info.device = "RTX 2060";
     const auto decoded = provider::codec::decode_model_info(provider::codec::encode(info));
     REQUIRE(decoded);
     CHECK(decoded->n_batch == 64);
@@ -270,6 +271,7 @@ TEST_CASE("The codec round-trips model settings and requests", "[provider][codec
     CHECK(custom->max_batch_draft_tokens == 5);
     CHECK(decoded->sampling.dry_multiplier == 0.5f);
     CHECK(decoded->compute == model::ModelCompute::Cpu);
+    CHECK(decoded->device == "RTX 2060");
     CHECK(decoded->artifacts.at("key") == "value");
     CHECK_FALSE(decoded->n_ubatch);
 
@@ -339,6 +341,7 @@ TEST_CASE("Provider errors and bad libraries are reported, not thrown", "[provid
 
 TEST_CASE("Fatal device errors are recognised strictly", "[provider][health]") {
     CHECK(provider::is_fatal_device_error("vk::DeviceLostError: ErrorDeviceLost"));
+    CHECK(provider::is_fatal_device_error("vk::Queue::submit: ErrorDeviceLost"));
     CHECK(provider::is_fatal_device_error("DXGI_ERROR_DEVICE_HUNG"));
     CHECK(provider::is_fatal_device_error("DXGI_ERROR_DEVICE_REMOVED"));
     CHECK(provider::is_fatal_device_error("hipErrorLaunchFailure"));

@@ -41,7 +41,8 @@ const bucket = (model: string): MonthlyUsageRow => ({
 describe('dashboard section data boundaries', () => {
   it('separates every division by declared modality', () => {
     expect(modelsForSection(models, 'llm').map(model => model.id)).toEqual(['qwen']);
-    expect(modelsForSection(models, 'dictation').map(model => model.id)).toEqual(['parakeet', 'supertonic']);
+    expect(modelsForSection(models, 'dictation').map(model => model.id)).toEqual(['parakeet']);
+    expect(modelsForSection(models, 'speech').map(model => model.id)).toEqual(['supertonic']);
     expect(modelsForSection(models, 'image').map(model => model.id)).toEqual(['stable-diffusion']);
     expect(modelsForSection(models, 'music').map(model => model.id)).toEqual(['ace-step']);
     expect(modelsForSection(models, 'decision').map(model => model.id)).toEqual(['jev-style-0.8b']);
@@ -52,20 +53,20 @@ describe('dashboard section data boundaries', () => {
     const buckets = [bucket('qwen'), bucket('parakeet'), bucket('supertonic'), bucket('stable-diffusion'), bucket('ace-step')];
 
     expect(usageForSection(rows, models, 'llm').map(row => row.model)).toEqual(['qwen']);
-    expect(usageForSection(rows, models, 'dictation').map(row => row.model)).toEqual(['parakeet', 'supertonic']);
+    expect(usageForSection(rows, models, 'dictation').map(row => row.model)).toEqual(['parakeet']);
     expect(usageForSection(rows, models, 'image').map(row => row.model)).toEqual(['stable-diffusion']);
     expect(usageForSection(rows, models, 'music').map(row => row.model)).toEqual(['ace-step']);
-    expect(bucketUsageForSection(buckets, models, 'dictation').map(row => row.model)).toEqual(['parakeet', 'supertonic']);
+    expect(bucketUsageForSection(buckets, models, 'speech').map(row => row.model)).toEqual(['supertonic']);
     expect(bucketUsageForSection(buckets, models, 'image').map(row => row.model)).toEqual(['stable-diffusion']);
     expect(bucketUsageForSection(buckets, models, 'music').map(row => row.model)).toEqual(['ace-step']);
   });
 
-  it('keeps retired LLMs in LLM usage and historical SAPI or Whisper in Dictation', () => {
+  it('keeps retired LLMs in LLM usage and historical Whisper in Dictation and SAPI in Speech', () => {
     expect(usageForSection([usage('retired-model')], models, 'llm')).toHaveLength(1);
     expect(usageForSection([usage('retired-model')], models, 'dictation')).toHaveLength(0);
     expect(usageForSection([usage('whisper-base-en')], models, 'llm')).toHaveLength(0);
     expect(usageForSection([usage('whisper-base-en')], models, 'dictation')).toHaveLength(1);
-    expect(usageForSection([usage('windows-sapi')], models, 'dictation')).toHaveLength(1);
+    expect(usageForSection([usage('windows-sapi')], models, 'speech')).toHaveLength(1);
     expect(usageForSection([usage('stable-diffusion-xl')], models, 'image')).toHaveLength(1);
     expect(usageForSection([usage('flux-dev')], models, 'image')).toHaveLength(1);
     expect(usageForSection([usage('ace-step-v1.5')], models, 'music')).toHaveLength(1);

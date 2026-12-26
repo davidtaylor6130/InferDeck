@@ -83,6 +83,15 @@ inline GatewayConfig decode_config(const YAML::Node& root) {
         const auto& store = root["model_store"];
         if (store["root"]) cfg.model_store_root = store["root"].as<std::string>();
         if (store["archive_root"]) cfg.model_store_archive_root = store["archive_root"].as<std::string>();
+        if (store["offload_root"] && !store["offload_root"].IsNull()) {
+            cfg.model_store_offload_root = store["offload_root"].as<std::string>();
+        }
+        if (store["offload_username"] && !store["offload_username"].IsNull()) {
+            cfg.model_store_offload_username = store["offload_username"].as<std::string>();
+        }
+        if (store["offload_password"] && !store["offload_password"].IsNull()) {
+            cfg.model_store_offload_password = store["offload_password"].as<std::string>();
+        }
         if (store["hf_token"]) cfg.model_store_hf_token = store["hf_token"].as<std::string>();
     }
     if (root["default_model"]) {
@@ -192,6 +201,7 @@ inline GatewayConfig decode_config(const YAML::Node& root) {
                     m["eviction_eligible"].as<bool>();
                 info.resource_metadata_explicit = true;
             }
+            if (m["device"]) info.device = m["device"].as<std::string>();
             info.vram_required_mb =
                 m["vram_required_mb"] ? m["vram_required_mb"].as<int>() : 0;
             info.vram_fixed_mb = m["vram_fixed_mb"] ? m["vram_fixed_mb"].as<int>() : 0;

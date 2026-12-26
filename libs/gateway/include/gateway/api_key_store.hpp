@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -12,6 +13,9 @@
 namespace inferdeck::gateway {
 
 inline constexpr int public_request_priority = -999999;
+
+/// <summary>Cryptographically random bytes as lowercase hex.</summary>
+foundation::Result<std::string> random_hex(std::size_t bytes);
 
 struct ApiKeyRecord {
     std::string id;

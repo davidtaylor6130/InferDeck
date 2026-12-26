@@ -27,6 +27,8 @@ Result<std::uint64_t> ModelStore::quantize(
         return Err<std::uint64_t>(ErrorCode::InvalidArgument,
                                   "threads must be between 0 and 64");
     }
+    if (in_transfer(source_model) || is_offloaded(source_model))
+        return Err<std::uint64_t>(ErrorCode::Unavailable, "model is on the NAS or moving, bring it back first");
     reap_completed_workers();
     nlohmann::json source_entry;
     {

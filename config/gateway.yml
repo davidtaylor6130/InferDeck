@@ -104,6 +104,12 @@ model_aliases:
     target: qwen2.5-0.5b-instruct
     required_context_size: 4096
     required_capabilities: [chat_completions, responses]
+  - name: speech-to-text
+    target: parakeet-tdt-0.6b-ultra
+    required_capabilities: [audio_transcription]
+  - name: text-to-speech
+    target: supertonic-3
+    required_capabilities: [audio_speech]
 
 model_registry:
   - name: "stable-diffusion-v1-5-fp16"
@@ -153,6 +159,45 @@ model_registry:
       voice_style: "C:/InferDeck/models/tts/supertonic-3/voice.bin"
       provider: "cpu"
       num_threads: "4"
+
+  - name: "zonos3-mini"
+    family: "zonos3"
+    runtime: "zonos3"
+    modality: "audio_speech"
+    capabilities:
+      - "audio_speech"
+    n_slots: 1
+    min_slots: 1
+    vram_required_mb: 2000
+    artifacts:
+      voice: "rupert-lively"
+      model: "C:/InferDeck/models/tts/zonos3-mini/ZONOS3-Mini-Q8_0.gguf"
+      projector: "C:/InferDeck/models/tts/zonos3-mini/zonos3-mini-projector-F16.gguf"
+      speaker_embedding: "C:/InferDeck/models/tts/zonos3-mini/Rupert_en-British_M_1.embedding.npy"
+      steering: "C:/InferDeck/models/tts/zonos3-mini/steer.gguf"
+      speaker_encoder: "C:/InferDeck/models/tts/zonos3-mini/mmproj-ZONOS3-Mini-F32.gguf"
+      voices: "C:/InferDeck/data/voices"
+      controls: "pitch.pitch_range=1.0,delivery.conversational=2.0,expressive.expressive=3.0,mood.valence=1.5,mood.arousal=1.5"
+      language: "en_gb"
+      seed: "7"
+
+  - name: "parakeet-tdt-0.6b-ultra"
+    family: "parakeet"
+    runtime: "sherpa_onnx"
+    modality: "audio_transcription"
+    capabilities:
+      - "audio_transcription"
+    n_slots: 1
+    min_slots: 1
+    vram_required_mb: 0
+    artifacts:
+      encoder: "C:/InferDeck/models/stt/parakeet-tdt-0.6b-ultra/encoder.int8.onnx"
+      decoder: "C:/InferDeck/models/stt/parakeet-tdt-0.6b-ultra/decoder.int8.onnx"
+      joiner: "C:/InferDeck/models/stt/parakeet-tdt-0.6b-ultra/joiner.int8.onnx"
+      tokens: "C:/InferDeck/models/stt/parakeet-tdt-0.6b-ultra/tokens.txt"
+      model_type: "nemo_transducer"
+      provider: "cpu"
+      num_threads: "8"
 
   - name: "parakeet-tdt-0.6b-v3"
     family: "parakeet"
@@ -304,11 +349,11 @@ model_registry:
     n_gpu_layers: 0
     role: helper
     compute: cpu
-    residency: always
+    residency: on_demand
     admission_pool: helper
     concurrency_limit: 1
     memory_required_mb: 2048
-    eviction_eligible: false
+    eviction_eligible: true
     has_vision: false
     # Qwen2.5 recommended generation config: temp 0.7, top_p 0.8, top_k 20,
     # repetition_penalty 1.05.

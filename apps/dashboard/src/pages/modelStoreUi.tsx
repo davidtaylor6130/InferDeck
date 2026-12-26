@@ -6,7 +6,7 @@ import type { DashboardSection } from '../dashboardSections';
 export const storeInputClass = 'min-h-10 px-2.5 text-sm text-text-primary sm:min-h-8';
 export type StoreTab = 'discover' | 'downloads' | 'installed';
 export type CatalogueSort = 'trending' | 'downloads' | 'likes' | 'recent';
-export type ServerSortKey = 'name' | 'type' | 'configured' | 'runtime' | 'size';
+export type ServerSortKey = 'name' | 'type' | 'configured' | 'runtime' | 'used' | 'size';
 
 export const storeScope: Record<DashboardSection, {
   runtime: string;
@@ -15,6 +15,7 @@ export const storeScope: Record<DashboardSection, {
 }> = {
   llm: { runtime: 'llama_cpp', modality: 'text', runtimeLabel: 'llama.cpp / GGUF' },
   dictation: { runtime: 'whisper_cpp', modality: 'audio_transcription', runtimeLabel: 'whisper.cpp' },
+  speech: { runtime: 'sherpa_onnx', modality: 'audio_speech', runtimeLabel: 'sherpa-onnx' },
   image: { runtime: 'stable_diffusion_cpp', modality: 'image', runtimeLabel: 'Stable Diffusion / stable-diffusion.cpp' },
   music: { runtime: 'ace_step_cpp', modality: 'audio_generation', runtimeLabel: 'ACE-Step C++' },
   video: { runtime: 'ltx_video_cpp', modality: 'video', runtimeLabel: 'LTX video' },
@@ -23,7 +24,8 @@ export const storeScope: Record<DashboardSection, {
 
 export const storeSearchPlaceholder: Record<DashboardSection, string> = {
   llm: 'Search language models',
-  dictation: 'Search speech models',
+  dictation: 'Search speech to text models',
+  speech: 'Search voices and text to speech models',
   image: 'Search image generation models',
   music: 'Search music generation models',
   video: 'Search video generation models',
@@ -53,7 +55,7 @@ export const ArtifactFit: React.FC<{
   estimatedVramMb: number;
   vramTotalMb: number;
 }> = ({ section, estimatedVramMb, vramTotalMb }) => {
-  if (section === 'dictation') return <Badge label="CPU-friendly" tone="good" />;
+  if (section === 'dictation' || section === 'speech') return <Badge label="CPU-friendly" tone="good" />;
   if (!vramTotalMb) {
     return <Badge label={`${estimatedVramMb.toLocaleString()} MB / verify profile`} tone="warn" />;
   }

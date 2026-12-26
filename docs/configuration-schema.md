@@ -69,6 +69,8 @@ speculative:
 ```
 
 - `mtp` drafts from the target GGUF's own MTP head; `draft_model` is rejected.
+- On `radiance`, the `dflash2` drafter is inside the `.rad` file and
+  `draft_model` is rejected. The next entry is about `llama_cpp`.
 - `dflash` and `dflash2` load a separate block-diffusion drafter trained for
   the target. `draft_model` is required and must exist. The runtime clamps
   `draft_tokens` to the drafter's trained block size (block 8 drafts at most 7).
@@ -112,11 +114,57 @@ On this GPU a target verification batch of five or more tokens costs about
 twice a four-token batch, so `draft_tokens: 3` is fastest here even though the
 drafter's upstream recommendation is 7. Measure before raising it.
 
+## Choosing a graphics card
+
+With several cards, InferDeck chooses one each time it loads a model:
+
+1. A card with room for it. The smallest one wins, so the large card stays free
+   for large models.
+2. Otherwise the card whose models to clear have been unused the longest.
+3. Otherwise it waits for a busy card.
+
+A model that fits no card is refused, and nothing is unloaded for it. When a card
+is removed, models use the ones that are left. If a model fails to load on a
+smaller card, the next card is tried and the failed one is avoided for that model
+for 10 minutes. `radiance` and `ace_step_cpp` always use the largest card.
+
+To override this, set `device` to part of a card's name, ignoring case. The
+setting is ignored while that card is not fitted:
+
+```yaml
+  - name: jev-style-2b
+    runtime: jev_style
+    device: "RTX 2060"
+```
+
+`GET /api/inferdeck/v1/status` lists the card names under `hardware.gpus`. A
+model is never spread over several cards. Each card has its own memory
+accounting, so loading a model on one card never shrinks or unloads a model on
+another. `gateway.vram_budget_mb` applies to the largest card, up to its size; the others use
+their full size. `vram_safety_margin_mb` is kept free on every card.
+`GET /api/inferdeck/v1/swap/status` reports the card of each loaded model as `gpu`.
+
+`device` works with `llama_cpp`, `jev_style`, `zonos3`,
+`stable_diffusion_cpp`, `ltx_video_cpp`, `ace_step_cpp` and `whisper_cpp`. It is
+rejected for `radiance`, `sherpa_onnx`, `windows_sapi` and CPU models. In an
+image or video `backend` setting, a Vulkan device number is replaced by the
+chosen card; set `device` instead. Loaded ACE-Step music models must share one
+card.
+
+With Vulkan, ggml keeps its transfer buffers in system memory through the first
+card it lists. Models on another card work, but copy data more slowly. If the
+main card is listed second, set `GGML_VK_VISIBLE_DEVICES=1,0` for the gateway.
+
 ## Co-residency and alias fallbacks
 
 When a request needs a model that does not fit beside the resident ones, the
-coordinator frees memory in this order: idle context reclamation, calibrated
-slot reduction, then eviction. Context reclamation applies to a resident
+coordinator first reclaims idle context. If that is not enough it goes through
+the idle models, least recently used first. A model whose slots can shrink far
+enough (`vram_fixed_mb` and `vram_per_slot_mb` set, down to `min_slots`) keeps
+as many slots as fit; otherwise it is unloaded. A step that turns out to be
+unnecessary is skipped. No model is shrunk or unloaded when that cannot free
+enough memory, although idle context may already have been reclaimed.
+Shrinking reloads the model and clears its prompt cache. Context reclamation applies to a resident
 llama.cpp model with `kv_unified: true`, `context_pool_auto: true` and
 `context_pool_size: 0`. It rebuilds that model's KV pool smaller without
 unloading its weights, down to one request's `context_size`, so the incoming
@@ -129,7 +177,7 @@ is its borrower. When a request for the lender needs more context than its
 reduced pool holds, the coordinator evicts its idle borrowers and rebuilds the
 pool at full size, again without reloading weights. If a borrower is still
 running, the lender's request waits and retries when that work ends. A model
-marked `residency: always` or `eviction_eligible: false` is never evicted for a
+marked `eviction_eligible: false` is never evicted for a
 restore. Models without `context_pool_auto` keep the previous behaviour and are
 evicted when the incoming model does not fit.
 
@@ -211,9 +259,47 @@ All operations use one `ConfigRepository` transaction lock. Alias and model
 registry mutations execute inside that transaction, so concurrent config,
 alias, unregister, and reset requests cannot overwrite one another.
 
+## Model offload
+
+`model_store.offload_root` is the NAS folder that the owner can move model files
+to. Empty or absent turns the feature off; a set value must be an absolute path.
+Startup does not wait for it.
+
+Use a UNC name (`\\server\share\folder`), not a mapped drive letter. The
+`InferDeck` service runs as LocalSystem, which signs in to a share as the
+computer account. If the share needs an account, set
+`model_store.offload_username` and `model_store.offload_password`; the gateway
+logs on with them before a transfer or a reachability check when the share is
+not connected.
+
+`POST /api/inferdeck/v1/model-store/nas` with `{"root", "username", "password"}`
+sets all three. It writes, reads back, renames and deletes a probe file first,
+returns 409 `nas_unavailable` with the reason when that fails, then saves the
+active profile and applies the values without a reload. An empty `root` turns
+offload off. Changing or removing the folder is refused while a move is running
+or any model is on the NAS; the login can always be changed.
+
+A transfer that fails because the NAS, network or disk is unavailable or full shows
+`waiting` and is retried after 5 seconds, doubling to at most 5 minutes, until it
+works or is cancelled. A damaged NAS copy, or a different file already on the
+NAS, ends as `failed`. A copy keeps `<destination>.partial` and continues from it
+(16 MB before its end); only cancelling removes it. Unfinished transfers are kept
+in `<model_store.root>/transfers.json` and queued again at the next start.
+
+Default and loaded models can be moved. A loaded model serves requests during the
+copy and is unloaded when its local files are deleted; while it still has running
+requests the transfer waits. A default model that is on the NAS is not preloaded.
+
+The NAS is an archive only. Models never run from it, and nothing moves on its
+own. Files are mirrored by source path (`E:\InferDeck\models\a.gguf` becomes
+`<offload_root>\E\InferDeck\models\a.gguf`). `<model_store.root>/offloaded.json`
+records each moved file, its NAS path, size and SHA-256. If that ledger is lost,
+copy the files back by hand from the mirrored folders.
+
 ## Secrets
 
-`auth.token`, `control.token`, and `model_store.hf_token` are returned as
+`auth.token`, `control.token`, `model_store.hf_token` and
+`model_store.offload_password` are returned as
 `__INFERDECK_SECRET__`. Saving the masked document restores the corresponding
 persisted values inside `ConfigRepository` before validation. Secret handling
 preserves surrounding YAML and comments.

@@ -14,6 +14,7 @@ namespace inferdeck::gateway {
 
 inline constexpr std::size_t json_body_limit = 16ULL * 1024ULL * 1024ULL;
 inline constexpr std::size_t control_body_limit = 2ULL * 1024ULL * 1024ULL;
+inline constexpr std::size_t voice_body_limit = 11ULL * 1024ULL * 1024ULL;
 inline constexpr std::size_t default_audio_body_limit = 200ULL * 1024ULL * 1024ULL;
 inline constexpr auto server_read_timeout = std::chrono::seconds{30};
 inline constexpr auto server_request_read_deadline = std::chrono::seconds{30};
@@ -56,11 +57,15 @@ inline RequestPolicy request_policy(std::string_view method,
         path == "/api/inferdeck/v1/media/images/edits") {
         return {json_body_limit, ContentPolicy::Multipart, false, false};
     }
+    if (method == "POST" && path == "/api/inferdeck/v1/voices") {
+        return {voice_body_limit, ContentPolicy::Multipart, true, false};
+    }
     if (path == "/api/inferdeck/v1/video/generations") {
         return {json_body_limit, ContentPolicy::Json, false};
     }
     if (path == "/api/inferdeck/v1/media/images/generations" ||
-        path == "/api/inferdeck/v1/media/decisions") {
+        path == "/api/inferdeck/v1/media/decisions" ||
+        path == "/api/inferdeck/v1/media/speech") {
         return {json_body_limit, ContentPolicy::Json, control_write};
     }
     if (path.starts_with("/api/")) {

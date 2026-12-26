@@ -210,6 +210,18 @@ foundation::Result<ConfigCommit> ConfigRepository::reset_active(
     return foundation::Ok(ConfigCommit{current->base_revision, removed});
 }
 
+void ConfigRepository::mark_applied(const std::string& before, const std::string& after) {
+    std::lock_guard lock(mutex_);
+    const auto found = applied_.find(before);
+    applied_[after] = found == applied_.end() ? before : found->second;
+}
+
+bool ConfigRepository::is_running(const std::string& revision, const std::string& started_with) const {
+    std::lock_guard lock(mutex_);
+    const auto found = applied_.find(revision);
+    return revision == started_with || (found != applied_.end() && found->second == started_with);
+}
+
 foundation::Result<ConfigCommit> ConfigRepository::transact_active(
     const std::string& expected_revision, ActiveTransform transform,
     Rollback rollback, ReloadPolicy reload_policy) {

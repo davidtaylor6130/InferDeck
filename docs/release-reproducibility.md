@@ -16,16 +16,17 @@ The Windows release environment is pinned to:
   against SHA-256
   `48b132169b64fe65cdb0f20970195335a65354e73f1ea5373032c2a8bbad4297`;
 - vcpkg baseline `77df67cfff9c12ccfdb52284e07c87c75092f723`;
-- llama.cpp submodule `a4e5552dbbb8128d5a3335b7dafba40a45a24eac` (upstream
-  master, 2026-12-04);
+- llama.cpp submodule `7b923e60af99239b876f33c192b736623ab573cf` (upstream
+  v1.2.0, 2026-12-16), which downloads its own shader compiler sources during
+  the build and checks them against SHA-256 values in the submodule;
 - Vulkan-Headers submodule `015e25c3c91b70eb1a754d36fb14c4ba6ad9b0b9`;
 - stable-diffusion.cpp submodule `01c463a223203f374f70b2a0aa83c1301cdbcaae`,
   built against llama.cpp's ggml (`SD_USE_UPSTREAM_GGML=ON`);
-- acestep.cpp submodule `973517be024ff8b6bbd50e0adc9e308ab2ed71b3`;
-- sherpa-onnx `v1.13.2` Windows shared runtime archive, SHA-256
-  `e1f9b7e6b17aec5a56ea1180ffd915a42eef86c7abf7a0749ddc530e0e0831e4`,
+- acestep.cpp submodule `dea01b490beb0a58dfd6d4b8d37bfb8392236176`;
+- sherpa-onnx `v2.0.4` Windows shared runtime archive, SHA-256
+  `02b6a651f12fbddab0264a5cacc91a99507e591e0407de3c3a136495797bb838`,
   plus its pinned C API header, SHA-256
-  `437b1279047877167d8fadc74a60d47f3df514d703fdac1c1b6851da9bc2fdb4`;
+  `584fab7e0a2e5efc2655fcf181f5949bf2fb506fbec0994c042cdf57b3ed277b`;
 - immutable commit SHAs for every GitHub Action.
 
 `VULKAN_SDK` or `INFERDECK_VULKAN_SDK_ROOT` must identify the exact pinned SDK

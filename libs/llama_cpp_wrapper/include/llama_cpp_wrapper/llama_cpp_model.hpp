@@ -201,6 +201,8 @@ private:
   inferdeck::foundation::Result<void> drain_task(SlotTask& task, const OnToken& on_token);
 
   inferdeck::model::ModelInfo info_;
+  /// <summary>Null-terminated device list for llama.cpp; empty until load picks a card.</summary>
+  std::array<ggml_backend_dev_t, 2> gpu_devices_{};
   const int configured_slots_{info_.n_slots};
   LlamaCppConfig cfg_;
   std::atomic<bool> loaded_{false};

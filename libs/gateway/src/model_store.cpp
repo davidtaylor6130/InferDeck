@@ -9,9 +9,12 @@
 #include <cctype>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <optional>
+#include <random>
+#include <regex>
 #include <stdexcept>
 #include <sstream>
 #include <unordered_set>
@@ -22,6 +25,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winnetwk.h>
+#pragma comment(lib, "mpr.lib")
 #include <winhttp.h>
 #include <bcrypt.h>
 #endif
@@ -186,6 +191,7 @@ std::string infer_runtime(const std::string& filename, const std::string& pipeli
     const std::string name = lower(filename);
     const std::string tag = lower(pipeline);
     const std::string searchable = lower(filename + " " + pipeline + " " + context);
+    if (name.ends_with(".rad")) return "radiance";
     if (searchable.find("jev-style") != std::string::npos) return "jev_style";
     if (searchable.find("ltx-2.3") != std::string::npos || searchable.find("ltx2.3") != std::string::npos) return "ltx_video_cpp";
     if (searchable.find("ace-step") != std::string::npos ||
@@ -624,46 +630,97 @@ bool rename_needs_copy(const std::error_code& error,
     return error == std::errc::cross_device_link;
 }
 
-Result<void> verify_artifact_copy(const std::filesystem::path& source,
-                                  const std::filesystem::path& copy) {
-    const auto verify_file = [](const std::filesystem::path& original,
-                                const std::filesystem::path& copied) -> Result<void> {
-        std::error_code error;
-        const auto original_size = std::filesystem::file_size(original, error);
-        if (error) return Err<void>(ErrorCode::IoError, error.message());
-        const auto copied_size = std::filesystem::file_size(copied, error);
-        if (error || copied_size != original_size) {
-            return Err<void>(ErrorCode::IoError,
-                             "archive copy is incomplete: " + original.filename().string());
-        }
-        const auto expected = sha256_file(original);
-        if (!expected) return Err<void>(expected.error().code, expected.error().message);
-        const auto actual = sha256_file(copied);
-        if (!actual) return Err<void>(actual.error().code, actual.error().message);
-        if (*expected != *actual) {
-            return Err<void>(ErrorCode::IoError,
-                             "archive copy does not match: " + original.filename().string());
-        }
-        return Ok();
-    };
-    std::error_code error;
-    if (std::filesystem::is_regular_file(source, error)) return verify_file(source, copy);
-    std::filesystem::recursive_directory_iterator iterator(source, error);
-    const std::filesystem::recursive_directory_iterator end;
-    for (; !error && iterator != end; iterator.increment(error)) {
-        const auto type = iterator->symlink_status(error).type();
-        if (error) break;
-        if (type == std::filesystem::file_type::directory) continue;
-        if (type != std::filesystem::file_type::regular) {
-            return Err<void>(ErrorCode::InvalidArgument,
-                             "model folder contains a link and cannot be archived to another drive");
-        }
-        const auto verified = verify_file(
-            iterator->path(), copy / iterator->path().lexically_relative(source));
-        if (!verified) return verified;
+#ifdef _WIN32
+struct FileHandle {
+    HANDLE value;
+    ~FileHandle() { close(); }
+    void close() {
+        if (value != INVALID_HANDLE_VALUE) CloseHandle(value);
+        value = INVALID_HANDLE_VALUE;
     }
-    if (error) return Err<void>(ErrorCode::IoError, error.message());
-    return Ok();
+};
+
+constexpr DWORD kCopyChunk = 4 * 1024 * 1024;
+/// <summary>How much a copy writes between flushes, and so the most that a lost connection can leave unwritten.</summary>
+constexpr std::uint64_t kFlushInterval = 64ULL * 1024 * 1024;
+
+/// <summary>Adds up to limit bytes of input to hash, writing each chunk to output when there is one.
+/// Output is flushed every kFlushInterval. Returns the bytes read.</summary>
+Result<std::uint64_t> pump_handle(HANDLE input, HANDLE output,
+                                  const std::filesystem::path& name,
+                                  const std::shared_ptr<std::atomic<bool>>& cancelled,
+                                  const std::function<void(std::uint64_t)>& progress,
+                                  foundation::Sha256& hash,
+                                  std::uint64_t limit = std::numeric_limits<std::uint64_t>::max()) {
+    // VirtualAlloc memory is page aligned, which unbuffered reads require.
+    const std::unique_ptr<void, void (*)(void*)> buffer(
+        VirtualAlloc(nullptr, kCopyChunk, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE),
+        [](void* memory) { VirtualFree(memory, 0, MEM_RELEASE); });
+    if (!buffer) return Err<std::uint64_t>(ErrorCode::Internal, "cannot allocate the copy buffer");
+    std::uint64_t total = 0;
+    while (total < limit) {
+        if (cancelled && cancelled->load()) return Err<std::uint64_t>(ErrorCode::Cancelled, "cancelled");
+        const DWORD wanted = static_cast<DWORD>(std::min<std::uint64_t>(kCopyChunk, limit - total));
+        DWORD read = 0;
+        if (!ReadFile(input, buffer.get(), wanted, &read, nullptr)) {
+            return Err<std::uint64_t>(ErrorCode::IoError, "cannot read " + name.string() +
+                                      " (Windows error " + std::to_string(GetLastError()) + ")");
+        }
+        if (read == 0) break;
+        hash.update(buffer.get(), read);
+        DWORD written = 0;
+        if (output != INVALID_HANDLE_VALUE &&
+            (!WriteFile(output, buffer.get(), read, &written, nullptr) || written != read ||
+             ((total + read) % kFlushInterval == 0 && !FlushFileBuffers(output)))) {
+            return Err<std::uint64_t>(ErrorCode::IoError, "cannot write the copy of " + name.string() +
+                                      " (Windows error " + std::to_string(GetLastError()) + ")");
+        }
+        total += read;
+        if (progress) progress(read);
+        // A short read is the end; an unbuffered handle rejects a read from an unaligned offset.
+        if (read < wanted) break;
+    }
+    return Ok(total);
+}
+
+/// <summary>SHA-256 of everything input still holds.</summary>
+Result<std::string> hash_handle(HANDLE input, const std::filesystem::path& name,
+                                const std::shared_ptr<std::atomic<bool>>& cancelled,
+                                const std::function<void(std::uint64_t)>& progress) {
+    foundation::Sha256 hash;
+    const auto read = pump_handle(input, INVALID_HANDLE_VALUE, name, cancelled, progress, hash);
+    if (!read) return Err<std::string>(read.error().code, read.error().message);
+    return hash.finish();
+}
+
+bool seek_to(HANDLE file, std::uint64_t offset) {
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    return SetFilePointerEx(file, position, nullptr, FILE_BEGIN) != 0;
+}
+
+/// <summary>Where a copy continues: the last whole chunk that fits, stepped back by what may not have been flushed.</summary>
+std::uint64_t resume_offset(std::uint64_t size) {
+    const std::uint64_t whole = size / kCopyChunk * kCopyChunk;
+    return whole > kFlushInterval ? whole - kFlushInterval : 0;
+}
+#endif
+
+/// <summary>SHA-256 read from the device, so a copy on a share is not answered by the local cache.</summary>
+Result<std::string> hash_file_uncached(const std::filesystem::path& path,
+                                       const std::shared_ptr<std::atomic<bool>>& cancelled,
+                                       const std::function<void(std::uint64_t)>& progress) {
+#ifdef _WIN32
+    const FileHandle input{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                       FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
+    if (input.value == INVALID_HANDLE_VALUE) {
+        return Err<std::string>(ErrorCode::IoError, "cannot open " + path.string());
+    }
+    return hash_handle(input.value, path, cancelled, progress);
+#else
+    (void)progress;
+    return sha256_file(path, cancelled);
+#endif
 }
 
 Result<void> create_confined_directory(
@@ -696,6 +753,107 @@ Result<void> create_confined_directory(
 
 }
 
+Result<std::string> copy_verified(const std::filesystem::path& source,
+                                  const std::filesystem::path& destination,
+                                  const std::string& expected_sha256,
+                                  const std::shared_ptr<std::atomic<bool>>& cancelled,
+                                  const std::function<void(std::uint64_t)>& progress,
+                                  CopyResume resume,
+                                  const std::function<void(std::uint64_t)>& resumed) {
+#ifdef _WIN32
+    auto partial = destination;
+    partial += ".partial";
+    std::error_code error;
+    if (std::filesystem::exists(destination, error)) {
+        return Err<std::string>(ErrorCode::AlreadyExists, "destination already exists: " + destination.string());
+    }
+    const bool keep = resume != CopyResume::None;
+    const auto remove_partial = [&partial] {
+        std::error_code ignored;
+        std::filesystem::remove(partial, ignored);
+    };
+    // A resumable copy keeps its partial when something fails, so the next attempt continues from it.
+    const auto fail = [&](ErrorCode code, const std::string& message) {
+        if (!keep) remove_partial();
+        return Err<std::string>(code, message);
+    };
+    // A prefix read back from the partial proves nothing without a hash to compare the result with.
+    bool from_zero = !keep || (resume == CopyResume::FromPartial && expected_sha256.empty());
+    while (true) {
+        FileHandle input{CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
+        LARGE_INTEGER source_size{};
+        if (input.value == INVALID_HANDLE_VALUE || !GetFileSizeEx(input.value, &source_size)) {
+            return Err<std::string>(ErrorCode::IoError, "cannot open " + source.string());
+        }
+        // Not written through: many NAS drives then commit every write to disk, which takes about a second each.
+        // The regular flush keeps a cancel or shutdown from waiting for gigabytes of cached data.
+        FileHandle output{CreateFileW(partial.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                      from_zero ? CREATE_ALWAYS : OPEN_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr)};
+        LARGE_INTEGER partial_size{};
+        if (output.value == INVALID_HANDLE_VALUE || !GetFileSizeEx(output.value, &partial_size)) {
+            return Err<std::string>(ErrorCode::IoError, "cannot create " + partial.string());
+        }
+        const std::uint64_t offset = from_zero ? 0 : resume_offset(std::min(
+            static_cast<std::uint64_t>(partial_size.QuadPart), static_cast<std::uint64_t>(source_size.QuadPart)));
+        if (!seek_to(output.value, offset) || !SetEndOfFile(output.value)) {
+            return fail(ErrorCode::IoError, "cannot continue " + partial.string());
+        }
+        foundation::Sha256 hash;
+        if (offset > 0) {
+            if (resumed) resumed(offset);
+            // Only the local side is read again: the source on the way out, the partial on the way back.
+            const bool from_partial = resume == CopyResume::FromPartial;
+            const HANDLE local = from_partial ? output.value : input.value;
+            if (from_partial && !seek_to(local, 0)) return fail(ErrorCode::IoError, "cannot read " + partial.string());
+            const auto prefix = pump_handle(local, INVALID_HANDLE_VALUE, from_partial ? partial : source,
+                                            cancelled, {}, hash, offset);
+            if (!prefix) return fail(prefix.error().code, prefix.error().message);
+            if (*prefix != offset || !seek_to(input.value, offset) || !seek_to(output.value, offset)) {
+                return fail(ErrorCode::IoError, "cannot continue " + partial.string());
+            }
+        }
+        const auto written = pump_handle(input.value, output.value, source, cancelled, progress, hash);
+        const bool flushed = written && FlushFileBuffers(output.value);
+        output.close();
+        if (!written) return fail(written.error().code, written.error().message);
+        if (!flushed) return fail(ErrorCode::IoError, "cannot finish writing " + partial.string());
+        const auto digest = hash.finish();
+        if (!digest) return fail(digest.error().code, digest.error().message);
+        const std::string copied = *digest;
+        std::string mismatch;
+        if (!expected_sha256.empty() && copied != expected_sha256) {
+            mismatch = "checksum mismatch, the stored file is damaged: " + source.string();
+        } else {
+            const auto stored = hash_file_uncached(partial, cancelled, progress);
+            if (!stored) return fail(stored.error().code, stored.error().message);
+            if (*stored != copied) mismatch = "copy checksum mismatch for " + source.string();
+        }
+        if (!mismatch.empty()) {
+            remove_partial();
+            // The resumed part may be what is wrong, so the file is copied once more from the start.
+            if (offset == 0) return Err<std::string>(ErrorCode::ParseError, mismatch);
+            from_zero = true;
+            continue;
+        }
+        if (!MoveFileExW(partial.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH)) {
+            return fail(ErrorCode::IoError, "cannot finalize " + destination.string());
+        }
+        return Ok(copied);
+    }
+#else
+    (void)source;
+    (void)destination;
+    (void)expected_sha256;
+    (void)cancelled;
+    (void)progress;
+    (void)resume;
+    (void)resumed;
+    return Err<std::string>(ErrorCode::Unavailable, "verified copies require the Windows build");
+#endif
+}
+
 Result<void> move_artifact_by_copy(const std::filesystem::path& source,
                                    const std::filesystem::path& destination) {
     auto partial = destination;
@@ -714,12 +872,32 @@ Result<void> move_artifact_by_copy(const std::filesystem::path& source,
         std::filesystem::remove_all(partial, ignored);
         return Err<void>(ErrorCode::IoError, message);
     };
-    std::filesystem::copy(source, partial, std::filesystem::copy_options::recursive, error);
-    if (error) return discard_copy("cannot copy the model to the archive drive: " + error.message());
-    const auto verified = verify_artifact_copy(source, partial);
-    if (!verified) return discard_copy(verified.error().message);
-    std::filesystem::rename(partial, destination, error);
-    if (error) return discard_copy("cannot finalize the archive copy: " + error.message());
+    if (std::filesystem::is_directory(source, error)) {
+        std::filesystem::create_directory(partial, error);
+        if (error) return discard_copy("cannot copy the model to the archive drive: " + error.message());
+        std::filesystem::recursive_directory_iterator iterator(source, error);
+        const std::filesystem::recursive_directory_iterator end;
+        for (; !error && iterator != end; iterator.increment(error)) {
+            const auto target = partial / iterator->path().lexically_relative(source);
+            const auto type = iterator->symlink_status(error).type();
+            if (error) break;
+            if (type != std::filesystem::file_type::directory && type != std::filesystem::file_type::regular) {
+                return discard_copy("model folder contains a link and cannot be archived to another drive");
+            }
+            if (type == std::filesystem::file_type::directory) {
+                std::filesystem::create_directories(target, error);
+                continue;
+            }
+            const auto copied = copy_verified(iterator->path(), target);
+            if (!copied) return discard_copy(copied.error().message);
+        }
+        if (error) return discard_copy("cannot copy the model to the archive drive: " + error.message());
+        std::filesystem::rename(partial, destination, error);
+        if (error) return discard_copy("cannot finalize the archive copy: " + error.message());
+    } else {
+        const auto copied = copy_verified(source, destination);
+        if (!copied) return Err<void>(copied.error().code, copied.error().message);
+    }
     std::filesystem::remove_all(source, error);
     if (error) {
         // The archive is complete, so a locked source file only costs disk space.
@@ -780,8 +958,15 @@ ModelStore::ModelStore(std::filesystem::path root, std::filesystem::path archive
       quantizer_(quantizer ? std::move(quantizer) : make_native_model_quantizer()),
       maintenance_resource_(maintenance_resource) {
     std::filesystem::create_directories(root_);
-    std::filesystem::create_directories(archive_root_);
+    std::error_code archive_error;
+    std::filesystem::create_directories(archive_root_, archive_error);
+    if (archive_error) {
+        foundation::LOG_WARN("model_archive_unavailable", "path={} error={}",
+                             archive_root_.string(), archive_error.message());
+    }
+    load_ledger();
     load_manifest();
+    load_queue();
 }
 
 ModelStore::ModelStore(std::filesystem::path root, std::string token,
@@ -799,7 +984,12 @@ ModelStore::~ModelStore() {
         std::lock_guard lock(mutex_);
         for (auto& [_, cancel] : cancellations_) cancel->store(true);
         for (auto& [_, worker] : workers_) workers.push_back(std::move(worker));
+        stopping_ = true;
+        // Only cancelled is set, so each transfer stays in the saved queue with its partial copy.
+        for (auto& transfer : transfers_) transfer.cancelled->store(true);
+        transfer_ready_.notify_all();
     }
+    if (transfer_worker_.joinable()) transfer_worker_.join();
     for (auto& worker : workers) if (worker.joinable()) worker.join();
     release_quantization_resource();
 }
@@ -824,6 +1014,10 @@ void ModelStore::release_quantization_resource() noexcept {
 #include "model_store_quantization.ipp"
 
 #include "model_store_library.ipp"
+
+#include "model_store_nas.ipp"
+
+#include "model_store_offload.ipp"
 
 #include "model_store_transport.ipp"
 

@@ -3,6 +3,7 @@
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -59,6 +60,15 @@ private:
     std::unordered_map<std::string, RuntimeContract> contracts_;
 };
 
+/// <summary>
+/// True for runtimes that can be loaded on any card. The others use the largest one: Radiance needs its AMD
+/// card, and all ACE-Step models share one backend.
+/// </summary>
+inline bool runtime_runs_on_any_gpu(std::string_view runtime) {
+    return runtime == "llama_cpp" || runtime == "jev_style" || runtime == "zonos3" || runtime == "whisper_cpp" ||
+           runtime == "stable_diffusion_cpp" || runtime == "ltx_video_cpp";
+}
+
 inline RuntimeContractRegistry standard_runtime_contracts() {
     RuntimeContractRegistry registry;
     registry.register_runtime(RuntimeContract{
@@ -113,6 +123,11 @@ inline RuntimeContractRegistry standard_runtime_contracts() {
             {"audio_speech", {"audio_speech"}},
             {"audio_transcription", {"audio_transcription"}},
         },
+        RuntimeArtifactPolicy::ArtifactMap,
+    });
+    registry.register_runtime(RuntimeContract{
+        "zonos3",
+        {{"audio_speech", {"audio_speech"}}},
         RuntimeArtifactPolicy::ArtifactMap,
     });
     registry.register_runtime(RuntimeContract{

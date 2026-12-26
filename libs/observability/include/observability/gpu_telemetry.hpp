@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -18,8 +19,12 @@ namespace detail {
 
 struct GpuEngineCounterSample {
   std::string instance;
-  double utilization_pct{};
+  double value{};
 };
+
+/// <summary>Keeps the counters of one card. `luid` is the adapter id as it appears in counter names.</summary>
+std::vector<GpuEngineCounterSample> samples_for_adapter(
+    const std::vector<GpuEngineCounterSample>& samples, std::string_view luid);
 
 class GpuUtilizationWindow {
 public:
@@ -42,6 +47,17 @@ private:
 
 }
 
+/// <summary>One graphics card's readings.</summary>
+struct GpuCard {
+  std::string name;
+  double utilization_pct{};
+  double vram_mb{};
+  double vram_total_mb{};
+  double process_vram_mb{};
+  bool vram_usage_valid{false};
+};
+
+/// <summary>Readings of the largest card, which the single-card fields describe, and of every card.</summary>
 struct GpuStats {
   bool available{false};
   std::string provider;
@@ -58,6 +74,7 @@ struct GpuStats {
   double power_w{};
   double fan_speed_pct{};
   double hotspot_temperature_c{};
+  std::vector<GpuCard> cards;
 };
 
 class GpuTelemetry {

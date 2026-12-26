@@ -7,6 +7,11 @@ export interface ConfirmOptions {
   detail?: string;
   confirmLabel: string;
   destructive?: boolean;
+  /** Serious consequences, shown above the detail. */
+  warning?: string[];
+  /** A statement the person has to tick before the confirm button works. */
+  acknowledge?: string;
+  lossLabel?: string;
 }
 
 interface Toast {
@@ -103,6 +108,8 @@ export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 const ConfirmSheet: React.FC<{ options: ConfirmOptions; closing: boolean; onSettle: (value: boolean) => void }> = ({ options, closing, onSettle }) => {
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const tickRef = useRef<HTMLInputElement>(null);
+  const [ticked, setTicked] = useState(false);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -115,7 +122,9 @@ const ConfirmSheet: React.FC<{ options: ConfirmOptions; closing: boolean; onSett
       if (event.key === 'Escape') onSettle(false);
       if (event.key !== 'Tab') return;
       event.preventDefault();
-      (document.activeElement === cancelRef.current ? confirmRef : cancelRef).current?.focus();
+      const stops = [tickRef.current, cancelRef.current, confirmRef.current].filter((item): item is HTMLInputElement & HTMLButtonElement => item !== null && !item.disabled);
+      const index = stops.indexOf(document.activeElement as HTMLInputElement & HTMLButtonElement);
+      stops[(index + (event.shiftKey ? stops.length - 1 : 1)) % stops.length]?.focus();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -126,16 +135,31 @@ const ConfirmSheet: React.FC<{ options: ConfirmOptions; closing: boolean; onSett
       className={`fixed inset-0 z-[70] flex ${closing ? 'animate-fade-out' : 'animate-fade-in'} items-end justify-center bg-black/40 p-3 sm:items-center`}
       onMouseDown={event => { if (event.target === event.currentTarget) onSettle(false); }}
     >
-      <div role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby={options.detail ? 'confirm-detail' : undefined} className={`w-full max-w-sm ${closing ? 'animate-sheet-down' : 'animate-sheet-up'} rounded-lg bg-panel-slate p-5 shadow-deck`}>
-        <h2 id="confirm-title" className="text-base font-semibold text-text-primary">{options.title}</h2>
-        {options.detail && <p id="confirm-detail" className="mt-1.5 text-sm text-text-secondary">{options.detail}</p>}
+      <div role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby={options.warning ? 'confirm-warning' : options.detail ? 'confirm-detail' : undefined} className={`w-full ${options.warning ? 'max-w-md' : 'max-w-sm'} ${closing ? 'animate-sheet-down' : 'animate-sheet-up'} rounded-lg bg-panel-slate p-5 shadow-deck`}>
+        <h2 id="confirm-title" className={`text-base font-semibold ${options.warning ? 'flex items-start gap-2 text-danger-rose' : 'text-text-primary'}`}>
+          {options.warning && <ExclamationTriangleIcon className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />}
+          {options.title}
+        </h2>
+        {options.warning && (
+          <div id="confirm-warning" className="mt-3 space-y-2 rounded-md bg-danger-rose/10 px-3 py-2.5 text-sm text-text-primary">
+            {options.warning.map(line => <p key={line} className="break-words">{line}</p>)}
+          </div>
+        )}
+        {options.detail && <p id="confirm-detail" className={options.warning ? 'mt-3 text-sm text-text-secondary' : 'mt-1.5 text-sm text-text-secondary'}>{options.detail}</p>}
+        {options.acknowledge && (
+          <label className="mt-4 flex cursor-pointer items-start gap-2.5 text-sm text-text-primary">
+            <input ref={tickRef} type="checkbox" className="mt-0.5 h-4 w-4 shrink-0" checked={ticked} onChange={event => setTicked(event.target.checked)} />
+            {options.acknowledge}
+          </label>
+        )}
         <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button ref={cancelRef} type="button" onClick={() => onSettle(false)} className="min-h-10 rounded-md border border-line-strong px-4 text-sm font-medium text-text-primary hover:bg-elevated-slate sm:min-h-9">Cancel</button>
           <button
             ref={confirmRef}
             type="button"
+            disabled={Boolean(options.acknowledge) && !ticked}
             onClick={() => onSettle(true)}
-            className={`min-h-10 rounded-md px-4 text-sm font-semibold sm:min-h-9 ${options.destructive ? 'bg-danger-rose text-white hover:bg-danger-rose/90' : 'bg-queue-blue text-on-accent hover:bg-queue-blue/90'}`}
+            className={`min-h-10 rounded-md px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-9 ${options.destructive ? 'bg-danger-rose text-white hover:bg-danger-rose/90' : 'bg-queue-blue text-on-accent hover:bg-queue-blue/90'}`}
           >
             {options.confirmLabel}
           </button>

@@ -16,7 +16,8 @@ import {
   toneLabel,
 } from '../utils';
 import { ConfigPanel } from './ConfigPanel';
-import { MediaJobsPanel } from './MediaJobsPanel';
+import { CardMemory } from '../components/CardMemory';
+import { MediaJobsPanel, SPEECH_JOBS } from './MediaJobsPanel';
 
 const LOG_POLL_MS = 5_000;
 type AlertLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'critical';
@@ -121,31 +122,20 @@ export const SystemPage: React.FC<{ section?: DashboardSection }> = ({ section =
           {headline.text}
         </h1>
         <p className="mt-1 text-sm text-text-muted">
-          {scopedModels.length - unavailable} of {scopedModels.length} {label} runtime{scopedModels.length === 1 ? '' : 's'} available. Gateway warnings, the full log and configuration recovery are further down.
+          {scopedModels.length - unavailable} of {scopedModels.length} {label.toLowerCase()} runtime{scopedModels.length === 1 ? '' : 's'} available. Gateway warnings, the full log and configuration recovery are further down.
         </p>
       </header>
+
+      {usesGpu && <CardMemory />}
 
       <div className="grid gap-8 xl:grid-cols-2">
         {usesGpu ? (
           <section>
-            <SectionTitle title={`${label} accelerator`} aside={gpu?.name || status?.hardware?.provider} />
+            <SectionTitle title="Accelerator" aside={gpu?.name || status?.hardware?.provider} />
             <div className="mt-4 space-y-4">
               <Meter label="GPU utilization" value={gpu ? `${Math.round(gpu.utilizationPct)}%` : 'N/A'} percent={gpu?.utilizationPct ?? 0} />
-              <Meter
-                label="VRAM"
-                value={gpu ? `${formatMb(gpu.vramUsedMb)}${gpu.vramTotalMb ? ` of ${formatMb(gpu.vramTotalMb)}` : ''}` : 'N/A'}
-                percent={vramPercent}
-                tone={vramTone === 'idle' || vramTone === 'good' ? 'info' : vramTone}
-                sub={gpu?.vramTotalMb ? `${Math.round(vramPercent)}% used${toneLabel(vramTone) ? `, ${toneLabel(vramTone)}` : ''}` : undefined}
-              />
-              <Meter
-                label="Temperature"
-                value={gpu && gpu.temperatureC > 0 ? `${Math.round(gpu.temperatureC)}°C` : 'N/A'}
-                percent={gpu?.temperatureC ?? 0}
-                tone={temperature === 'warn' || temperature === 'critical' ? temperature : 'info'}
-                sub={toneLabel(temperature) || undefined}
-              />
-              <Meter label="Power" value={gpu && gpu.powerW > 0 ? `${Math.round(gpu.powerW)} W` : 'N/A'} percent={gpu && gpu.powerW > 0 ? Math.min(100, gpu.powerW / 3.5) : 0} />
+              <Fact label="Temperature" value={gpu && gpu.temperatureC > 0 ? `${Math.round(gpu.temperatureC)}°C${toneLabel(temperature) ? `, ${toneLabel(temperature)}` : ''}` : 'Not reported'} />
+              <Fact label="Power" value={gpu && gpu.powerW > 0 ? `${Math.round(gpu.powerW)} W` : 'Not reported'} />
             </div>
             {!gpu?.available && (
               <Notice tone="warn" className="mt-4">GPU telemetry is unavailable from the configured provider. Inference can continue without it.</Notice>
@@ -175,6 +165,7 @@ export const SystemPage: React.FC<{ section?: DashboardSection }> = ({ section =
         <RuntimeList title={`${label} runtimes`} models={scopedModels} emptyTitle={`No ${label.toLowerCase()} runtimes configured`} />
       )}
       {section === 'dictation' && <MediaJobsPanel showEmpty />}
+      {section === 'speech' && <MediaJobsPanel {...SPEECH_JOBS} showEmpty />}
       {section === 'image' && (
         <MediaJobsPanel
           modalities={['image']}

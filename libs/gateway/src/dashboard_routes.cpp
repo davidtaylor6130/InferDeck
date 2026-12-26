@@ -1,12 +1,17 @@
 #include "gateway/dashboard_routes.hpp"
 
+#include "audio_decoder.hpp"
 #include "gateway/api_key_routes.hpp"
+#include "gateway/api_key_store.hpp"
 #include "gateway/background_lease_routes.hpp"
 #include "gateway/config_repository.hpp"
 #include "gateway/config_secrets.hpp"
 #include "gateway/gpu_backend.hpp"
+#include "gateway/model_gpu.hpp"
 
 #include "foundation/logging.hpp"
+#include "model/provider.hpp"
+#include "foundation/voice_file.hpp"
 #include "optimize/profile_optimizer.hpp"
 #include <yaml-cpp/yaml.h>
 
@@ -25,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -144,7 +150,15 @@ nlohmann::json gpu_hardware_json(const observability::GpuStats& gpu) {
         gpu_json["memoryTotal"] = nullptr;
         gpu_json["vramTotal"] = nullptr;
     }
+    nlohmann::json cards = nlohmann::json::array();
+    for (const auto& card : gpu.cards) {
+        cards.push_back({{"name", card.name},
+                         {"utilization", card.utilization_pct},
+                         {"vramUsed", card.vram_mb * 1024.0 * 1024.0},
+                         {"vramTotal", card.vram_total_mb * 1024.0 * 1024.0}});
+    }
     return {
+        {"gpus", std::move(cards)},
         {"available", gpu.available},
         {"provider", gpu.provider},
         {"reason", gpu.reason},
@@ -285,6 +299,7 @@ nlohmann::json dashboard_model_entry(
         {"modality", info.modality},
         {"role", model::to_string(info.role)},
         {"compute", model::to_string(info.compute)},
+        {"device", info.device},
         {"residency_policy", model::to_string(info.residency)},
         {"admission_pool", info.admission_pool},
         {"concurrency_limit", resident ? resident->concurrency_limit : info.concurrency_limit},
@@ -759,6 +774,7 @@ void register_dashboard_routes(httplib::Server& server, const DashboardDeps& dep
 #include "dashboard_config_routes.ipp"
 #include "dashboard_status_routes.ipp"
 #include "dashboard_observability_routes.ipp"
+#include "dashboard_voice_routes.ipp"
 }
 
 } // namespace inferdeck::gateway

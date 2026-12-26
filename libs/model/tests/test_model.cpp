@@ -2,6 +2,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include "model/backend_coordinator.hpp"
+#include "model/gpu_name.hpp"
 #include "model/imodel.hpp"
 #include "model/model_registry.hpp"
 
@@ -1791,15 +1792,396 @@ TEST_CASE("Slot policy weighs reloads against waiting", "[model][residency][slot
     add_wait(cost, 10000, start);
     add_wait(cost, 0, start + std::chrono::minutes{60});
     CHECK(cost.waited_ms < 100);
+}
 
+TEST_CASE("Capacity plan frees the least recently used model first", "[model][residency][slots]") {
     const auto now = ModelCost::clock::now();
-    CHECK_FALSE(shrinking_pays(cost, now));
-    cost.evicted_at = now - std::chrono::minutes{5};
-    CHECK(shrinking_pays(cost, now));
-    cost.evicted_at = now - std::chrono::minutes{31};
-    CHECK_FALSE(shrinking_pays(cost, now));
-    cost.load_ms = 1000;
-    CHECK(shrinking_pays(cost, now));
+    const auto option = [now](const char* name, int idle_minutes, int fixed_mb, int slot_mb, int slots, int min_slots) {
+        CapacityOption value{name, now - std::chrono::minutes{idle_minutes}, fixed_mb + slot_mb * slots, true, {}};
+        for (int count = slots - 1; count >= min_slots; --count) {
+            value.smaller.emplace_back(count, fixed_mb + slot_mb * count);
+        }
+        return value;
+    };
+    const auto chat = [&](int idle_minutes) { return option("chat", idle_minutes, 22240, 555, 8, 4); };
+    const auto decision = [&](int idle_minutes) { return option("decision", idle_minutes, 3791, 0, 1, 1); };
+    const auto check = [](const std::vector<CapacityStep>& steps,
+                          const std::vector<std::pair<std::string, int>>& expected) {
+        REQUIRE(steps.size() == expected.size());
+        for (std::size_t index = 0; index < steps.size(); ++index) {
+            CHECK(steps[index].name == expected[index].first);
+            CHECK(steps[index].slots == expected[index].second);
+        }
+    };
+
+    const auto plan = [](const std::vector<CapacityOption>& options, int required_mb) {
+        return plan_capacity(options, required_mb, [&options](const PlannedSlots& planned) {
+            int free_mb = 0;
+            for (const CapacityOption& value : options) {
+                const auto target = planned.find(value.name);
+                if (target == planned.end()) continue;
+                const auto smaller = std::ranges::find(value.smaller, target->second, &std::pair<int, int>::first);
+                free_mb += value.vram_mb - (smaller == value.smaller.end() ? 0 : smaller->second);
+            }
+            return free_mb;
+        });
+    };
+
+    check(plan({chat(60), decision(1)}, 1100), {{"chat", 6}});
+    check(plan({chat(1), decision(60)}, 1100), {{"decision", 0}});
+    check(plan({chat(1), decision(60)}, 4500), {{"decision", 0}, {"chat", 6}});
+    check(plan({chat(60), decision(1)}, 3000), {{"chat", 0}});
+    check(plan({chat(1), decision(60)}, 20000), {{"chat", 0}});
+    check(plan({chat(60), decision(1)}, 60000), {});
+
+    auto pinned = chat(60);
+    pinned.can_unload = false;
+    check(plan({pinned, decision(1)}, 3000), {{"decision", 0}});
+    check(plan({pinned, decision(1)}, 5000), {{"chat", 4}, {"decision", 0}});
+}
+
+TEST_CASE("BackendCoordinator: a model counted twice gives up only the slots it must",
+          "[model][coordinator][residency][slots]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->live_vram_accounting.store(i.name != "chat");
+        backend->max_slots.store(i.n_slots);
+        backend->busy_slots.assign(i.n_slots, 0);
+        return backend;
+    });
+    auto chat = make_info("chat");
+    chat.n_slots = chat.concurrency_limit = 4;
+    chat.min_slots = 1;
+    chat.vram_fixed_mb = 1000;
+    chat.vram_per_slot_mb = 1000;
+    chat.vram_required_mb = 5000;
+    auto speech = make_info("speech");
+    speech.vram_required_mb = 2000;
+    reg.register_model(chat);
+    reg.register_model(speech);
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(10000, 0);
+    REQUIRE(coordinator.swap_to("chat"));
+    coordinator.update_vram_observation(5000, 10000);
+    REQUIRE(coordinator.vram_available_mb() == 0);
+
+    REQUIRE(coordinator.swap_to("speech"));
+    CHECK(coordinator.get_backend("chat")->n_slots() == 3);
+}
+
+TEST_CASE("BackendCoordinator: a slow model shrinks instead of unloading the first time",
+          "[model][coordinator][residency][slots]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->max_slots.store(i.n_slots);
+        backend->busy_slots.assign(i.n_slots, 0);
+        return backend;
+    });
+    auto old_model = make_info("old");
+    old_model.vram_required_mb = 2000;
+    auto chat = make_info("chat");
+    chat.n_slots = chat.concurrency_limit = 4;
+    chat.min_slots = 1;
+    chat.vram_fixed_mb = 3000;
+    chat.vram_per_slot_mb = 1000;
+    chat.vram_required_mb = 7000;
+    auto speech = make_info("speech");
+    speech.vram_required_mb = 3000;
+    reg.register_model(old_model);
+    reg.register_model(chat);
+    reg.register_model(speech);
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(9000, 0);
+    REQUIRE(coordinator.swap_to("old"));
+    REQUIRE(coordinator.swap_to("chat"));
+
+    REQUIRE(coordinator.swap_to("speech"));
+    CHECK_FALSE(coordinator.is_loaded("old"));
+    CHECK(coordinator.is_loaded("chat"));
+    CHECK(coordinator.get_backend("chat")->n_slots() == 3);
+}
+
+TEST_CASE("Graphics card names match by part, and Vulkan backends are pinned to one card", "[model][gpu]") {
+    CHECK(gpu_name_matches("NVIDIA GeForce RTX 2060 SUPER", "rtx 2060"));
+    CHECK_FALSE(gpu_name_matches("AMD Radeon AI PRO R9700", "2060"));
+    CHECK_FALSE(gpu_name_matches("AMD Radeon AI PRO R9700", ""));
+    CHECK(pin_vulkan_backend("vulkan", "Vulkan1") == "Vulkan1");
+    CHECK(pin_vulkan_backend("diffusion=vulkan0,te=cpu", "Vulkan1") == "Vulkan1,diffusion=Vulkan1,te=cpu");
+    CHECK(pin_vulkan_backend("cpu", "Vulkan1") == "cpu");
+}
+
+TEST_CASE("BackendCoordinator: a model on a second card does not disturb the first",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        return backend;
+    });
+    const auto add = [&reg](const char* name, int vram_mb, const char* device) {
+        auto info = make_info(name);
+        info.vram_required_mb = vram_mb;
+        info.device = device;
+        reg.register_model(info);
+    };
+    add("chat", 27000, "");
+    add("decision", 3800, "2060");
+    add("speech", 2000, "RTX 2060");
+    add("large", 5000, "2060");
+    add("other", 9000, "");
+    add("missing", 1000, "RTX 9999");
+    add("small", 1000, "2060");
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(32000, 1000);
+    const auto report = [&coordinator](int first_used, int second_used) {
+        coordinator.update_gpu_memory({{"AMD Radeon AI PRO R9700", first_used, 32000},
+                                       {"NVIDIA GeForce RTX 2060 SUPER", second_used, 8000}},
+                                      std::chrono::steady_clock::now());
+    };
+    report(-1, -1);
+
+    REQUIRE(coordinator.swap_to("chat"));
+    REQUIRE(coordinator.swap_to("decision"));
+    REQUIRE(coordinator.swap_to("speech"));
+    CHECK(coordinator.get_loaded_models() == std::vector<std::string>{"chat", "decision", "speech"});
+
+    SECTION("a full second card frees only its own models") {
+        REQUIRE(coordinator.swap_to("large"));
+        CHECK(coordinator.is_loaded("chat"));
+        CHECK_FALSE(coordinator.is_loaded("decision"));
+    }
+    SECTION("a full first card frees only its own models") {
+        REQUIRE(coordinator.swap_to("other"));
+        CHECK_FALSE(coordinator.is_loaded("chat"));
+        CHECK(coordinator.is_loaded("decision"));
+        CHECK(coordinator.is_loaded("speech"));
+    }
+    SECTION("measured use is applied to its own card") {
+        report(27500, 7900);
+        CHECK(coordinator.vram_available_mb() == 32000 - 27500 - 500);
+    }
+    SECTION("a request waiting for one card does not hold up the other") {
+        const auto chat_lease = coordinator.acquire_slot("chat");
+        REQUIRE(chat_lease);
+        Result<int> blocked = Err<int>(ErrorCode::Internal, "not completed");
+        std::jthread waiter([&] {
+            AcquireSlotOptions options;
+            options.timeout = std::chrono::seconds{5};
+            options.priority = 100;
+            options.prepare = [&] { return coordinator.swap_to("other"); };
+            blocked = coordinator.acquire_slot("other", options);
+        });
+        for (int attempt = 0; attempt < 500 &&
+             coordinator.last_resource_decision().find("waiting for active residency") == std::string::npos; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+        AcquireSlotOptions options;
+        options.timeout = std::chrono::milliseconds{500};
+        const auto decision_lease = coordinator.acquire_slot("decision", options);
+        CHECK(decision_lease);
+        CHECK(coordinator.queued_request_count() == 1);
+        REQUIRE(coordinator.release_slot("chat", *chat_lease));
+        waiter.join();
+        CHECK(blocked);
+        CHECK(coordinator.is_loaded("decision"));
+    }
+    SECTION("models that are fully counted in measured use are not counted twice") {
+        report(27500, 5900);
+        REQUIRE(coordinator.swap_to("small"));
+        CHECK(coordinator.is_loaded("decision"));
+        CHECK(coordinator.is_loaded("speech"));
+    }
+    SECTION("a voice session protects its chat model but not from its own speech or the other card") {
+        REQUIRE(coordinator.unload("speech"));
+        REQUIRE(coordinator.unload("decision"));
+        const auto token = coordinator.reserve_priority_session("voice", "chat", std::chrono::seconds{5});
+        CHECK(coordinator.swap_to("speech"));
+        CHECK(coordinator.swap_to("decision"));
+        const auto refused = coordinator.swap_to("other");
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().code == ErrorCode::ResourceBusy);
+        CHECK(coordinator.is_loaded("chat"));
+        AcquireSlotOptions options;
+        options.timeout = std::chrono::milliseconds{500};
+        CHECK(coordinator.acquire_slot("decision", options));
+        coordinator.release_priority_session("voice", token);
+    }
+    SECTION("a card that is not fitted is ignored") {
+        CHECK(coordinator.swap_to("missing"));
+        CHECK(coordinator.is_loaded("chat"));
+    }
+}
+
+TEST_CASE("BackendCoordinator: a model without a device setting goes to the best card",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    std::map<std::string, std::string> built_for;
+    std::string broken_card;
+    std::string uncreatable_card;
+    reg.set_factory([&](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        if (!uncreatable_card.empty() && i.device == uncreatable_card) return nullptr;
+        auto backend = std::make_unique<IModelMock>(i);
+        backend->vram_mb.store(i.vram_required_mb);
+        backend->load_should_fail.store(!broken_card.empty() && i.device == broken_card);
+        built_for[i.name] = i.device;
+        return backend;
+    });
+    const auto add = [&reg](const char* name, int vram_mb) {
+        auto info = make_info(name);
+        info.vram_required_mb = vram_mb;
+        reg.register_model(info);
+    };
+    add("chat", 27000);
+    add("decision", 3800);
+    add("speech", 2500);
+    add("medium", 5500);
+    add("large", 20000);
+    add("impossible", 120000);
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(32000, 1000);
+    const std::string big = "AMD Radeon AI PRO R9700";
+    const std::string small = "NVIDIA GeForce RTX 2060 SUPER";
+    coordinator.update_gpu_memory({{big, -1, 32000}, {small, -1, 8000}}, std::chrono::steady_clock::now());
+    const auto card_of = [&coordinator](const std::string& name) {
+        for (const auto& resident : coordinator.residency()) if (resident.name == name) return resident.gpu;
+        return std::string{};
+    };
+    const auto use = [&coordinator](const std::string& name) {
+        const auto slot = coordinator.acquire_slot(name);
+        REQUIRE(slot);
+        REQUIRE(coordinator.release_slot(name, *slot));
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    };
+
+    SECTION("small models take the small card and leave the large one free") {
+        REQUIRE(coordinator.swap_to("decision"));
+        REQUIRE(coordinator.swap_to("speech"));
+        REQUIRE(coordinator.swap_to("chat"));
+        CHECK(card_of("decision") == small);
+        CHECK(card_of("speech") == small);
+        CHECK(card_of("chat") == big);
+        CHECK(built_for["decision"] == small);
+        CHECK(built_for["chat"].empty());
+    }
+    SECTION("the card whose models are unused longest makes room") {
+        REQUIRE(coordinator.swap_to("chat"));
+        REQUIRE(coordinator.swap_to("decision"));
+        REQUIRE(coordinator.swap_to("speech"));
+        const bool chat_is_older = GENERATE(true, false);
+        use(chat_is_older ? "chat" : "decision");
+        use(chat_is_older ? "decision" : "speech");
+        use(chat_is_older ? "speech" : "chat");
+        REQUIRE(coordinator.swap_to("medium"));
+        CHECK(card_of("medium") == (chat_is_older ? big : small));
+        CHECK(coordinator.is_loaded("chat") == !chat_is_older);
+        CHECK(coordinator.is_loaded("speech") == chat_is_older);
+    }
+    SECTION("a model that fits only the large card clears it, however recently it was used") {
+        REQUIRE(coordinator.swap_to("decision"));
+        REQUIRE(coordinator.swap_to("chat"));
+        use("chat");
+        REQUIRE(coordinator.swap_to("large"));
+        CHECK(card_of("large") == big);
+        CHECK(coordinator.is_loaded("decision"));
+    }
+    SECTION("a busy card does not stop a load on the other") {
+        REQUIRE(coordinator.swap_to("chat"));
+        REQUIRE(coordinator.swap_to("decision"));
+        const auto slot = coordinator.acquire_slot("chat");
+        REQUIRE(slot);
+        REQUIRE(coordinator.swap_to("medium"));
+        CHECK(card_of("medium") == small);
+        CHECK_FALSE(coordinator.is_loaded("decision"));
+        REQUIRE(coordinator.release_slot("chat", *slot));
+    }
+    SECTION("a model that fits no card is refused and nothing is unloaded") {
+        REQUIRE(coordinator.swap_to("chat"));
+        const auto refused = coordinator.swap_to("impossible");
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().code == ErrorCode::OutOfMemory);
+        CHECK(coordinator.is_loaded("chat"));
+    }
+    SECTION("a card that cannot run the model is skipped for the next one") {
+        broken_card = small;
+        REQUIRE(coordinator.swap_to("decision"));
+        CHECK(card_of("decision") == big);
+        broken_card.clear();
+    }
+    SECTION("a card on which the runtime cannot be created is skipped too") {
+        uncreatable_card = small;
+        REQUIRE(coordinator.swap_to("decision"));
+        CHECK(card_of("decision") == big);
+        uncreatable_card.clear();
+    }
+    SECTION("losing a card leaves the other one working") {
+        REQUIRE(coordinator.swap_to("chat"));
+        coordinator.update_gpu_memory({{big, -1, 32000}}, std::chrono::steady_clock::now());
+        REQUIRE(coordinator.swap_to("decision"));
+        CHECK(card_of("decision") == big);
+    }
+}
+
+TEST_CASE("BackendCoordinator: a device setting holds before the cards are known and for models without a size",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    std::string built_for;
+    reg.set_factory([&](const ModelInfo& i) -> std::unique_ptr<IBackend> {
+        built_for = i.device;
+        return std::make_unique<IModelMock>(i);
+    });
+    auto info = make_info("pinned");
+    info.device = "RTX 2060";
+    info.vram_required_mb = GENERATE(0, 2000);
+    reg.register_model(info);
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(32000, 1000);
+    const std::string small = "NVIDIA GeForce RTX 2060 SUPER";
+    const std::vector<GpuMemory> cards{{"AMD Radeon AI PRO R9700", -1, 32000}, {small, -1, 8000}};
+    const bool known_first = GENERATE(true, false);
+    if (known_first) coordinator.update_gpu_memory(cards, std::chrono::steady_clock::now());
+    REQUIRE(coordinator.swap_to("pinned"));
+    if (!known_first) coordinator.update_gpu_memory(cards, std::chrono::steady_clock::now());
+    CHECK(built_for == "RTX 2060");
+    REQUIRE(coordinator.residency().size() == 1);
+    CHECK(coordinator.residency().front().gpu == small);
+}
+
+TEST_CASE("BackendCoordinator: a CPU model is not reported on a graphics card",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> { return std::make_unique<IModelMock>(i); });
+    auto info = make_info("helper");
+    info.compute = GENERATE(ModelCompute::Cpu, ModelCompute::VulkanGpu);
+    info.role = ModelRole::Media;
+    info.admission_pool = "helper";
+    info.resource_metadata_explicit = true;
+    info.vram_required_mb = 900;
+    reg.register_model(info);
+    BackendCoordinator coordinator(reg);
+    coordinator.update_gpu_memory({{"AMD Radeon AI PRO R9700", -1, 32000}}, std::chrono::steady_clock::now());
+    REQUIRE(coordinator.swap_to("helper"));
+    REQUIRE(coordinator.residency().size() == 1);
+    CHECK(coordinator.residency().front().gpu.empty() == (info.compute == ModelCompute::Cpu));
+}
+
+TEST_CASE("BackendCoordinator: the configured budget never exceeds the card that is fitted",
+          "[model][coordinator][residency][gpu]") {
+    ModelRegistry reg;
+    BackendCoordinator coordinator(reg);
+    coordinator.set_vram_budget(30000, 1000);
+    const GpuMemory large{"AMD Radeon AI PRO R9700", 100, 32000};
+    const GpuMemory small{"NVIDIA GeForce RTX 2060 SUPER", 100, 8000};
+    const auto now = std::chrono::steady_clock::now();
+    coordinator.update_gpu_memory({large, small}, now);
+    CHECK(coordinator.vram_budget_mb() == 30000);
+    coordinator.update_gpu_memory({small}, now + std::chrono::milliseconds{1});
+    CHECK(coordinator.vram_budget_mb() == 8000);
+    coordinator.update_gpu_memory({large, small}, now + std::chrono::milliseconds{2});
+    CHECK(coordinator.vram_budget_mb() == 30000);
 }
 
 TEST_CASE("BackendCoordinator: shrinks once and grows back only when waiting costs more",
@@ -2893,6 +3275,40 @@ TEST_CASE("BackendCoordinator: voice reservation stops a destructive GPU swap",
     coordinator.release_priority_session("openwebui", token);
 }
 
+TEST_CASE("BackendCoordinator: GPU speech frees other models but not the chat a voice session reserved",
+          "[model][coordinator][voice][residency]") {
+    ModelRegistry reg;
+    reg.set_factory([](const ModelInfo& info) -> std::unique_ptr<IBackend> {
+        auto backend = std::make_unique<IModelMock>(info);
+        backend->vram_mb.store(info.vram_required_mb);
+        return backend;
+    });
+    auto chat = make_info("chat");
+    chat.vram_required_mb = 5000;
+    auto other = make_info("other");
+    other.vram_required_mb = 2000;
+    auto speech = make_info("speech");
+    speech.vram_required_mb = 2000;
+    speech.role = ModelRole::Media;
+    speech.capabilities = {"audio_speech"};
+    for (const auto& info : {chat, other, speech}) reg.register_model(info);
+    BackendCoordinator coordinator(reg);
+    const bool room_without_chat = GENERATE(true, false);
+    coordinator.set_vram_budget(room_without_chat ? 7000 : 6000, 0);
+    REQUIRE(coordinator.load("chat"));
+    if (room_without_chat) REQUIRE(coordinator.load("other"));
+    const auto token = coordinator.reserve_priority_session("voice", "chat", std::chrono::seconds{5});
+
+    const auto loaded = coordinator.swap_to("speech");
+
+    CHECK(loaded.has_value() == room_without_chat);
+    CHECK(coordinator.is_loaded("chat"));
+    CHECK_FALSE(coordinator.is_loaded("other"));
+    if (!loaded) CHECK(loaded.error().code == ErrorCode::ResourceBusy);
+    coordinator.release_priority_session("voice", token);
+    CHECK(coordinator.swap_to("speech"));
+}
+
 TEST_CASE("BackendCoordinator: evicts idle model only after resize options", "[model][coordinator][residency]") {
     ModelRegistry reg;
     reg.set_factory([](const ModelInfo& i) -> std::unique_ptr<IBackend> {
@@ -3176,7 +3592,7 @@ TEST_CASE("BackendCoordinator: explicit CPU helper never becomes selected",
     auto helper = make_info("helper");
     helper.role = ModelRole::Helper;
     helper.compute = ModelCompute::Cpu;
-    helper.residency = ResidencyPolicy::Always;
+    helper.residency = ResidencyPolicy::OnDemand;
     helper.admission_pool = "helper";
     helper.concurrency_limit = 1;
     helper.n_slots = 1;
@@ -3203,9 +3619,9 @@ TEST_CASE("BackendCoordinator: explicit CPU helper never becomes selected",
     REQUIRE(found != residency.end());
     CHECK(found->role == "helper");
     CHECK(found->compute == "cpu");
-    CHECK(found->residency == "always");
+    CHECK(found->residency == "on_demand");
     CHECK_FALSE(found->primary);
-    CHECK_FALSE(found->eviction_eligible);
+    CHECK(found->eviction_eligible);
 
     const auto slot = coordinator.acquire_slot("helper");
     REQUIRE(slot);
@@ -3218,13 +3634,42 @@ TEST_CASE("BackendCoordinator: explicit CPU helper never becomes selected",
     REQUIRE(coordinator.release_slot("helper", *slot));
 }
 
+TEST_CASE("BackendCoordinator: an idle on-demand model unloads and a managed one stays",
+          "[model][coordinator][residency]") {
+    ModelRegistry registry;
+    registry.set_factory([](const ModelInfo& info) { return std::make_unique<IModelMock>(info); });
+    registry.register_factory("whisper_cpp", [](const ModelInfo& info) { return std::make_unique<IModelMock>(info); });
+    auto speech = make_info("speech");
+    speech.runtime = "whisper_cpp";
+    speech.modality = "audio_transcription";
+    speech.vram_required_mb = 0;
+    registry.register_model(speech);
+    registry.register_model(make_info("chat"));
+    CHECK(registry.get_info_result("speech")->residency == ResidencyPolicy::OnDemand);
+    BackendCoordinator coordinator(registry);
+    REQUIRE(coordinator.load("chat"));
+    REQUIRE(coordinator.load("speech"));
+
+    coordinator.unload_idle(std::chrono::hours{1});
+    CHECK(coordinator.is_loaded("speech"));
+    const auto slot = coordinator.acquire_slot("speech");
+    REQUIRE(slot);
+    coordinator.unload_idle(std::chrono::milliseconds{0});
+    CHECK(coordinator.is_loaded("speech"));
+    REQUIRE(coordinator.release_slot("speech", *slot));
+    coordinator.unload_idle(std::chrono::milliseconds{0});
+    CHECK_FALSE(coordinator.is_loaded("speech"));
+    CHECK(coordinator.is_loaded("chat"));
+    CHECK(coordinator.load("speech"));
+}
+
 TEST_CASE("ModelRegistry: impossible explicit resources are rejected",
           "[model][resources]") {
     ModelRegistry registry;
     auto helper = make_info("bad-helper");
     helper.role = ModelRole::Helper;
     helper.compute = ModelCompute::VulkanGpu;
-    helper.residency = ResidencyPolicy::Always;
+    helper.residency = ResidencyPolicy::OnDemand;
     helper.admission_pool = "helper";
     helper.concurrency_limit = 1;
     helper.eviction_eligible = false;
@@ -3242,7 +3687,7 @@ TEST_CASE("BackendCoordinator: admission pool limits span models",
         auto info = make_info(name);
         info.role = ModelRole::Helper;
         info.compute = ModelCompute::Cpu;
-        info.residency = ResidencyPolicy::Always;
+        info.residency = ResidencyPolicy::OnDemand;
         info.admission_pool = "helper";
         info.n_slots = 1;
         info.min_slots = 1;
@@ -3314,8 +3759,7 @@ TEST_CASE("BackendCoordinator: reclaims idle context without unloading weights",
         CHECK(unloads == 0);
         CHECK(reclaims == 1);
     }
-    SECTION("always-resident weights allow idle context reclamation") {
-        resident->model_info.residency = ResidencyPolicy::Always;
+    SECTION("weights that may not be evicted allow idle context reclamation") {
         resident->model_info.eviction_eligible = false;
         REQUIRE(coordinator.swap_to(b.name));
         REQUIRE(coordinator.is_loaded(a.name));
@@ -4635,7 +5079,7 @@ TEST_CASE("BackendCoordinator: an idle model counted in the live reading still m
     auto helper = sized_info("helper", 900);
     helper.role = ModelRole::Helper;
     helper.compute = ModelCompute::Cpu;
-    helper.residency = ResidencyPolicy::Always;
+    helper.residency = ResidencyPolicy::OnDemand;
     helper.resource_metadata_explicit = true;
     helper.eviction_eligible = false;
     reg.register_model(helper);

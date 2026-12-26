@@ -20,6 +20,10 @@ export interface ModelInfo {
   runtime?: string;
   runtime_available?: boolean;
   modality?: string;
+  /** Part of the name of the graphics card this model runs on. Empty means the largest card. */
+  device?: string;
+  /** Where the model runs, such as `cpu` or `vulkan_gpu`. */
+  compute?: string;
   personal_default?: boolean;
   capabilities?: string[];
   context_size: number;
@@ -211,6 +215,7 @@ export interface StatusPayload {
     available?: boolean;
     provider?: string;
     gpu?: Record<string, unknown>;
+    gpus?: Array<{ name: string; utilization: number; vramTotal: number; vramUsed: number }>;
     memory?: { used: number; total: number; percentage: number };
     cpu?: { name: string; logicalProcessors: number };
   };

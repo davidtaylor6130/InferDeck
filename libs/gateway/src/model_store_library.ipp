@@ -7,6 +7,10 @@ Result<void> ModelStore::archive(const std::string& model_name) {
 }
 
 Result<void> ModelStore::retire(const std::string& model_name, bool archive_artifact) {
+    if (on_nas_or_moving(model_name)) {
+        return Err<void>(ErrorCode::Unavailable,
+                         "model is on the NAS or moving, bring it back first");
+    }
     nlohmann::json entry;
     {
         std::lock_guard lock(mutex_);
@@ -158,7 +162,7 @@ nlohmann::json ModelStore::library() const {
         if (!info.mmproj_path.empty()) paths.emplace_back(info.mmproj_path);
         for (const auto& [_, value] : info.artifacts) {
             std::error_code error;
-            if (!value.empty() && std::filesystem::is_regular_file(value, error)) {
+            if (!value.empty() && (std::filesystem::is_regular_file(value, error) || offloaded_file(value))) {
                 paths.emplace_back(value);
             }
         }
@@ -168,10 +172,12 @@ nlohmann::json ModelStore::library() const {
         std::string quantization{"unknown"};
         for (const auto& path : paths) {
             std::error_code error;
-            if (!std::filesystem::is_regular_file(path, error)) continue;
+            const bool local = std::filesystem::is_regular_file(path, error);
+            const auto offloaded = local ? std::nullopt : offloaded_file(path);
+            if (!local && !offloaded) continue;
             const auto key = normalized_path(path);
             if (!key.empty()) configured_files[key] = name;
-            size += local_file_size(path);
+            size += local ? local_file_size(path) : offloaded->size;
             ++artifact_count;
             if (display_path.empty()) display_path = path.parent_path().string();
             if (path.extension() == ".gguf" && path.filename().string().find("mmproj") == std::string::npos) {
@@ -192,7 +198,8 @@ nlohmann::json ModelStore::library() const {
             {"artifactCount", artifact_count},
             {"hasVision", info.has_vision || !info.mmproj_path.empty()},
             {"configured", true},
-            {"managed", managed.contains(name)}
+            {"managed", managed.contains(name)},
+            {"location", in_transfer(name) ? "moving" : is_offloaded(name) ? "offloaded" : "local"}
         });
     }
 
@@ -206,9 +213,9 @@ nlohmann::json ModelStore::library() const {
         bool has_vision{false};
     };
     std::map<std::string, DiskGroup> groups;
-    const auto library_root = lower(root_.filename().string()) == "store"
-        ? root_.parent_path()
-        : root_;
+    std::error_code root_error;
+    const auto library_root = std::filesystem::weakly_canonical(
+        lower(root_.filename().string()) == "store" ? root_.parent_path() : root_, root_error);
     std::error_code archive_error;
     const auto normalized_archive_root = std::filesystem::weakly_canonical(archive_root_, archive_error);
     std::error_code scan_error;
@@ -221,16 +228,16 @@ nlohmann::json ModelStore::library() const {
         const std::filesystem::recursive_directory_iterator end;
         for (; iterator != end && !scan_error && visited < 4096;
              iterator.increment(scan_error), ++visited) {
-            if (!iterator->is_regular_file(scan_error)) continue;
             const auto path = iterator->path();
             if (!archive_error && foundation::is_path_within(normalized_archive_root, path)) {
                 if (iterator->is_directory(scan_error)) iterator.disable_recursion_pending();
                 continue;
             }
+            if (!iterator->is_regular_file(scan_error)) continue;
             const auto extension = lower(path.extension().string());
             if (extension != ".gguf" && extension != ".onnx" &&
                 extension != ".ort" && extension != ".bin" &&
-                extension != ".safetensors") {
+                extension != ".safetensors" && extension != ".rad") {
                 continue;
             }
             const auto normalized = normalized_path(path);
@@ -331,8 +338,11 @@ Result<void> ModelStore::load_manifest_entry(const std::filesystem::path& root,
                                              const nlohmann::json& entry) {
     std::error_code error;
     const auto path = std::filesystem::weakly_canonical(entry.value("path", ""), error);
-    const bool path_exists = std::filesystem::is_regular_file(path, error) ||
-                             std::filesystem::is_directory(path, error);
+    // A missing file sets the error code, which must not refuse a model whose file is on the NAS.
+    std::error_code missing;
+    const bool path_exists = std::filesystem::is_regular_file(path, missing) ||
+                             std::filesystem::is_directory(path, missing) ||
+                             offloaded_file(path);
     if (error || !path_exists) return Err<void>(ErrorCode::NotFound, "installed artifact is missing");
     if (!foundation::is_path_within(root, path)) {
         return Err<void>(ErrorCode::InvalidArgument, "installed artifact is outside the model store");
@@ -343,12 +353,12 @@ Result<void> ModelStore::load_manifest_entry(const std::filesystem::path& root,
     info.runtime = entry.value("runtime", "llama_cpp");
     info.modality = entry.value("modality", "text");
     info.capabilities = entry.value("capabilities", capabilities_for(info.runtime, info.modality));
-    if (std::filesystem::is_regular_file(path, error)) info.gguf_path = path.string();
+    if (std::filesystem::is_regular_file(path, error) || offloaded_file(path)) info.gguf_path = path.string();
     if (entry.contains("artifacts") && entry["artifacts"].is_object()) {
         for (const auto& artifact : entry["artifacts"].items()) {
             const auto artifact_path = std::filesystem::weakly_canonical(
                 artifact.value().get<std::string>(), error);
-            if (!error && std::filesystem::is_regular_file(artifact_path, error) &&
+            if (!error && (std::filesystem::is_regular_file(artifact_path, error) || offloaded_file(artifact_path)) &&
                 foundation::is_path_within(path, artifact_path)) {
                 info.artifacts[artifact.key()] = artifact_path.string();
             }

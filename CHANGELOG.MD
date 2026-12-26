@@ -1,5 +1,81 @@
 # InferDeck - Changelog
 
+## [1.7.0] - 2026-12-25
+
+### Upgrading
+Replace the same files as for 1.6.0. `providers\zonos3\` is new. No setting was
+removed. Two model settings are now refused:
+- `draft_model` on a Radiance model, whose drafter is inside the `.rad` file.
+  Remove it first, because the gateway does not start with it.
+- `data_dir` on a VITS voice, which then does not load. sherpa-onnx 2 dropped
+  espeak-ng, so use a voice with a lexicon.
+
+### Added
+- ZONOS3-Mini speech, as the `zonos3` runtime for `/v1/audio/speech`. See
+  `docs/zonos3.md`.
+- With several graphics cards, InferDeck chooses the card for each load: one with
+  room, or the one whose models have been unused the longest. Each card has its
+  own memory accounting, so loading a model on one card does not shrink or unload
+  a model on another. A `device` setting per model, such as `device: "RTX 2060"`,
+  overrides the choice.
+- The status API lists every graphics card under `hardware.gpus`.
+- A Storage page shows every drive as a bar of its models. Select any model, also a
+  default or loaded one, and move it to a NAS folder or bring it back. The folder
+  and its login are set on the same page and tested before they are saved.
+- A local file is deleted only after its NAS copy was read back and matched. A
+  loaded model keeps serving during the copy. A request for a moved model starts
+  the copy back and returns 503 `model_restoring` with the progress.
+- An interrupted move continues from its partial copy, also after a restart. While
+  the NAS or disk is unavailable it shows as paused and tries again by itself.
+- Moving, removing or deleting the last model of a kind first warns that the
+  function stops working.
+- A Voices page plays each ZONOS3 voice and makes a new one from a file or a
+  recording. Recording needs HTTPS or localhost.
+- The Health page shows which model uses how much of each graphics card.
+- `speech-to-text` and `text-to-speech` aliases in the example configuration, so
+  the model behind them can change without changing the apps.
+- ZONOS3 can speak with a voice made from a 5 to 60 second clip, through
+  `/api/inferdeck/v1/voices`. Adding a voice requires a consent statement.
+
+### Changed
+- No model is kept in memory permanently. `residency: always` is read as
+  `on_demand`: the model loads on first use and unloads after 10 idle minutes.
+  With `gateway.auto_swap` off, a model you load stays until you unload it.
+- ZONOS3 accepts `default` and the OpenAI voice names, and speaks them with its
+  configured voice.
+- Long recordings are transcribed in 30-second pieces instead of 60, which is
+  faster with Parakeet. The example configuration adds Parakeet Ultra.
+- Model lists say "Runs on CPU" instead of a graphics card memory size.
+- The dashboard's Dictation section is now Dictation (speech to text) and Speech
+  (text to speech), and LLM is called Text.
+- The dashboard's Archive action is replaced by moving the model to the NAS.
+- Alerts are tinted boxes, repeated row actions are icons, and every tooltip uses
+  the dashboard's own style.
+- When memory is short, the least recently used idle model gives it up first. A
+  model with `vram_fixed_mb` and `vram_per_slot_mb` set loses only as many slots
+  as needed, and is unloaded only when that is not enough.
+- A model is never spread over several graphics cards.
+- llama.cpp `a4e5552db` to v1.2.0; sherpa-onnx 1.13.2 to 2.0.4; whisper.cpp to
+  1.9.6; acestep.cpp to `dea01b49`.
+- The model store lists `.rad` files.
+
+### Fixed
+- A transcription model that detects the language itself no longer returns empty
+  text.
+- Supertonic stops soon after a request is cancelled.
+- Radiance `dflash2` no longer needs a `draft_model` (#228).
+- Radiance engine `ac41617a` no longer takes system memory while it serves. Before,
+  more requests at once could stop Qwen4 with "out of memory" when Windows had less
+  than 1 GB of RAM available.
+- A missing TEMP folder fails a Radiance load instead of ending the gateway (#229).
+- A graphics card lost during cleanup restarts the service like any other loss
+  (#198).
+- The usage pages count alias requests on the model that served them, and no
+  longer list a different spelling of a model name as an alias (#224).
+- A configured memory budget no longer exceeds the card that is fitted.
+- A NAS or archive folder that is offline no longer stops the gateway from
+  starting.
+
 ## [1.6.0] - 2026-12-23
 
 ### Upgrading

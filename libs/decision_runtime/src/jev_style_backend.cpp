@@ -22,6 +22,7 @@
 #include "llama-ext.h"
 #include "llama.h"
 #include "model/fixed_backend.hpp"
+#include "model/gpu_device.hpp"
 
 namespace inferdeck::decision_runtime {
 
@@ -94,6 +95,9 @@ public:
         return measured_.load() ? model_mb_.load() + std::max(0, slots) * lane_mb_.load() : info_.vram_required_mb;
     }
 
+    /// <summary>Everything is allocated by the end of load, so measured use already includes this model.</summary>
+    bool live_vram_accounting_complete() const override { return true; }
+
     bool can_resize_slots() const override { return true; }
 
     /// <summary>
@@ -157,6 +161,10 @@ public:
         }
         llama_model_params model_params = llama_model_default_params();
         model_params.n_gpu_layers = info_.n_gpu_layers.value_or(999);
+        const auto device = model::find_gpu(info_.device);
+        if (!device) return foundation::Err<void>(device.error().code, device.error().message);
+        ggml_backend_dev_t devices[] = {*device, nullptr};
+        if (*device) model_params.devices = devices;
         model_ = llama_model_load_from_file(info_.gguf_path.c_str(), model_params);
         if (!model_)
         {

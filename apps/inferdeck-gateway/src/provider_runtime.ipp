@@ -48,7 +48,7 @@ void install_gateway_providers(const inferdeck::gateway::GatewayConfig& cfg,
     }
     for (const std::string runtime : {"llama_cpp", "radiance", "jev_style", "stable_diffusion_cpp",
                                       "ace_step_cpp", "ltx_video_cpp", "whisper_cpp", "sherpa_onnx",
-                                      "windows_sapi"})
+                                      "windows_sapi", "zonos3"})
     {
         const model::RuntimeContract* contract = model::runtime_contracts().find(runtime);
         if (!installed.contains(runtime) && contract)

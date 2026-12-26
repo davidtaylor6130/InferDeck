@@ -1,6 +1,8 @@
 #include "model/backend_coordinator.hpp"
 #include "model_roles.hpp"
 #include "foundation/logging.hpp"
+#include "model/gpu_name.hpp"
+#include "model/runtime_contract.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -17,7 +19,6 @@ namespace inferdeck::model {
 namespace {
 
 constexpr auto live_vram_observation_ttl = std::chrono::seconds{3};
-constexpr int eviction_estimate_error_divisor = 8;
 
 }
 bool BackendCoordinator::is_loaded(const std::string& name) const {
@@ -111,7 +112,9 @@ std::vector<ResidencyInfo> BackendCoordinator::residency() const {
                        current_loaded_ && *current_loaded_ == name,
                        resizing_models_.contains(name),
                        info.concurrency_auto, backend->context_pool_capacity(),
-                       resizing_models_.contains(name) || backend->execution_healthy()});
+                       resizing_models_.contains(name) || backend->execution_healthy(),
+                       backend->info().compute != ModelCompute::Cpu && backend->estimate_vram_mb(backend->n_slots()) > 0
+                           ? gpu_locked(name)->name : std::string{}});
     }
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
     return out;
@@ -134,9 +137,10 @@ void BackendCoordinator::set_vram_budget(int total_mb, int safety_margin_mb) {
         std::lock_guard<std::mutex> lock(mutex_);
         const int budget = std::max(0, total_mb);
         const int margin = std::max(0, safety_margin_mb);
-        changed = budget != vram_budget_mb_ || margin != vram_safety_margin_mb_;
+        changed = budget != configured_budget_mb_ || margin != vram_safety_margin_mb_;
         if (changed) {
-            vram_budget_mb_ = budget;
+            configured_budget_mb_ = budget;
+            gpus_.front().budget_mb = budget;
             vram_safety_margin_mb_ = margin;
             ++resource_generation_;
         }
@@ -144,42 +148,178 @@ void BackendCoordinator::set_vram_budget(int total_mb, int safety_margin_mb) {
     if (changed) cv_.notify_all();
 }
 
+bool BackendCoordinator::observe_gpu_locked(GpuPool& gpu, const GpuMemory& memory, time_point sampled_at) {
+    if (sampled_at < gpu.invalidated_at) return false;
+    if (memory.total_mb <= 0 || memory.used_mb < 0) {
+        const bool changed = gpu.total_mb != 0 || gpu.used_mb != 0 || gpu.sampled_at != time_point{};
+        gpu.used_mb = 0;
+        gpu.total_mb = 0;
+        gpu.sampled_at = {};
+        return changed;
+    }
+    const int used_mb = std::min(std::max(memory.used_mb, memory.process_committed_mb), memory.total_mb);
+    const bool changed = !live_vram_observation_fresh_locked(&gpu) ||
+        gpu.total_mb != memory.total_mb || gpu.used_mb != used_mb;
+    gpu.total_mb = memory.total_mb;
+    gpu.used_mb = used_mb;
+    gpu.sampled_at = sampled_at;
+    return changed;
+}
+
 void BackendCoordinator::update_vram_observation(
     int used_mb, int total_mb, int process_committed_mb, time_point sampled_at) {
     bool changed = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (sampled_at < vram_invalidated_at_) return;
-        const bool was_fresh = live_vram_observation_fresh_locked();
-        if (total_mb <= 0 || used_mb < 0) {
-            changed = observed_vram_total_mb_ != 0 ||
-                observed_vram_used_mb_ != 0 ||
-                observed_vram_at_ != time_point{};
-            observed_vram_used_mb_ = 0;
-            observed_vram_total_mb_ = 0;
-            observed_vram_at_ = {};
-        } else {
-            const int clamped_used_mb = std::min(std::max(used_mb, process_committed_mb), total_mb);
-            changed = !was_fresh ||
-                observed_vram_total_mb_ != total_mb ||
-                observed_vram_used_mb_ != clamped_used_mb;
-            observed_vram_total_mb_ = total_mb;
-            observed_vram_used_mb_ = clamped_used_mb;
-            observed_vram_at_ = sampled_at;
+        changed = observe_gpu_locked(gpus_.front(), {{}, used_mb, total_mb, process_committed_mb}, sampled_at);
+        if (changed) ++resource_generation_;
+    }
+    if (changed) cv_.notify_all();
+}
+
+void BackendCoordinator::update_gpu_memory(const std::vector<GpuMemory>& gpus, time_point sampled_at) {
+    if (gpus.empty()) return;
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        changed = gpus_.size() != gpus.size();
+        gpus_.resize(gpus.size());
+        for (std::size_t index = 0; index < gpus.size(); ++index) {
+            GpuPool& gpu = gpus_[index];
+            if (gpu.name != gpus[index].name) {
+                gpu = GpuPool{gpus[index].name, gpu.budget_mb, 0, 0, {}, gpu.invalidated_at};
+                changed = true;
+            }
+            const int card_mb = gpus[index].total_mb;
+            gpu.budget_mb = index > 0 ? card_mb
+                : card_mb > 0 ? std::min(configured_budget_mb_, card_mb) : configured_budget_mb_;
+            changed = observe_gpu_locked(gpu, gpus[index], sampled_at) || changed;
         }
         if (changed) ++resource_generation_;
     }
     if (changed) cv_.notify_all();
 }
 
+const BackendCoordinator::GpuPool* BackendCoordinator::gpu_locked(const std::string& name) const {
+    const auto placed = placed_.find(name);
+    if (placed != placed_.end()) {
+        auto card = std::ranges::find(gpus_, placed->second, &GpuPool::name);
+        const auto instance = instances_.find(name);
+        // Loaded before the first sample named the cards: only a pinned model can be on another one.
+        if (card == gpus_.end() && placed->second.empty() && instance != instances_.end() && instance->second) {
+            card = std::ranges::find_if(gpus_, [&instance](const GpuPool& gpu) {
+                return gpu_name_matches(gpu.name, instance->second->info().device);
+            });
+        }
+        return card == gpus_.end() ? &gpus_.front() : &*card;
+    }
+    const auto instance = instances_.find(name);
+    if (gpus_.size() < 2 || (instance != instances_.end() && instance->second && instance->second->is_loaded())) {
+        return &gpus_.front();
+    }
+    const auto info = registry_.get_info_result(name);
+    return info ? place_locked(name, *info) : &gpus_.front();
+}
+
+const BackendCoordinator::GpuPool* BackendCoordinator::place_locked(
+    const std::string& name, const ModelInfo& info) const {
+    const GpuPool* largest = &gpus_.front();
+    if (gpus_.size() < 2) return largest;
+    const auto pinned = std::ranges::find_if(gpus_, [&info](const GpuPool& gpu) {
+        return gpu_name_matches(gpu.name, info.device);
+    });
+    if (pinned != gpus_.end()) return &*pinned;
+    if (info.vram_required_mb <= 0 || !runtime_runs_on_any_gpu(info.runtime)) return largest;
+
+    enum class Room { Free, AfterReclaim, AfterEviction, Busy };
+    std::optional<std::tuple<Room, time_point, int>> best_rank;
+    const GpuPool* best = largest;
+    std::unordered_set<std::string> seen;
+    for (const GpuPool& gpu : gpus_) {
+        // ponytail: cards with the same name count as one, because runtimes find a card by name.
+        if (!seen.insert(gpu.name).second || gpu.budget_mb - vram_safety_margin_mb_ < info.vram_required_mb) continue;
+        const auto refused = refused_cards_.find(name);
+        if (refused != refused_cards_.end()) {
+            const auto until = refused->second.find(gpu.name);
+            if (until != refused->second.end() && clock::now() < until->second) continue;
+        }
+        Room room = Room::Busy;
+        time_point newest{};
+        const int available = available_vram_locked(&gpu);
+        if (available >= info.vram_required_mb) {
+            room = Room::Free;
+        } else {
+            std::int64_t reclaimable_mb = 0;
+            for (const auto& [other, backend] : instances_) {
+                const auto active = active_requests_by_model_.find(other);
+                if (backend && backend->is_loaded() && gpu_locked(other) == &gpu && !resizing_models_.contains(other) &&
+                    (active == active_requests_by_model_.end() || active->second == 0) &&
+                    backend->execution_healthy() && backend->can_reclaim_idle_context()) {
+                    reclaimable_mb += backend->reclaimable_idle_context_mb();
+                }
+            }
+            bool reserved = false;
+            const auto steps = plan_capacity(capacity_options_locked(name, &gpu, {}, reserved), info.vram_required_mb,
+                [this, &gpu](const PlannedSlots& planned) { return available_vram_locked(&gpu, planned); });
+            if (available + reclaimable_mb >= info.vram_required_mb) {
+                room = Room::AfterReclaim;
+            } else if (!steps.empty()) {
+                room = Room::AfterEviction;
+                for (const CapacityStep& step : steps) {
+                    const auto use = model_use_.find(step.name);
+                    if (use != model_use_.end()) newest = std::max({newest, use->second.loaded, use->second.last_used});
+                }
+            }
+        }
+        const std::tuple<Room, time_point, int> rank{
+            room, newest, room == Room::Busy ? -gpu.budget_mb : gpu.budget_mb};
+        if (best_rank && rank >= *best_rank) continue;
+        best_rank = rank;
+        best = &gpu;
+    }
+    return best;
+}
+
+std::vector<CapacityOption> BackendCoordinator::capacity_options_locked(
+    const std::string& name, const GpuPool* gpu,
+    const std::unordered_set<std::string>& resize_failures, bool& reserved) const {
+    std::vector<CapacityOption> options;
+    for (const auto& [loaded_name, instance] : instances_) {
+        const auto active = active_requests_by_model_.find(loaded_name);
+        if (loaded_name == name || !instance || !instance->is_loaded() || gpu_locked(loaded_name) != gpu ||
+            (active != active_requests_by_model_.end() && active->second > 0)) continue;
+        if (std::ranges::any_of(priority_sessions_, [&](const auto& entry) {
+                return entry.second.model == loaded_name && entry.second.live(clock::now());
+            })) {
+            reserved = true;
+            continue;
+        }
+        CapacityOption option;
+        option.name = loaded_name;
+        option.vram_mb = instance->estimate_vram_mb(instance->n_slots());
+        if (option.vram_mb <= 0) continue;
+        if (const auto use = model_use_.find(loaded_name); use != model_use_.end()) {
+            option.last_used = std::max(use->second.loaded, use->second.last_used);
+        }
+        option.can_unload = instance->info().eviction_eligible;
+        if (instance->can_resize_slots() && !resize_failures.contains(loaded_name)) {
+            for (int slots = instance->n_slots() - 1; slots >= instance->min_slots(); --slots) {
+                option.smaller.emplace_back(slots, instance->estimate_vram_mb(slots));
+            }
+        }
+        options.push_back(std::move(option));
+    }
+    return options;
+}
+
 int BackendCoordinator::vram_budget_mb() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return vram_budget_mb_;
+    return gpus_.front().budget_mb;
 }
 
 int BackendCoordinator::vram_available_mb() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return available_vram_locked();
+    return available_vram_locked(&gpus_.front());
 }
 
 std::string BackendCoordinator::last_resource_decision() const {
@@ -197,77 +337,51 @@ const IBackend* BackendCoordinator::get_backend(const std::string& name) const {
 const IModel* BackendCoordinator::get_model(const std::string& name) const {
     return dynamic_cast<const IModel*>(get_backend(name));
 }
-int BackendCoordinator::estimated_vram_locked() const {
-    int total = 0;
-    for (const auto& [_, backend] : instances_) {
-        if (backend && backend->is_loaded()) {
-            total += backend->estimate_vram_mb(backend->n_slots());
-        }
-    }
-    return total;
-}
-
-int BackendCoordinator::available_vram_locked(
-    const std::unordered_set<std::string>& unloaded) const {
-    if (vram_budget_mb_ <= 0) return 0;
+int BackendCoordinator::available_vram_locked(const GpuPool* gpu, const PlannedSlots& planned) const {
+    if (!gpu || gpu->budget_mb <= 0) return 0;
+    std::int64_t estimated = 0;
     std::int64_t released = 0;
-    std::int64_t released_observed = 0;
+    std::int64_t reserved = 0;
+    std::int64_t resident = 0;
+    bool accounting_complete = true;
     for (const auto& [name, backend] : instances_) {
-        if (!unloaded.contains(name) || !backend || !backend->is_loaded()) continue;
-        const int estimate = std::max(0, backend->estimate_vram_mb(backend->n_slots()));
-        released += estimate;
-        released_observed += backend->live_vram_accounting_complete()
-            ? std::max(0, estimate - std::max(0, backend->additional_vram_reserve_mb()))
-            : estimate;
+        if (!backend || !backend->is_loaded() || gpu_locked(name) != gpu) continue;
+        const int current = std::max(0, backend->estimate_vram_mb(backend->n_slots()));
+        if (current <= 0) continue;
+        const auto plan = planned.find(name);
+        const int target = plan == planned.end() ? current
+            : plan->second <= 0 ? 0 : std::clamp(backend->estimate_vram_mb(plan->second), 0, current);
+        const bool complete = backend->live_vram_accounting_complete();
+        const int pending = complete ? std::max(0, backend->additional_vram_reserve_mb()) : 0;
+        const int target_resident = std::max(0, target - pending);
+        estimated += target;
+        released += std::max(0, current - pending) - target_resident;
+        resident += target_resident;
+        if (target <= 0) continue;
+        reserved += complete ? pending : target;
+        accounting_complete = accounting_complete && complete;
     }
-    const int declared_available = static_cast<int>(std::clamp<std::int64_t>(
-        static_cast<std::int64_t>(vram_budget_mb_) - vram_safety_margin_mb_ -
-            estimated_vram_locked() + released,
-        0, std::numeric_limits<int>::max()));
-    if (live_vram_observation_fresh_locked()) {
-        const int capacity =
-            std::min(vram_budget_mb_, observed_vram_total_mb_);
-        std::int64_t reserved = 0;
-        std::int64_t resident = 0;
-        bool accounting_complete = true;
-        for (const auto& [name, backend] : instances_) {
-            const int estimate = backend && backend->is_loaded()
-                ? backend->estimate_vram_mb(backend->n_slots()) : 0;
-            if (estimate <= 0 || unloaded.contains(name)) continue;
-            const int pending = std::max(0, backend->additional_vram_reserve_mb());
-            const bool complete = backend->live_vram_accounting_complete();
-            accounting_complete = accounting_complete && complete;
-            reserved += complete ? pending : estimate;
-            resident += complete ? std::max(0, estimate - pending) : estimate;
-        }
-        const std::int64_t observed =
-            std::max<std::int64_t>(0, observed_vram_used_mb_ - released_observed);
-        const std::int64_t other_processes =
-            std::max<std::int64_t>(0, observed - resident);
-        const std::int64_t desktop_reserve = std::max<std::int64_t>(
-            0, static_cast<std::int64_t>(vram_safety_margin_mb_) - other_processes);
-        const std::int64_t available =
-            static_cast<std::int64_t>(capacity) - observed - desktop_reserve - reserved;
-        const int observed_available = static_cast<int>(
-            std::clamp<std::int64_t>(
-                available, 0, std::numeric_limits<int>::max()));
-        return accounting_complete
-            ? observed_available
-            : std::min(declared_available, observed_available);
-    }
-    return declared_available;
+    const int declared_available = static_cast<int>(std::max<std::int64_t>(
+        0, static_cast<std::int64_t>(gpu->budget_mb) - vram_safety_margin_mb_ - estimated));
+    if (!live_vram_observation_fresh_locked(gpu)) return declared_available;
+    const std::int64_t observed = std::max<std::int64_t>(0, gpu->used_mb - released);
+    const std::int64_t other_processes = std::max<std::int64_t>(0, observed - resident);
+    const std::int64_t desktop_reserve = std::max<std::int64_t>(0, vram_safety_margin_mb_ - other_processes);
+    const int observed_available = static_cast<int>(std::max<std::int64_t>(
+        0, std::min(gpu->budget_mb, gpu->total_mb) - observed - desktop_reserve - reserved));
+    return accounting_complete ? observed_available : std::min(declared_available, observed_available);
 }
 
-bool BackendCoordinator::live_vram_observation_fresh_locked() const {
-    return observed_vram_total_mb_ > 0 &&
-        observed_vram_at_ != time_point{} &&
-        clock::now() - observed_vram_at_ <= live_vram_observation_ttl;
+bool BackendCoordinator::live_vram_observation_fresh_locked(const GpuPool* gpu) const {
+    return gpu && gpu->total_mb > 0 &&
+        gpu->sampled_at != time_point{} &&
+        clock::now() - gpu->sampled_at <= live_vram_observation_ttl;
 }
 
-bool BackendCoordinator::live_vram_observation_usable_locked() const {
-    if (!live_vram_observation_fresh_locked()) return false;
-    for (const auto& [_, backend] : instances_) {
-        if (backend && backend->is_loaded() &&
+bool BackendCoordinator::live_vram_observation_usable_locked(const GpuPool* gpu) const {
+    if (!live_vram_observation_fresh_locked(gpu)) return false;
+    for (const auto& [name, backend] : instances_) {
+        if (backend && backend->is_loaded() && gpu_locked(name) == gpu &&
             backend->estimate_vram_mb(backend->n_slots()) > 0 &&
             !backend->live_vram_accounting_complete()) {
             return false;
@@ -276,9 +390,13 @@ bool BackendCoordinator::live_vram_observation_usable_locked() const {
     return true;
 }
 
-void BackendCoordinator::invalidate_vram_observation_locked() {
-    observed_vram_at_ = {};
-    vram_invalidated_at_ = clock::now();
+void BackendCoordinator::invalidate_vram_observation_locked(const std::string& name) {
+    const GpuPool* gpu = gpu_locked(name);
+    for (GpuPool& candidate : gpus_) {
+        if (&candidate != gpu) continue;
+        candidate.sampled_at = {};
+        candidate.invalidated_at = clock::now();
+    }
 }
 
 void BackendCoordinator::select_primary_locked() {
@@ -320,18 +438,24 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
             last_resource_decision_ = name + " already resident";
             return foundation::Ok();
         }
-        if (!force_idle_reclaim && (vram_budget_mb_ <= 0 || available_vram_locked() >= required)) {
-            last_resource_decision_ = live_vram_observation_usable_locked()
+        // Decided once per load, so freeing memory and loading happen on the same card.
+        const GpuPool* gpu = place_locked(name, *info);
+        placed_[name] = gpu->name;
+        if (!info->device.empty() && !gpu->name.empty() && !gpu_name_matches(gpu->name, info->device)) {
+            foundation::LOG_WARN("gpu_setting_ignored", "model={} device={} used={}", name, info->device, gpu->name);
+        }
+        if (!force_idle_reclaim && (gpu->budget_mb <= 0 || available_vram_locked(gpu) >= required)) {
+            last_resource_decision_ = live_vram_observation_usable_locked(gpu)
                 ? name + " fits live GPU headroom"
                 : name + " fits configured VRAM budget";
             foundation::LOG_INFO("vram_admitted",
-                                 "model={} required_mb={} available_mb={} observed_used_mb={} decision={}",
-                                 name, required, available_vram_locked(), observed_vram_used_mb_,
+                                 "model={} gpu={} required_mb={} available_mb={} observed_used_mb={} decision={}",
+                                 name, gpu->name, required, available_vram_locked(gpu), gpu->used_mb,
                                  last_resource_decision_);
             return foundation::Ok();
         }
-        const int maximum_available = std::max(0, vram_budget_mb_ - vram_safety_margin_mb_);
-        if (vram_budget_mb_ > 0 && required > maximum_available) {
+        const int maximum_available = std::max(0, gpu->budget_mb - vram_safety_margin_mb_);
+        if (gpu->budget_mb > 0 && required > maximum_available) {
             last_resource_decision_ = "insufficient VRAM for " + name;
             return foundation::Err<void>(foundation::ErrorCode::OutOfMemory,
                 "insufficient VRAM for " + name + ": required_mb=" + std::to_string(required) +
@@ -347,12 +471,14 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
         int previous_observed_mb = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!force_idle_reclaim && available_vram_locked() >= required) return foundation::Ok();
+            const GpuPool* gpu = gpu_locked(name);
+            if (!force_idle_reclaim && available_vram_locked(gpu) >= required) return foundation::Ok();
             for (const auto& [loaded_name, instance] : instances_) {
                 const auto active = active_requests_by_model_.find(loaded_name);
                 if (loaded_name == name || resizing_models_.contains(loaded_name) ||
                     reclaim_attempts.contains(loaded_name) ||
-                    !instance || !instance->is_loaded() || !instance->execution_healthy() ||
+                    !instance || !instance->is_loaded() || gpu_locked(loaded_name) != gpu ||
+                    !instance->execution_healthy() ||
                     (active != active_requests_by_model_.end() && active->second > 0) ||
                     instance->estimate_vram_mb(instance->n_slots()) <= 0 ||
                     !instance->can_reclaim_idle_context()) continue;
@@ -360,8 +486,8 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
                 backend = instance.get();
                 reclaim_attempts.insert(candidate);
                 resizing_models_.insert(candidate);
-                had_observation = live_vram_observation_fresh_locked();
-                previous_observed_mb = observed_vram_used_mb_;
+                had_observation = live_vram_observation_fresh_locked(gpu);
+                previous_observed_mb = gpu ? gpu->used_mb : 0;
                 break;
             }
         }
@@ -389,14 +515,14 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
                 last_resource_decision_ = "reclaimed idle context from " + candidate + " for " + name;
                 context_borrowers_[candidate].insert(name);
                 reduced_lenders_.insert(candidate);
-                invalidate_vram_observation_locked();
+                invalidate_vram_observation_locked(name);
                 ++resource_generation_;
                 if (had_observation) {
                     const auto deadline = std::min(control.deadline,
                         clock::now() + live_vram_observation_ttl);
                     cv_.wait_until(lock, deadline, [&] {
-                        return live_vram_observation_fresh_locked() &&
-                            observed_vram_used_mb_ < previous_observed_mb;
+                        const GpuPool* gpu = gpu_locked(name);
+                        return live_vram_observation_fresh_locked(gpu) && gpu->used_mb < previous_observed_mb;
                     });
                 }
             }
@@ -405,134 +531,91 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
         cv_.notify_all();
         if (reclaimed && *reclaimed) {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (available_vram_locked() >= required) return foundation::Ok();
+            if (available_vram_locked(gpu_locked(name)) >= required) return foundation::Ok();
         }
         if (!reclaimed) return foundation::Err<void>(reclaimed.error().code, reclaimed.error().message);
     }
 
     if (force_idle_reclaim) return foundation::Err<void>(foundation::ErrorCode::OutOfMemory, "unable to reclaim idle context for " + name);
 
+    std::unordered_set<std::string> resize_failures;
     while (true) {
         if (control.is_cancelled()) {
             return foundation::Err<void>(foundation::ErrorCode::Cancelled,
-                                         "capacity resize cancelled: " + name);
+                                         "capacity release cancelled: " + name);
         }
         if (control.is_expired()) {
             return foundation::Err<void>(foundation::ErrorCode::Timeout,
-                                         "capacity resize timed out: " + name);
+                                         "capacity release timed out: " + name);
         }
-        std::string candidate;
-        int next_slots = 0;
+        CapacityStep step;
+        IBackend* backend = nullptr;
         bool had_observation = false;
         int previous_observed_mb = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            const int missing = required - available_vram_locked();
-            if (missing <= 0) return foundation::Ok();
-            int savings = 0;
-            for (const auto& [loaded_name, backend] : instances_) {
-                const auto active = active_requests_by_model_.find(loaded_name);
-                if (loaded_name == name || !backend || !backend->is_loaded() ||
-                    (active != active_requests_by_model_.end() && active->second > 0) ||
-                    backend->estimate_vram_mb(backend->n_slots()) <= 0 ||
-                    backend->info().residency == ResidencyPolicy::Always ||
-                    !backend->can_resize_slots() || backend->n_slots() <= backend->min_slots() ||
-                    !shrinking_pays(model_costs_[loaded_name], clock::now())) continue;
-                const int current = backend->estimate_vram_mb(backend->n_slots());
-                savings += current - backend->estimate_vram_mb(backend->min_slots());
-                if (!candidate.empty()) continue;
-                candidate = loaded_name;
-                next_slots = backend->n_slots() - 1;
-                while (next_slots > backend->min_slots() &&
-                       current - backend->estimate_vram_mb(next_slots) < missing) --next_slots;
+            const GpuPool* gpu = gpu_locked(name);
+            if (available_vram_locked(gpu) >= required) return foundation::Ok();
+            bool reserved = false;
+            const auto plan = plan_capacity(capacity_options_locked(name, gpu, resize_failures, reserved), required,
+                [this, gpu](const PlannedSlots& planned) { return available_vram_locked(gpu, planned); });
+            if (plan.empty()) {
+                if (!reserved) break;
+                ++resource_generation_;
+                last_resource_decision_ = "voice session keeps its chat model instead of loading " + name;
+                cv_.notify_all();
+                return foundation::Err<void>(foundation::ErrorCode::ResourceBusy, last_resource_decision_);
             }
-            if (candidate.empty() || savings < missing) break;
-            resizing_models_.insert(candidate);
-            had_observation = live_vram_observation_fresh_locked();
-            previous_observed_mb = observed_vram_used_mb_;
-        }
-        IBackend* backend = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            backend = instances_.at(candidate).get();
+            step = plan.front();
+            if (step.slots > 0) {
+                backend = instances_.at(step.name).get();
+                resizing_models_.insert(step.name);
+                had_observation = live_vram_observation_fresh_locked(gpu);
+                previous_observed_mb = gpu ? gpu->used_mb : 0;
+            }
         }
         priority_allowed = require_priority_session_allows(name);
         if (!priority_allowed) {
             std::lock_guard<std::mutex> lock(mutex_);
-            resizing_models_.erase(candidate);
+            if (step.slots > 0) resizing_models_.erase(step.name);
+            cv_.notify_all();
             return priority_allowed;
+        }
+        if (step.slots <= 0) {
+            auto unloaded = unload_with_control(step.name, control);
+            if (!unloaded) return unloaded;
+            std::lock_guard<std::mutex> lock(mutex_);
+            last_resource_decision_ = "evicted idle " + step.name + " for " + name;
+            continue;
         }
         foundation::Result<void> resized;
         try {
-            resized = backend->resize_slots(next_slots, control);
+            resized = backend->resize_slots(step.slots, control);
         } catch (...) {
             resized = foundation::Err<void>(foundation::ErrorCode::Internal, "resize threw");
         }
         {
             std::unique_lock<std::mutex> lock(mutex_);
             if (resized) {
-                last_resource_decision_ = "shrunk " + candidate + " to " +
-                    std::to_string(next_slots) + " slots for " + name;
-                model_costs_[candidate].waited_ms = 0.0;
-                invalidate_vram_observation_locked();
+                last_resource_decision_ = "shrunk " + step.name + " to " +
+                    std::to_string(step.slots) + " slots for " + name;
+                model_costs_[step.name].waited_ms = 0.0;
+                invalidate_vram_observation_locked(name);
                 ++resource_generation_;
                 if (had_observation) {
                     cv_.wait_until(lock, std::min(control.deadline, clock::now() + std::chrono::milliseconds{1500}), [&] {
-                        return live_vram_observation_fresh_locked() && observed_vram_used_mb_ < previous_observed_mb;
+                        const GpuPool* gpu = gpu_locked(name);
+                        return live_vram_observation_fresh_locked(gpu) && gpu->used_mb < previous_observed_mb;
                     });
                 }
+            } else {
+                resize_failures.insert(step.name);
+                foundation::LOG_WARN("slot_shrink_failed", "model={} slots={} for={} error={}",
+                                     step.name, step.slots, name, resized.error().message);
             }
-            resizing_models_.erase(candidate);
+            resizing_models_.erase(step.name);
         }
         cv_.notify_all();
-        if (!resized) break;
-    }
-
-    while (true) {
-        if (control.is_cancelled()) {
-            return foundation::Err<void>(foundation::ErrorCode::Cancelled,
-                                         "capacity eviction cancelled: " + name);
-        }
-        if (control.is_expired()) {
-            return foundation::Err<void>(foundation::ErrorCode::Timeout,
-                                         "capacity eviction timed out: " + name);
-        }
-        std::string candidate;
-        int candidate_vram = 0;
-        std::int64_t evictable = 0;
-        std::unordered_set<std::string> evictable_names;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (available_vram_locked() >= required) return foundation::Ok();
-            for (const auto& [loaded_name, backend] : instances_) {
-                const auto active = active_requests_by_model_.find(loaded_name);
-                const int estimated = backend && backend->is_loaded()
-                    ? backend->estimate_vram_mb(backend->n_slots()) : 0;
-                if (loaded_name != name && backend && backend->is_loaded() && estimated > 0 &&
-                    backend->info().eviction_eligible &&
-                    backend->info().residency != ResidencyPolicy::Always &&
-                    (active == active_requests_by_model_.end() || active->second == 0)) {
-                    evictable += estimated;
-                    evictable_names.insert(loaded_name);
-                    if (estimated > candidate_vram) {
-                        candidate = loaded_name;
-                        candidate_vram = estimated;
-                    }
-                }
-            }
-            const std::int64_t estimate_error = evictable / eviction_estimate_error_divisor;
-            if (available_vram_locked(evictable_names) + estimate_error < required) candidate.clear();
-        }
-        if (candidate.empty()) break;
-        priority_allowed = require_priority_session_allows(name);
-        if (!priority_allowed) return priority_allowed;
-        auto unloaded = unload_with_control(candidate, control);
-        if (!unloaded) return unloaded;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            last_resource_decision_ = "evicted idle " + candidate + " for " + name;
-            model_costs_[candidate].evicted_at = clock::now();
-        }
     }
 
     int available = 0;
@@ -541,10 +624,11 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
     std::string blockers;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        available = available_vram_locked();
+        const GpuPool* gpu = gpu_locked(name);
+        available = available_vram_locked(gpu);
         for (const auto& [loaded_name, backend] : instances_) {
             const auto active = active_requests_by_model_.find(loaded_name);
-            if (!backend || !backend->is_loaded() ||
+            if (!backend || !backend->is_loaded() || gpu_locked(loaded_name) != gpu ||
                 backend->estimate_vram_mb(backend->n_slots()) <= 0 ||
                 active == active_requests_by_model_.end() || active->second <= 0) {
                 continue;
@@ -553,7 +637,7 @@ foundation::Result<void> BackendCoordinator::prepare_capacity_for(
             blockers += loaded_name;
             blocked_by_active = true;
         }
-        maximum_available = std::max(0, vram_budget_mb_ - vram_safety_margin_mb_);
+        maximum_available = std::max(0, (gpu ? gpu->budget_mb : 0) - vram_safety_margin_mb_);
         if (blocked_by_active && required <= maximum_available) {
             last_resource_decision_ = "waiting for active residency before loading " + name;
         } else {
@@ -592,12 +676,13 @@ void BackendCoordinator::grow_slots(const std::string& name, const std::function
             backend = it->second.get();
             slots = backend->info().n_slots;
             const int needed = backend->estimate_vram_mb(slots) - backend->estimate_vram_mb(backend->n_slots());
-            if (available_vram_locked() >= needed) {
+            const GpuPool* gpu = gpu_locked(name);
+            if (available_vram_locked(gpu) >= needed) {
                 resizing_models_.insert(name);
                 break;
             }
             for (const auto& [other, instance] : instances_) {
-                if (other != name && yields_for_growth_locked(other, clock::now())) {
+                if (other != name && gpu_locked(other) == gpu && yields_for_growth_locked(other, clock::now())) {
                     candidate = other;
                     break;
                 }
@@ -623,12 +708,11 @@ void BackendCoordinator::grow_slots(const std::string& name, const std::function
         if (resized) {
             cost.load_ms = std::chrono::duration<double, std::milli>(clock::now() - began).count();
             cost.waited_ms = 0.0;
-            cost.evicted_at = clock::now();
             last_resource_decision_ = "grew " + name + " to " + std::to_string(slots) + " slots";
         } else {
             cost.grow_after = clock::now() + std::chrono::minutes{1};
         }
-        invalidate_vram_observation_locked();
+        invalidate_vram_observation_locked(name);
         ++resource_generation_;
     }
     cv_.notify_all();
@@ -653,7 +737,7 @@ foundation::Result<bool> BackendCoordinator::release_context_borrowers(
                 continue;
             }
             const auto& info = instance->second->info();
-            if (!info.eviction_eligible || info.residency == ResidencyPolicy::Always) {
+            if (!info.eviction_eligible) {
                 last_resource_decision_ = "context restore for " + lender +
                     " blocked by non-evictable " + *it;
                 return foundation::Err<bool>(foundation::ErrorCode::OutOfMemory,
@@ -707,9 +791,11 @@ foundation::Result<void> BackendCoordinator::require_priority_session_allows(
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto now = clock::now();
+        const bool media = model_is_priority_media_locked(name);
+        const GpuPool* gpu = gpu_locked(name);
         for (const auto& [_, session] : priority_sessions_) {
             if (!session.live(now)) continue;
-            if (session.model != name) {
+            if (!media && session.model != name && gpu_locked(session.model) == gpu) {
                 blocked = true;
                 break;
             }

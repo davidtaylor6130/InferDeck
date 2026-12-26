@@ -38,6 +38,11 @@ satisfy dashboard or control authorization, even when remote control is
 enabled. The optional OpenAI-derivative profile uses a separate `/compat/*` path
 and the same data-plane bearer authentication; it is disabled by default.
 
+Voice enrolment (`POST`, `GET` and `DELETE /api/inferdeck/v1/voices`) is
+control-plane only, so a data-plane key cannot add a voice. Enrolment takes a
+typed consent statement and at most 11 MiB of multipart data, and never stores
+the clip ([zonos3.md](zonos3.md#stored-voices)).
+
 ## Route inventory
 
 The paths below are the canonical Phase 4 routes.
@@ -81,6 +86,7 @@ The paths below are the canonical Phase 4 routes.
 - `GET /api/inferdeck/v1/model-store/search`
 - `GET /api/inferdeck/v1/model-store/inspect`
 - `GET /api/inferdeck/v1/model-store/downloads`
+- `GET /api/inferdeck/v1/model-store/storage`
 - `GET /api/inferdeck/v1/model-aliases`
 - `GET /api/inferdeck/v1/config`
 - `GET /api/inferdeck/v1/jobs`
@@ -96,6 +102,7 @@ The paths below are the canonical Phase 4 routes.
 - `POST /api/inferdeck/v1/media/images/generations`
 - `POST /api/inferdeck/v1/media/audio/generations`
 - `POST /api/inferdeck/v1/media/decisions`
+- `POST /api/inferdeck/v1/media/speech`
 - `POST /api/inferdeck/v1/media/jobs/:id/cancel`
 - `POST /api/inferdeck/v1/optimize/profile`
 - `POST /api/inferdeck/v1/optimize/benchmark`
@@ -106,6 +113,10 @@ The paths below are the canonical Phase 4 routes.
 - `POST /api/inferdeck/v1/model-store/remove`
 - `POST /api/inferdeck/v1/model-store/archive`
 - `POST /api/inferdeck/v1/model-store/unregister`
+- `POST /api/inferdeck/v1/model-store/offload`
+- `POST /api/inferdeck/v1/model-store/restore`
+- `POST /api/inferdeck/v1/model-store/transfers/:id/cancel`
+- `POST /api/inferdeck/v1/model-store/nas`
 - `PUT /api/inferdeck/v1/model-aliases/:name`
 - `DELETE /api/inferdeck/v1/model-aliases/:name`
 - `PUT /api/inferdeck/v1/config`
@@ -122,6 +133,11 @@ All future `/api` mutations default to the control-write principal through the
 central classifier, even before they are added to this human-readable inventory.
 The route matrix test lists every current mutating operation so omissions fail
 review visibly.
+
+The NAS route makes the service, running as LocalSystem, write to the folder the
+caller names, which is why it needs the control principal. `offload_password` is
+a secret like `hf_token`: it is masked in configuration responses, never returned
+by the model store and never logged.
 
 Quantisation is a filesystem-writing control operation.
 The request cannot provide a path. It selects an existing managed source and a safe model name;

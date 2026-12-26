@@ -27,8 +27,8 @@ enum class ModelCompute {
     Mixed,
 };
 
+/// <summary>Managed models stay until another needs the room; on-demand ones also unload when idle.</summary>
 enum class ResidencyPolicy {
-    Always,
     Managed,
     OnDemand,
 };
@@ -90,6 +90,8 @@ struct ModelInfo {
     std::string modality{"text"};
     ModelRole role{ModelRole::Conversation};
     ModelCompute compute{ModelCompute::VulkanGpu};
+    /// <summary>Part of the graphics card's name; empty means the card with the most memory.</summary>
+    std::string device{};
     ResidencyPolicy residency{ResidencyPolicy::Managed};
     std::string admission_pool{"conversation"};
     int concurrency_limit{0};

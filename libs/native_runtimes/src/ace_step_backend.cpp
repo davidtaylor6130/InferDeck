@@ -1,7 +1,9 @@
 #include "model/fixed_backend.hpp"
+#include "model/gpu_device.hpp"
 #include "model/imodel.hpp"
 
 #include "audio-io.h"
+#include "backend.h"
 #include "model-store.h"
 #include "pipeline-synth.h"
 
@@ -54,6 +56,12 @@ foundation::Result<void> require_file(const std::string& path,
 }
 
 std::timed_mutex generation_mutex;
+
+/// Loaded models. acestep.cpp keeps one graphics backend for all of them, so they must share a card.
+int loaded_models = 0;
+/// acestep.cpp does not release its backend when a module fails to load, so after a failed generation the
+/// card cannot change until the process restarts.
+bool backend_may_be_held = false;
 
 struct ProgressState {
     const std::function<bool(int)>* callback{};
@@ -138,12 +146,22 @@ public:
             }
         }
         try {
+            const auto device = model::find_gpu(info_.device);
+            if (!device) return foundation::Err<void>(device.error().code, device.error().message);
+            const char* device_name = *device ? ggml_backend_dev_name(*device) : nullptr;
+            if ((loaded_models > 0 || backend_may_be_held) && device_name != g_backend_device) {
+                return foundation::Err<void>(foundation::ErrorCode::Unavailable,
+                    "ACE-Step is already using a different graphics card; give its models the same device, or restart "
+                    "the gateway to change card after a failed generation");
+            }
+            g_backend_device = device_name;
             store_ = store_create(EVICT_NEVER);
             if (!store_) {
                 return foundation::Err<void>(
                     foundation::ErrorCode::Internal,
                     "ACE-Step failed to create its model store");
             }
+            ++loaded_models;
             AceSynthParams params;
             ace_synth_default_params(&params);
             params.text_encoder_path = text_encoder_path_.c_str();
@@ -247,6 +265,7 @@ public:
             std::unique_ptr<AceSynthJob, void (*)(AceSynthJob*)> job(
                 raw_job, ace_synth_job_free);
             if (!job) {
+                if (!state.cancelled) backend_may_be_held = true;
                 return foundation::Err<model::AudioGenerationResult>(
                     state.cancelled ? foundation::ErrorCode::Cancelled
                                     : foundation::ErrorCode::Internal,
@@ -308,10 +327,12 @@ public:
             }
             return foundation::Ok(std::move(result));
         } catch (const std::exception& error) {
+            backend_may_be_held = true;
             return foundation::Err<model::AudioGenerationResult>(
                 foundation::ErrorCode::Internal,
                 std::string("ACE-Step generation failed: ") + error.what());
         } catch (...) {
+            backend_may_be_held = true;
             return foundation::Err<model::AudioGenerationResult>(
                 foundation::ErrorCode::Internal,
                 "ACE-Step generation failed");
@@ -326,6 +347,7 @@ private:
         context_ = nullptr;
         if (store_) {
             store_free(store_);
+            --loaded_models;
         }
         store_ = nullptr;
         retained_vram_bytes_.store(0, std::memory_order_relaxed);

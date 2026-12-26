@@ -5,8 +5,8 @@ Each runtime is a provider DLL in `providers/<runtime>/`; the gateway links none
 The adapters are validated against these upstream revisions:
 
 - stable-diffusion.cpp and acestep.cpp at their submodule pins (`git submodule status`)
-- whisper.cpp `080bbbe85230f624f0b52127f1ae1218247989f9`
-- sherpa-onnx `v1.13.2` for Supertonic 3 and Parakeet TDT support
+- whisper.cpp `96ec4d9823e9d0211944172da35f9f29134af990`
+- sherpa-onnx `v2.0.4` for Supertonic 3 and Parakeet TDT support
 
 stable-diffusion.cpp and acestep.cpp are pinned top-level Git submodules.
 InferDeck builds their reusable upstream sources against the same ggml headers,

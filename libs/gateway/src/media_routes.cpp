@@ -551,6 +551,10 @@ foundation::Result<int> acquire_media_slot(const httplib::Request& req,
                                             std::chrono::milliseconds timeout = std::chrono::minutes{5},
                                             const char* label = "",
                                             bool background = false) {
+    if (deps.offload_gate) {
+        const std::optional<EnsureLoadedResult> offloaded = deps.offload_gate(model_name);
+        if (offloaded) return foundation::Err<int>(offloaded->error_code, offloaded->message);
+    }
     constexpr auto load_budget = std::chrono::minutes{5};
     const bool resident = deps.coordinator.is_loaded(model_name);
     const auto queue_timeout = resident ? timeout : std::max<std::chrono::milliseconds>(timeout, load_budget);
@@ -1252,8 +1256,9 @@ void handle_video_generations(const httplib::Request& req,
     if (!slot) {
         const int status = status_for(slot.error().code);
         const int internal_status = internal_status_for(slot.error().code);
-        write_error(resp, status, "video_generation_admission_failed",
-                    slot.error().message);
+        if (!write_if_offloaded(resp, deps, runtime_model)) {
+            write_error(resp, status, "video_generation_admission_failed", slot.error().message);
+        }
         record_media(deps, model_name, 0.0f, internal_status, -1,
                      0.0, 0, observation);
         finish_job(job, internal_status == 499 ? "cancelled" : "failed",

@@ -87,6 +87,12 @@ with model recommendations and setup suited to the actual hardware. See the
   together. Lifecycle loads remain serialized.
   `POST /api/inferdeck/v1/swap/to/:name` loads the selected model, evicts only
   the idle capacity it needs, and streams progress to the dashboard over SSE.
+- **Several graphics cards.** Each load goes to one card with room, or to the one
+  whose models have been unused the longest. Memory is counted per card, and a
+  `device` setting on a model overrides the choice.
+- **Models on a NAS.** The Storage page moves any registered model to a network
+  folder and back. A local file is deleted only after its copy was read back and
+  matched, and a request for a moved model brings it back.
 - **Automatic context pools.** Opt-in unified KV capacity fits available GPU
   memory while preserving per-request limits and isolated conversations. Idle
   contexts can shrink without unloading model weights. See
@@ -111,7 +117,8 @@ with model recommendations and setup suited to the actual hardware. See the
 - **Native audio APIs.** CPU-only Parakeet
   TDT 0.6B v3 transcription at `POST /v1/audio/transcriptions` and in-process
   Supertonic 3 speech synthesis at `POST /v1/audio/speech` are release-built
-  and live-verified end to end.
+  and live-verified end to end. [ZONOS3-Mini](docs/zonos3.md) adds GPU speech
+  with a voice cloned from a short clip.
 - **Native music generation.** The compile-gated `ace_step_cpp` runtime accepts
   text and optional lyrics at `POST /api/inferdeck/v1/audio/generations` and
   returns one 48 kHz stereo PCM16 WAVE file. The direct synthesis path passes
@@ -135,8 +142,8 @@ React 19 + Vite + Tailwind, driven by one SSE connection with a bounded
 30-second status fallback. The task views separate Model Settings from model
 catalogue, installed-artifact management, server-owned usage pricing, and
 diagnostics. Dedicated Image and Music pages use the authenticated dashboard
-session and retain bounded output history. Voice capture, transcription, and
-speech playback belong to API clients such as Open WebUI.
+session and retain bounded output history. The Voices page plays, records and
+clones speech voices. Voice chat belongs to API clients such as Open WebUI.
 
 Loopback dashboard access is passwordless. LAN and encrypted-overlay access
 requires remote control to be enabled, an exact `control.origins` entry, and

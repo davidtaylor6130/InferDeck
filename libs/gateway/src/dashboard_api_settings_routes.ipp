@@ -27,8 +27,8 @@
                 {"publicPriority", public_request_priority},
                 {"activeRevision", snapshot->active_revision},
                 {"restartRequired",
-                 deps.running_config_revision !=
-                     snapshot->active_revision},
+                 !deps.config_repository->is_running(
+                     snapshot->active_revision, deps.running_config_revision)},
             });
         } catch (const std::exception& error) {
             write_error(resp, 500, "config_read_failed", error.what());

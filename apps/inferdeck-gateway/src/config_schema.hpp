@@ -80,7 +80,8 @@ inline foundation::Result<void> validate_config_schema(const YAML::Node& root) {
             "allow_remote", "allow_data_plane_token", "token", "origins"}))) return result;
     if (!(result = check("cors", {"origins"}))) return result;
     if (!(result = check("state", {"file"}))) return result;
-    if (!(result = check("model_store", {"root", "archive_root", "hf_token"}))) return result;
+    if (!(result = check("model_store", {"root", "archive_root", "offload_root", "offload_username",
+                                               "offload_password", "hf_token"}))) return result;
     if (!(result = check("observability", {
             "stats_db", "adlx_helper", "telemetry_poll_ms"}))) return result;
     if (!(result = check("gateway", {
@@ -126,7 +127,7 @@ inline foundation::Result<void> validate_config_schema(const YAML::Node& root) {
             if (!(result = reject_unknown_config_keys(model, path, {
                     "name", "family", "runtime", "modality", "capabilities",
                     "gguf_path", "artifacts", "mmproj_path", "n_slots",
-                    "min_slots", "request_queue_timeout_seconds", "role", "compute", "residency",
+                    "min_slots", "request_queue_timeout_seconds", "role", "compute", "device", "residency",
                     "admission_pool", "concurrency_limit", "memory_required_mb",
                     "eviction_eligible", "vram_required_mb", "vram_fixed_mb",
                     "vram_per_slot_mb", "context_size", "default_max_output_tokens", "kv_unified", "context_pool_size", "context_pool_auto", "concurrency_auto", "n_batch", "n_ubatch",

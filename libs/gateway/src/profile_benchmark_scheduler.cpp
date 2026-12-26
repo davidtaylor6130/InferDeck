@@ -1,5 +1,7 @@
 #include "gateway/profile_benchmark_scheduler.hpp"
 
+#include "gateway/model_gpu.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <ctime>
@@ -124,8 +126,6 @@ void ProfileBenchmarkScheduler::evaluate() {
         }
     }
     if (manager_.snapshot().state == "running" || manager_.snapshot().state == "cancelling") return;
-    const auto gpu = gpu_.latest();
-    if (!gpu.available || gpu.vram_total_mb <= 0.0 || gpu.utilization_pct > 20.0) return;
     if (coordinator_.active_request_count() > 0 || coordinator_.queued_request_count() > 0 ||
         coordinator_.swap_in_progress()) return;
     const auto now = std::time(nullptr);
@@ -143,6 +143,10 @@ void ProfileBenchmarkScheduler::evaluate() {
             std::lock_guard lock(mutex_);
             if (attempted_date_[name] == today) continue;
         }
+        std::error_code file_error;
+        if (!std::filesystem::is_regular_file(info.gguf_path, file_error)) continue;
+        const auto gpu = gpu_for_model(gpu_.latest(), info);
+        if (!gpu.available || gpu.vram_total_mb <= 0.0 || gpu.utilization_pct > 20.0) continue;
         optimize::ProfileInput input;
         input.model = name;
         input.total_vram_mb = gpu.vram_total_mb;

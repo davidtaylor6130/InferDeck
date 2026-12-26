@@ -93,7 +93,7 @@ const value: GatewayValue = {
         single_tokens_per_second: 50.16, parallel_tokens_per_second: 51.24,
       },
     },
-    { id: 'parakeet-tdt-0.6b-v3', family: 'parakeet', runtime: 'sherpa_onnx', runtime_available: true, modality: 'audio_transcription', context_size: 0, vram_required_mb: 0, n_slots: 1, has_vision: false, loaded: true },
+    { id: 'parakeet-tdt-0.6b-v3', family: 'parakeet', runtime: 'sherpa_onnx', runtime_available: true, modality: 'audio_transcription', compute: 'cpu', context_size: 0, vram_required_mb: 0, n_slots: 1, has_vision: false, loaded: true },
     { id: 'supertonic-3', family: 'supertonic', runtime: 'sherpa_onnx', runtime_available: true, modality: 'audio_speech', context_size: 0, vram_required_mb: 0, n_slots: 1, has_vision: false, loaded: false },
     { id: 'stable-diffusion-v1-5-fp16', family: 'stable-diffusion-1.5', runtime: 'stable_diffusion_cpp', runtime_available: true, modality: 'image', capabilities: ['image_generation'], context_size: 0, vram_required_mb: 4096, n_slots: 1, has_vision: false, loaded: false },
     { id: 'ace-step-v1.5-turbo-q4', family: 'ace-step-1.5', runtime: 'ace_step_cpp', runtime_available: true, modality: 'audio_generation', capabilities: ['audio_generation'], context_size: 0, vram_required_mb: 8192, n_slots: 1, has_vision: false, loaded: false },
@@ -176,11 +176,11 @@ describe('pages', () => {
     const dictation = renderWith(<OperatePage section="dictation" />);
     const image = renderWith(<OperatePage section="image" />);
     const music = renderWith(<OperatePage section="music" />);
-    expect(llm).toContain('LLM models');
+    expect(llm).toContain('Text models');
     expect(llm).toContain('qwen3.6-35b-a3b');
     expect(dictation).toContain('Dictation models');
     expect(dictation).toContain('parakeet-tdt-0.6b-v3');
-    expect(dictation).toContain('Recording and playback stay in clients');
+    expect(dictation).toContain('Recording stays in clients');
     expect(dictation).not.toContain('microphone');
     expect(image).toContain('Image models');
     expect(image).toContain('stable-diffusion-v1-5-fp16');
@@ -256,7 +256,7 @@ describe('pages', () => {
     const dictation = renderWith(<ModelsPage section="dictation" />);
     const image = renderWith(<ModelsPage section="image" />);
     const music = renderWith(<ModelsPage section="music" />);
-    expect(llm).toContain('Get LLM models');
+    expect(llm).toContain('Get Text models');
     expect(llm).toContain('Discover');
     expect(llm).toContain('Downloads');
     expect(llm).toContain('Installed');
@@ -270,8 +270,8 @@ describe('pages', () => {
     expect(llm).not.toContain('Start with');
     expect(llm).not.toContain('aria-label="AI type"');
     expect(dictation).toContain('Get Dictation models');
-    expect(dictation).toContain('Speech to text');
-    expect(dictation).toContain('Text to speech');
+    expect(dictation).toContain('Search speech to text models');
+    expect(renderWith(<ModelsPage section="speech" />)).toContain('Get Speech models');
     expect(image).toContain('Get Image models');
     expect(image).toContain('Stable Diffusion');
     expect(image).toContain('stable-diffusion.cpp');
@@ -342,7 +342,7 @@ describe('pages', () => {
     const dictation = renderWith(<UsagePage section="dictation" />);
     const image = renderWith(<UsagePage section="image" />);
     const music = renderWith(<UsagePage section="music" />);
-    expect(llm).toContain('LLM usage');
+    expect(llm).toContain('Text usage');
     expect(llm).toContain('Estimated API cost');
     expect(llm).toContain('server-side prices configured for each model in Model Settings');
     expect(llm).toContain('Prompt processing');
@@ -383,8 +383,8 @@ describe('pages', () => {
     expect(renderWith(<OperatePage section="dictation" />)).toMatch(/Loaded[\s\S]*Ready to load[\s\S]*Stable API aliases/);
     expect(settings).toContain('aria-label="Unload qwen3.6-35b-a3b"');
     expect(settings).toContain('aria-label="Model settings for qwen3.6-35b-a3b"');
-    expect(llm).toContain('aria-label="Sort mobile LLM usage"');
-    expect(llm).toContain('aria-label="Per-model LLM usage cards"');
+    expect(llm).toContain('aria-label="Sort mobile text usage"');
+    expect(llm).toContain('aria-label="Per-model text usage cards"');
     expect(llm).toContain('<dt class="text-xs text-text-muted">Prompt processing</dt>');
     expect(dictation).toContain('aria-label="Per-model dictation usage cards"');
     expect(dictation).toContain('<dt class="text-xs text-text-muted">Billable work</dt>');
@@ -405,7 +405,7 @@ describe('pages', () => {
     const dictation = renderWith(<SystemPage section="dictation" />);
     const image = renderWith(<SystemPage section="image" />);
     const music = renderWith(<SystemPage section="music" />);
-    expect(llm).toContain('LLM accelerator');
+    expect(llm).toContain('Accelerator');
     expect(llm).toContain('GPU utilization');
     expect(llm).toContain('Warnings &amp; errors');
     expect(llm).toContain('Full gateway log');
@@ -418,12 +418,12 @@ describe('pages', () => {
     expect(dictation).toContain('Warnings &amp; errors');
     expect(dictation).toContain('Full gateway log');
     expect(dictation).toContain('collapsed for safety');
-    expect(image).toContain('Image accelerator');
+    expect(image).toContain('Accelerator');
     expect(image).toContain('Image runtimes');
     expect(image).toContain('stable-diffusion-v1-5-fp16');
     expect(image).toContain('Image generation health');
     expect(image).not.toContain('ace-step-v1.5-turbo-q4');
-    expect(music).toContain('Music accelerator');
+    expect(music).toContain('Accelerator');
     expect(music).toContain('Music runtimes');
     expect(music).toContain('ace-step-v1.5-turbo-q4');
     expect(music).toContain('Music generation health');

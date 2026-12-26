@@ -87,6 +87,49 @@ void start_process_watchdog() {
     }).detach();
 }
 
+/// <summary>
+/// Logs why the process is ending. A lost graphics card can throw inside a destructor, which ends up here, so
+/// that case is recorded and restarts the service like every other device loss. It handles SIGABRT, because on
+/// Windows std::set_terminate only covers the thread that calls it.
+/// </summary>
+void abort_handler(int) {
+    bool gpu_lost = false;
+    std::cerr << "=== abort called ===" << std::endl;
+    FILE* f = open_crash_log();
+    if (f) {
+        fprintf(f, "=== abort called ===\n");
+    }
+    const std::exception_ptr active = std::current_exception();
+    if (!active) {
+        std::cerr << "Abort: no active exception" << std::endl;
+        if (f) fprintf(f, "Abort: no active exception\n");
+    } else {
+        try {
+            std::rethrow_exception(active);
+        } catch (const std::exception& e) {
+            std::cerr << "Abort: std::exception: " << e.what() << std::endl;
+            if (f) fprintf(f, "Abort: std::exception: %s\n", e.what());
+            gpu_lost = inferdeck::provider::is_fatal_device_error(e.what());
+        } catch (...) {
+            std::cerr << "Abort: unknown exception" << std::endl;
+            if (f) fprintf(f, "Abort: unknown exception\n");
+        }
+    }
+    if (f) fclose(f);
+    if (gpu_lost) {
+        try {
+            if (!g_gpu_lost_restart.exchange(true)) {
+                std::error_code marker_error;
+                fs::remove(model_load_marker_path(), marker_error);
+                record_gpu_lost_restart();
+            }
+        } catch (...) {
+            std::cerr << "Abort: could not record the lost graphics card" << std::endl;
+        }
+        hard_exit(gpu_lost_exit_code);
+    }
+}
+
 void install_gpu_lost_handler() {
     inferdeck::provider::set_fatal_device_handler([](const std::string& runtime, const std::string& message) {
         if (g_gpu_lost_restart.exchange(true)) return;
@@ -104,10 +147,11 @@ void install_gpu_lost_handler() {
 }
 
 std::thread start_default_model_loader(model::BackendCoordinator& coordinator,
+                                       const inferdeck::gateway::ModelStore& model_store,
                                        std::string default_model, int preload_delay_ms) {
     static bool first_boot = true;
     const int delay_ms = std::exchange(first_boot, false) ? preload_delay_ms : 0;
-    return std::thread([&coordinator, default_model = std::move(default_model), delay_ms] {
+    return std::thread([&coordinator, &model_store, default_model = std::move(default_model), delay_ms] {
         const auto aborted = [] { return g_stop.load() || g_reload.load(); };
         if (!inferdeck::gateway::wait_for_default_preload(
                 std::chrono::milliseconds{delay_ms}, aborted,
@@ -115,6 +159,11 @@ std::thread start_default_model_loader(model::BackendCoordinator& coordinator,
                     return coordinator.get_loaded_model().has_value() || coordinator.swap_in_progress() ||
                            gpu_backoff_active(coordinator);
                 })) {
+            g_default_model_loading.store(false);
+            return;
+        }
+        if (model_store.is_offloaded(default_model)) {
+            foundation::LOG_INFO("default_model_load_skipped", "name={} reason=the model is on the NAS", default_model);
             g_default_model_loading.store(false);
             return;
         }
