@@ -56,6 +56,13 @@ TEST_CASE("Configuration schema rejects unknown keys with precise paths",
           "unknown configuration key: anthropic");
 }
 
+TEST_CASE("Configuration accepts only an empty or absolute offload root", "[config]") {
+    CHECK(validate_config_text("schema_version: 1\nmodel_store:\n  offload_root: ''\n"));
+    CHECK(validate_config_text("schema_version: 1\nmodel_store:\n  offload_root: '\\\\nas\\models'\n"));
+    CHECK_FALSE(validate_config_text("schema_version: 1\nmodel_store:\n  offload_root: models/nas\n"));
+    CHECK_FALSE(validate_config_text("schema_version: 1\nmodel_store:\n  offload_path: C:/nas\n"));
+}
+
 TEST_CASE("Configuration accepts separate media model defaults",
           "[config][media-defaults]") {
     const auto valid = validate_config_text(
@@ -228,6 +235,16 @@ model_registry:
     REQUIRE(result);
 }
 
+TEST_CASE("Gateway configuration rejects a device for runtimes that cannot use one", "[config][gpu]") {
+    const auto config = [](const std::string& runtime, const std::string& extra) {
+        return "server:\n  port: 11434\ndefault_model: voice\nmodel_registry:\n  - name: voice\n    runtime: " + runtime +
+            "\n    modality: audio_speech\n    n_slots: 1\n    device: \"RTX 2060\"\n" + extra;
+    };
+    const auto rejected = validate_config_text(config("windows_sapi", ""));
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().message.find("device cannot be set") != std::string::npos);
+}
+
 TEST_CASE("Gateway configuration decodes explicit model resource metadata",
           "[config][resources]") {
     const auto path = std::filesystem::temp_directory_path() /
@@ -255,7 +272,7 @@ TEST_CASE("Gateway configuration decodes explicit model resource metadata",
     CHECK(info.resource_metadata_explicit);
     CHECK(info.role == inferdeck::model::ModelRole::Media);
     CHECK(info.compute == inferdeck::model::ModelCompute::Cpu);
-    CHECK(info.residency == inferdeck::model::ResidencyPolicy::Always);
+    CHECK(info.residency == inferdeck::model::ResidencyPolicy::OnDemand);
     CHECK(info.admission_pool == "audio");
     CHECK(info.concurrency_limit == 1);
     CHECK(info.memory_required_mb == 32);
@@ -284,20 +301,6 @@ model_registry:
     concurrency_limit: 1
     memory_required_mb: 64
     eviction_eligible: false
-)"));
-    CHECK_FALSE(validate_config_text(R"(
-model_registry:
-  - name: evict-always
-    runtime: windows_sapi
-    modality: audio_speech
-    n_slots: 1
-    role: media
-    compute: cpu
-    residency: always
-    admission_pool: audio
-    concurrency_limit: 1
-    memory_required_mb: 32
-    eviction_eligible: true
 )"));
 }
 
@@ -463,11 +466,11 @@ TEST_CASE("Repository gateway configuration reserves measured target model resou
     CHECK(helper->resource_metadata_explicit);
     CHECK(helper->role == inferdeck::model::ModelRole::Helper);
     CHECK(helper->compute == inferdeck::model::ModelCompute::Cpu);
-    CHECK(helper->residency == inferdeck::model::ResidencyPolicy::Always);
+    CHECK(helper->residency == inferdeck::model::ResidencyPolicy::OnDemand);
     CHECK(helper->admission_pool == "helper");
     CHECK(helper->concurrency_limit == 1);
     CHECK(helper->memory_required_mb == 2048);
-    CHECK_FALSE(helper->eviction_eligible);
+    CHECK(helper->eviction_eligible);
 }
 
 TEST_CASE("Repository gateway configuration exposes native speech models",
@@ -945,7 +948,7 @@ model_registry:
                                      "\n      draft_tokens: 0\n"));
     CHECK_FALSE(validate_config_text(prefix + "      type: mtp\n      draft_model: " + draft_path + "\n"));
     CHECK_FALSE(validate_config_text(prefix + "      type: dspark\n      draft_model: " + draft_path + "\n"));
-    CHECK_FALSE(validate_config_text(R"(
+    const std::string radiance = R"(
 model_registry:
   - name: radiance-dflash
     runtime: radiance
@@ -954,8 +957,10 @@ model_registry:
     artifacts:
       model: C:/models/qwen
     speculative:
-      type: dflash
-      draft_model: )" + draft_path + "\n"));
+)";
+    CHECK_FALSE(validate_config_text(radiance + "      type: dflash\n"));
+    CHECK(validate_config_text(radiance + "      type: dflash2\n      draft_tokens: 7\n"));
+    CHECK_FALSE(validate_config_text(radiance + "      type: dflash2\n      draft_model: " + draft_path + "\n"));
 
     const auto path = std::filesystem::temp_directory_path() / "inferdeck-dflash-config.yml";
     { std::ofstream output(path); output << prefix << "      type: dflash2\n      draft_model: " << draft_path << "\n"; }

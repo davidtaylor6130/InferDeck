@@ -180,9 +180,6 @@ if(TARGET ggml-vulkan)
         ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/libs/third_party/llama.cpp/ggml/include
     )
-    set_target_properties(ggml-vulkan PROPERTIES
-        LINK_LIBRARIES "ggml-base;Vulkan::Vulkan"
-    )
 endif()
 
 # --- mtmd multimodal library (from llama.cpp) ---

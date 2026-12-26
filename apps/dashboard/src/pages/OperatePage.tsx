@@ -25,8 +25,8 @@ import { createPoller } from '../poller';
 import { modelHref, morphName, type ModelTab } from '../routes';
 import { stagger } from '../components/motion';
 import type { ModelInfo } from '../types';
-import { formatDuration, formatMb, formatTokenCount } from '../utils';
-import { MediaJobsPanel } from './MediaJobsPanel';
+import { formatDuration, formatMb, formatTokenCount, modelMemory } from '../utils';
+import { MediaJobsPanel, SPEECH_JOBS } from './MediaJobsPanel';
 import { ModelAliasPanel } from './ModelAliasPanel';
 
 const DISCARD_EDITS: ConfirmOptions = {
@@ -54,7 +54,8 @@ export function setStaged(target: Staged, path: Array<string | number>, value: C
 
 const SETTINGS_DESCRIPTION: Record<DashboardSection, string> = {
   llm: 'Load, unload, and tune the models the gateway actually runs. Saving applies the active profile automatically.',
-  dictation: 'Control backend speech services and tune their runtime profiles. Recording and playback stay in clients such as Open WebUI.',
+  dictation: 'Control the models that turn speech into text. Recording stays in clients such as Open WebUI.',
+  speech: 'Control the models that read text aloud, and the voices they use.',
   image: 'Control image generation runtimes, residency, and model profiles used by the Image API and dashboard generator.',
   music: 'Control music generation runtimes, residency, and model profiles used by the audio generation API and dashboard generator.',
   video: 'Control video generation runtimes, residency, and model profiles used by the video API and dashboard generator.',
@@ -134,7 +135,11 @@ export const OperatePage: React.FC<{ section: DashboardSection }> = ({ section }
       <PageHeader
         title={`${sectionLabel(section)} models`}
         subtitle={SETTINGS_DESCRIPTION[section]}
-        actions={<a href={`#store/${section}`} className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong bg-panel-slate shadow-card px-3 text-sm font-medium text-text-primary hover:bg-elevated-slate sm:min-h-8">Get more models</a>}
+        actions={<>
+          {section === 'speech' && <a href="#voices" className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong bg-panel-slate shadow-card px-3 text-sm font-medium text-text-primary hover:bg-elevated-slate sm:min-h-8">Voices</a>}
+          <a href="#storage" className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong bg-panel-slate shadow-card px-3 text-sm font-medium text-text-primary hover:bg-elevated-slate sm:min-h-8">Storage</a>
+          <a href={`#store/${section}`} className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong bg-panel-slate shadow-card px-3 text-sm font-medium text-text-primary hover:bg-elevated-slate sm:min-h-8">Get more models</a>
+        </>}
       />
 
       {error && <Notice tone="critical" role="alert">{error}</Notice>}
@@ -178,6 +183,7 @@ export const OperatePage: React.FC<{ section: DashboardSection }> = ({ section }
       <ModelAliasPanel section={section} />
 
       {section === 'dictation' && <MediaJobsPanel showEmpty />}
+      {section === 'speech' && <MediaJobsPanel {...SPEECH_JOBS} showEmpty />}
       {section === 'image' && (
         <MediaJobsPanel
           modalities={['image']}
@@ -889,7 +895,7 @@ const ModelRow: React.FC<{
     modalityLabel(model.modality),
     model.loaded ? `${active} of ${model.n_slots} slot${model.n_slots === 1 ? '' : 's'} busy` : `${model.n_slots} slot${model.n_slots === 1 ? '' : 's'}`,
     section === 'llm' && model.context_size ? `${formatTokenCount(model.context_size)} context` : '',
-    model.vram_required_mb ? formatMb(model.vram_required_mb) : '',
+    modelMemory(model),
     requests ? `${requests.toLocaleString()} request${requests === 1 ? '' : 's'}` : 'Not used yet',
   ].filter(Boolean);
   return (

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string>
 
 #define MA_NO_ENCODING
 #define MA_NO_DEVICE_IO
@@ -18,10 +19,10 @@
 namespace inferdeck::gateway {
 
 foundation::Result<model::TranscriptionRequest> decode_compressed_audio(
-    std::string_view content) {
+    std::string_view content, int max_seconds) {
     constexpr ma_uint32 sample_rate = 16000;
-    constexpr ma_uint64 max_frames =
-        static_cast<ma_uint64>(sample_rate) * 60ULL * 240ULL;
+    const ma_uint64 max_frames =
+        static_cast<ma_uint64>(sample_rate) * static_cast<ma_uint64>(max_seconds);
     ma_decoder_config config =
         ma_decoder_config_init(ma_format_f32, 1, sample_rate);
     ma_decoder decoder{};
@@ -54,7 +55,9 @@ foundation::Result<model::TranscriptionRequest> decode_compressed_audio(
     if (too_long) {
         return foundation::Err<model::TranscriptionRequest>(
             foundation::ErrorCode::InvalidArgument,
-            "audio duration is invalid or exceeds 4 hours");
+            max_seconds == 4 * 60 * 60
+                ? "audio duration is invalid or exceeds 4 hours"
+                : "audio is longer than " + std::to_string(max_seconds) + " seconds");
     }
     if (read_failed || frames_read == 0) {
         return foundation::Err<model::TranscriptionRequest>(

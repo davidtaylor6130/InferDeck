@@ -248,7 +248,7 @@ std::unique_ptr<IBackend> ModelRegistry::create(const std::string& name) const {
 }
 
 foundation::Result<std::unique_ptr<IBackend>> ModelRegistry::create_result(
-    const std::string& name) const {
+    const std::string& name, const std::optional<std::string>& device) const {
     ModelInfo info;
     BackendFactory factory;
     {
@@ -267,6 +267,7 @@ foundation::Result<std::unique_ptr<IBackend>> ModelRegistry::create_result(
         }
         factory = selected->second;
     }
+    if (device) info.device = *device;
     auto backend = factory(info);
     if (!backend) {
         return foundation::Err<std::unique_ptr<IBackend>>(

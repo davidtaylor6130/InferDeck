@@ -8,6 +8,7 @@
 #include "gateway/health_json.hpp"
 #include "gateway/openai_routes.hpp"
 #include "gateway/media_routes.hpp"
+#include "gateway/model_store.hpp"
 #include "gateway/openai_adapter.hpp"
 #include "gateway/openai_error.hpp"
 #include "gateway/route_manifest.hpp"
@@ -369,6 +370,7 @@ public:
     std::atomic<int> speech_chunk_count{0};
     std::atomic<int> speech_chunks_emitted{0};
     std::atomic<bool> speech_should_fail{false};
+    std::atomic<bool> speech_should_be_empty{false};
     std::atomic<bool> speech_should_cancel{false};
     std::atomic<bool> transcription_should_cancel{false};
     std::atomic<int> transcription_delay_ms{0};
@@ -676,6 +678,7 @@ public:
             return inferdeck::foundation::Err<AudioResult>(
                 ErrorCode::Cancelled, "cancelled");
         }
+        if (speech_should_be_empty.load()) return Ok(AudioResult{});
         AudioResult result;
         result.bytes = {std::byte{0x52}, std::byte{0x49}, std::byte{0x46}, std::byte{0x46}};
         result.content_type = request.format == "wav" ? "audio/wav" : "audio/mpeg";
@@ -884,7 +887,7 @@ struct TestServer {
         registry.set_factory([](const ModelInfo& info) {
             return std::make_unique<IModelMock>(info);
         });
-        for (const std::string runtime : {"stable_diffusion_cpp", "ltx_video_cpp", "ace_step_cpp", "sherpa_onnx", "whisper_cpp"}) {
+        for (const std::string runtime : {"stable_diffusion_cpp", "ltx_video_cpp", "ace_step_cpp", "sherpa_onnx", "whisper_cpp", "zonos3"}) {
             registry.register_factory(runtime, [](const ModelInfo& info) {
                 return std::make_unique<IModelMock>(info);
             });
@@ -4117,6 +4120,49 @@ TEST_CASE("Routes: POST /v1/audio/speech returns runtime audio", "[routes][speec
     ts.stop();
 }
 
+TEST_CASE("Routes: streamed speech without audio is an error, not an empty 200",
+          "[routes][speech]") {
+    TestServer ts;
+    auto info = make_info("speech-model");
+    info.runtime = "zonos3";
+    info.modality = "audio_speech";
+    info.capabilities = {"audio_speech"};
+    ts.registry.register_model(info);
+    REQUIRE(ts.coordinator.load("speech-model"));
+    REQUIRE(ts.start());
+    auto* backend = const_cast<IModelMock*>(
+        dynamic_cast<const IModelMock*>(
+            ts.coordinator.get_backend("speech-model")));
+    REQUIRE(backend);
+    httplib::Client client("127.0.0.1", ts.port);
+    for (const std::string format : {"mp3", "pcm"}) {
+        const auto post = [&] {
+            return client.Post("/v1/audio/speech",
+                nlohmann::json{{"model", "speech-model"}, {"input", "hello"},
+                               {"voice", "default"}, {"response_format", format}}.dump(),
+                "application/json");
+        };
+        const auto expect_error = [&](int status) {
+            const auto response = post();
+            REQUIRE(response);
+            CHECK(response->status == status);
+            CHECK(nlohmann::json::parse(response->body)["error"]["code"] ==
+                  "speech_generation_failed");
+        };
+        backend->speech_should_fail.store(true);
+        expect_error(400);
+        backend->speech_should_fail.store(false);
+        backend->speech_should_be_empty.store(true);
+        expect_error(500);
+        backend->speech_should_be_empty.store(false);
+        const auto response = post();
+        REQUIRE(response);
+        CHECK(response->status == 200);
+        CHECK(response->body == "RIFF");
+    }
+    ts.stop();
+}
+
 TEST_CASE("Routes: speech validates the OpenAI request contract before admission",
           "[routes][speech][validation]") {
     TestServer ts;
@@ -5706,3 +5752,103 @@ TEST_CASE("health body keeps ok true for CPU fallback and ranks reasons", "[heal
   CHECK(backoff["ok"] == false);
   CHECK(backoff["reason"] == "gpu_lost_backoff");
 }
+
+#ifdef _WIN32
+namespace {
+
+std::filesystem::path offloaded_route_model(TestServer& ts, ModelStore& store,
+                                            const std::filesystem::path& root, const std::string& name) {
+    ModelInfo info = make_info(name);
+    info.gguf_path = (root / (name + ".gguf")).string();
+    std::ofstream(info.gguf_path, std::ios::binary) << "weights";
+    ts.registry.register_model(info);
+    const auto id = store.offload({name});
+    REQUIRE(id);
+    for (int attempt = 0; attempt < 500 && !store.is_offloaded(name); ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    REQUIRE(store.is_offloaded(name));
+    return info.gguf_path;
+}
+
+std::filesystem::path offload_route_root() {
+    const auto root = std::filesystem::temp_directory_path() /
+        ("inferdeck-offload-route-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root / "nas");
+    return root;
+}
+
+}
+
+TEST_CASE("A request for an offloaded model starts one restore and keeps the resident model",
+          "[routes][offload]") {
+    const auto root = offload_route_root();
+    {
+        TestServer ts;
+        ModelStore store(root / "store", "", ts.coordinator);
+        store.set_offload_root(root / "nas");
+        offloaded_route_model(ts, store, root, "cold");
+        ts.registry.register_model(make_info("resident"));
+        REQUIRE(ts.coordinator.load("resident"));
+        ModelInfo second = make_info("second");
+        second.gguf_path = (root / "second.gguf").string();
+        std::ofstream(second.gguf_path, std::ios::binary) << "weights";
+        ts.registry.register_model(second);
+
+        auto deps = ts.make_deps();
+        deps.auto_swap = false;
+        deps.offload_gate = offload_load_gate(store, false);
+        const auto refused = ensure_model_loaded(deps, "cold");
+        CHECK(refused.code == "model_offloaded");
+        CHECK(store.transfers().size() == 1);
+
+        deps.auto_swap = true;
+        deps.offload_gate = offload_load_gate(store, true);
+        // A running offload held at its commit keeps the restore queued.
+        const Result<void> held = ts.coordinator.run_while_unloaded({}, [&]() -> Result<void> {
+            REQUIRE(store.offload({"second"}));
+            for (int request = 0; request < 3; ++request) {
+                const auto answer = ensure_model_loaded(deps, "cold");
+                CHECK(answer.status == 503);
+                CHECK(answer.code == "model_restoring");
+            }
+            CHECK(store.transfers().size() == 3);
+            httplib::Response response;
+            handle_chat_completions(json_request(
+                R"({"model":"cold","messages":[{"role":"user","content":"test"}]})"), response, deps);
+            CHECK(response.status == 503);
+            CHECK(response.get_header_value("Retry-After") == "10");
+            CHECK(nlohmann::json::parse(response.body)["error"]["code"] == "model_restoring");
+            return Ok();
+        });
+        REQUIRE(held);
+        CHECK(ts.coordinator.is_loaded("resident"));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("A model loaded during the copy is unloaded before its files go", "[routes][offload]") {
+    const auto root = offload_route_root();
+    {
+        TestServer ts;
+        ModelStore store(root / "store", "", ts.coordinator);
+        store.set_offload_root(root / "nas");
+        ModelInfo info = make_info("warm");
+        info.gguf_path = (root / "warm.gguf").string();
+        std::ofstream(info.gguf_path, std::ios::binary) << "weights";
+        ts.registry.register_model(info);
+        const Result<void> held = ts.coordinator.run_while_unloaded({}, [&]() -> Result<void> {
+            REQUIRE(store.offload({"warm"}));
+            return ts.coordinator.load("warm");
+        });
+        REQUIRE(held);
+        for (int attempt = 0; attempt < 500 && store.transfers().front().state != "completed"; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        CHECK(store.transfers().front().state == "completed");
+        CHECK_FALSE(ts.coordinator.is_loaded("warm"));
+        CHECK_FALSE(std::filesystem::exists(info.gguf_path));
+    }
+    std::filesystem::remove_all(root);
+}
+#endif

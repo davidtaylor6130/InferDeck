@@ -269,6 +269,14 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
             return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
                                          "model_store.archive_root cannot be empty");
         }
+        if (root["model_store"] && root["model_store"]["offload_root"] &&
+            !root["model_store"]["offload_root"].IsNull()) {
+            const std::string offload_root = root["model_store"]["offload_root"].as<std::string>();
+            if (!offload_root.empty() && !std::filesystem::path(offload_root).is_absolute()) {
+                return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
+                                             "model_store.offload_root must be an absolute path");
+            }
+        }
         std::unordered_set<std::string> names;
         std::unordered_map<std::string, int> admission_pool_limits;
         if (root["model_registry"]) {
@@ -334,6 +342,14 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
                      entry["request_queue_timeout_seconds"].as<int>() > 1800)) {
                     return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
                         "request_queue_timeout_seconds must be between 1 and 1800: " + name);
+                }
+                if (entry["device"] && !entry["device"].as<std::string>().empty()) {
+                    constexpr std::array fixed_device_runtimes{"radiance", "sherpa_onnx", "windows_sapi"};
+                    if (std::ranges::contains(fixed_device_runtimes, runtime) ||
+                        (entry["compute"] && entry["compute"].as<std::string>() == "cpu")) {
+                        return foundation::Err<void>(foundation::ErrorCode::InvalidArgument,
+                            "device cannot be set for a " + runtime + " or CPU model: " + name);
+                    }
                 }
                 const std::array resource_keys{
                     "role", "compute", "residency", "admission_pool",
@@ -585,15 +601,17 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
                     }
                     const std::string draft_model = speculative["draft_model"]
                         ? speculative["draft_model"].as<std::string>() : "";
-                    if (dflash && (draft_model.empty() || !std::filesystem::is_regular_file(draft_model))) {
+                    const bool separate_drafter = dflash &&
+                        runtime_contract->artifact_policy == model::RuntimeArtifactPolicy::Gguf;
+                    if (separate_drafter && (draft_model.empty() || !std::filesystem::is_regular_file(draft_model))) {
                         return foundation::Err<void>(
                             foundation::ErrorCode::InvalidArgument,
                             "DFlash requires an existing draft_model GGUF: " + name);
                     }
-                    if (!dflash && !draft_model.empty()) {
+                    if (!separate_drafter && !draft_model.empty()) {
                         return foundation::Err<void>(
                             foundation::ErrorCode::InvalidArgument,
-                            "draft_model is only used by dflash and dflash2: " + name);
+                            "draft_model is only used by dflash and dflash2 on runtimes that load a GGUF: " + name);
                     }
                     const int max_draft_tokens = dflash ? 16 : 4;
                     const int draft_tokens = speculative["draft_tokens"]

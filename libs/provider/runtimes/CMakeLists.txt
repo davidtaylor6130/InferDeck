@@ -53,6 +53,20 @@ target_include_directories(inferdeck-provider-jev_style PRIVATE "${CMAKE_SOURCE_
 target_compile_definitions(inferdeck-provider-jev_style PRIVATE INFERDECK_PROVIDER_VERSION="${PROJECT_VERSION}")
 list(APPEND _runtime_targets inferdeck-provider-jev_style)
 
+# ZONOS3 speech uses llama.cpp and mtmd like llama_cpp, plus LAME for MP3.
+find_package(mp3lame CONFIG)
+if(mp3lame_FOUND)
+    set(_llama "${CMAKE_SOURCE_DIR}/libs/third_party/llama.cpp")
+    inferdeck_add_provider(inferdeck-provider-zonos3 RUNTIME zonos3
+        SOURCES zonos3_provider.cpp "${_native}/src/zonos3_backend.cpp"
+        LIBRARIES model foundation llama llama-common mtmd mp3lame::mp3lame)
+    target_include_directories(inferdeck-provider-zonos3 PRIVATE
+        "${_native}/src" "${_llama}/include" "${_llama}/common" "${_llama}/tools/mtmd")
+    target_compile_definitions(inferdeck-provider-zonos3 PRIVATE
+        INFERDECK_PROVIDER_VERSION="${PROJECT_VERSION}" NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    list(APPEND _runtime_targets inferdeck-provider-zonos3)
+endif()
+
 get_target_property(_defines native_runtimes INTERFACE_COMPILE_DEFINITIONS)
 foreach(entry IN ITEMS
         "stable_diffusion_cpp;make_stable_diffusion_backend;INFERDECK_HAS_STABLE_DIFFUSION_CPP"
@@ -119,14 +133,14 @@ set(_ggml_include "${CMAKE_SOURCE_DIR}/libs/third_party/llama.cpp/ggml/include")
 if(EXISTS "${INFERDECK_STABLE_DIFFUSION_ROOT}/include/stable-diffusion.h")
     inferdeck_native_provider(inferdeck-provider-stub-stable_diffusion_cpp stable_diffusion_cpp
         make_stable_diffusion_backend OUTPUT_DIRECTORY "${_stub_dir}"
-        SOURCES "${_native}/src/stable_diffusion_backend.cpp" stubs/stable_diffusion_stub.cpp
-        INCLUDES "${INFERDECK_STABLE_DIFFUSION_ROOT}/include")
+        SOURCES "${_native}/src/stable_diffusion_backend.cpp" stubs/stable_diffusion_stub.cpp stubs/ggml_stub.cpp
+        INCLUDES "${INFERDECK_STABLE_DIFFUSION_ROOT}/include" "${_ggml_include}")
     inferdeck_provider_check_test(provider_dll_stable_diffusion_cpp inferdeck-provider-stub-stable_diffusion_cpp
         --model ${_fixture})
     inferdeck_native_provider(inferdeck-provider-stub-ltx_video_cpp ltx_video_cpp
         make_ltx_video_backend OUTPUT_DIRECTORY "${_stub_dir}"
-        SOURCES "${_native}/src/ltx_video_backend.cpp" stubs/stable_diffusion_stub.cpp
-        INCLUDES "${INFERDECK_STABLE_DIFFUSION_ROOT}/include")
+        SOURCES "${_native}/src/ltx_video_backend.cpp" stubs/stable_diffusion_stub.cpp stubs/ggml_stub.cpp
+        INCLUDES "${INFERDECK_STABLE_DIFFUSION_ROOT}/include" "${_ggml_include}")
     if(MSVC)
         target_compile_options(inferdeck-provider-stub-ltx_video_cpp PRIVATE /EHsc-)
     endif()
@@ -138,7 +152,7 @@ endif()
 if(EXISTS "${INFERDECK_ACESTEP_ROOT}/src/pipeline-synth.cpp")
     inferdeck_native_provider(inferdeck-provider-stub-ace_step_cpp ace_step_cpp
         make_ace_step_backend OUTPUT_DIRECTORY "${_stub_dir}"
-        SOURCES "${_native}/src/ace_step_backend.cpp" stubs/ace_step_stub.cpp
+        SOURCES "${_native}/src/ace_step_backend.cpp" stubs/ace_step_stub.cpp stubs/ggml_stub.cpp
         INCLUDES "${INFERDECK_ACESTEP_ROOT}" "${INFERDECK_ACESTEP_ROOT}/src"
                  "${INFERDECK_ACESTEP_ROOT}/vendor/yyjson" "${_ggml_include}")
     target_compile_definitions(inferdeck-provider-stub-ace_step_cpp PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -152,7 +166,7 @@ endif()
 if(EXISTS "${INFERDECK_WHISPER_ROOT}/include/whisper.h")
     inferdeck_native_provider(inferdeck-provider-stub-whisper_cpp whisper_cpp
         make_whisper_backend OUTPUT_DIRECTORY "${_stub_dir}"
-        SOURCES "${_native}/src/whisper_backend.cpp" stubs/whisper_stub.cpp
+        SOURCES "${_native}/src/whisper_backend.cpp" stubs/whisper_stub.cpp stubs/ggml_stub.cpp
         INCLUDES "${INFERDECK_WHISPER_ROOT}/include" "${_ggml_include}")
     inferdeck_provider_check_test(provider_dll_whisper_cpp inferdeck-provider-stub-whisper_cpp
         --artifact model=${_fixture} --artifact provider=cpu)

@@ -1,5 +1,5 @@
 param(
-    [string]$Revision = "080bbbe85230f624f0b52127f1ae1218247989f9",
+    [string]$Revision = "96ec4d9823e9d0211944172da35f9f29134af990",
     [string]$Model = "base.en",
     [string]$ModelRevision = "5359861c739e955e79d9a303bcbc70fb988958b1",
     [string]$ModelSha256 = "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",

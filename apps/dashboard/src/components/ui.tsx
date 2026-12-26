@@ -3,6 +3,7 @@ import { EllipsisHorizontalIcon } from '@heroicons/react/20/solid';
 import type { Tone } from '../types';
 import { clamp, toneBg, toneHex, toneLabel, toneText } from '../utils';
 import { SlidingIndicator, useSlidingIndicator } from './motion';
+import { Tooltip } from './Tooltip';
 
 type Children = { children?: React.ReactNode };
 
@@ -145,16 +146,17 @@ export const IconButton: React.FC<{
   disabled?: boolean;
   className?: string;
 }> = ({ label, children, onClick, tone = 'neutral', disabled, className = '' }) => (
+  <Tooltip content={label}>
   <button
     type="button"
     aria-label={label}
-    title={label}
-    disabled={disabled}
-    onClick={onClick}
-    className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-elevated-slate disabled:cursor-not-allowed disabled:opacity-40 sm:h-8 sm:w-8 ${tone === 'danger' ? 'text-danger-rose' : tone === 'blue' ? 'text-queue-blue' : 'text-text-secondary hover:text-text-primary'} ${className}`}
+    aria-disabled={disabled}
+    onClick={disabled ? undefined : onClick}
+    className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-elevated-slate aria-disabled:cursor-not-allowed aria-disabled:opacity-40 sm:h-8 sm:w-8 ${tone === 'danger' ? 'text-danger-rose' : tone === 'blue' ? 'text-queue-blue' : 'text-text-secondary hover:text-text-primary'} ${className}`}
   >
     {children}
   </button>
+  </Tooltip>
 );
 
 export const Switch: React.FC<{
@@ -382,8 +384,15 @@ export const EmptyState: React.FC<{ title: string; detail?: string; icon?: React
   </div>
 );
 
+const NOTICE_TONE: Partial<Record<Tone, string>> = {
+  critical: 'border-danger-rose/40 bg-danger-rose/15',
+  warn: 'border-warning-amber/40 bg-warning-amber/15',
+  good: 'border-success-green/40 bg-success-green/15',
+  info: 'border-queue-blue/40 bg-queue-blue/10',
+};
+
 export const Notice: React.FC<Children & { tone: Tone; role?: 'alert' | 'status'; className?: string }> = ({ tone, children, role, className = '' }) => (
-  <div role={role} className={`flex items-start gap-2.5 rounded-lg border border-border-slate bg-panel-slate px-3 py-2.5 text-sm text-text-secondary shadow-card ${className}`} style={{ borderLeftColor: toneHex(tone), borderLeftWidth: 3 }}>
+  <div role={role} className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-sm text-text-primary ${NOTICE_TONE[tone] ?? 'border-border-slate bg-elevated-slate'} ${className}`}>
     <div className="min-w-0 flex-1 break-words">{children}</div>
   </div>
 );

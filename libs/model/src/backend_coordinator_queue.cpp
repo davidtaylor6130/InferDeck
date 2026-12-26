@@ -322,11 +322,12 @@ bool BackendCoordinator::slot_growth_pays_locked(const std::string& name, time_p
     const int slots = it->second->n_slots();
     const int requests = static_cast<int>(waiting) + (active == active_requests_by_model_.end() ? 0 : active->second);
     if (!growing_pays(cost->second, slots, info.n_slots, requests)) return false;
-    int missing = it->second->estimate_vram_mb(info.n_slots) - it->second->estimate_vram_mb(slots) - available_vram_locked();
+    const GpuPool* gpu = gpu_locked(name);
+    int missing = it->second->estimate_vram_mb(info.n_slots) - it->second->estimate_vram_mb(slots) - available_vram_locked(gpu);
     double evict_ms = 0.0;
     for (const auto& [other, instance] : instances_) {
         if (missing <= 0) break;
-        if (other == name || !yields_for_growth_locked(other, now)) continue;
+        if (other == name || !yields_for_growth_locked(other, now) || gpu_locked(other) != gpu) continue;
         missing -= instance->estimate_vram_mb(instance->n_slots());
         const auto other_cost = model_costs_.find(other);
         if (other_cost != model_costs_.end()) evict_ms += other_cost->second.load_ms;
@@ -343,7 +344,7 @@ bool BackendCoordinator::yields_for_growth_locked(const std::string& name, time_
     const auto it = instances_.find(name);
     if (it == instances_.end() || !it->second || !it->second->is_loaded() || resizing_models_.contains(name) ||
         draining_models_.contains(name) || it->second->estimate_vram_mb(it->second->n_slots()) <= 0 ||
-        !it->second->info().eviction_eligible || it->second->info().residency == ResidencyPolicy::Always) return false;
+        !it->second->info().eviction_eligible) return false;
     const auto active = active_requests_by_model_.find(name);
     if (active != active_requests_by_model_.end() && active->second > 0) return false;
     if (std::any_of(waiters_.begin(), waiters_.end(),
@@ -431,10 +432,11 @@ std::vector<QueueInfo> BackendCoordinator::queue() const {
         bool prepared{false};
         std::int64_t score{0};
         std::uint64_t id{0};
+        const GpuPool* gpu{nullptr};
     };
     std::unordered_map<std::uint64_t, QueueOrderKey> order_keys;
     order_keys.reserve(waiters_.size());
-    std::int64_t highest_barrier_score = std::numeric_limits<std::int64_t>::min();
+    std::unordered_map<const GpuPool*, std::int64_t> barrier_scores;
     for (const auto& waiter : waiters_) {
         const auto age = std::chrono::duration_cast<std::chrono::seconds>(
             now - waiter.enqueued).count();
@@ -445,13 +447,17 @@ std::vector<QueueInfo> BackendCoordinator::queue() const {
         key.prepared = key.actionable && waiter.prepared;
         key.score = static_cast<std::int64_t>(waiter.priority) + age;
         key.id = waiter.id;
-        if (key.barrier) highest_barrier_score = std::max(highest_barrier_score, key.score);
+        key.gpu = gpu_locked(waiter.model);
+        if (key.barrier) {
+            const auto [score, inserted] = barrier_scores.emplace(key.gpu, key.score);
+            if (!inserted) score->second = std::max(score->second, key.score);
+        }
         order_keys.emplace(waiter.id, key);
     }
     for (auto& [_, key] : order_keys) {
+        const auto barrier = barrier_scores.find(key.gpu);
         if (!key.independent && !key.barrier &&
-            highest_barrier_score != std::numeric_limits<std::int64_t>::min() &&
-            key.score < highest_barrier_score) {
+            barrier != barrier_scores.end() && key.score < barrier->second) {
             key.actionable = false;
             key.prepared = false;
         }
@@ -660,8 +666,9 @@ bool BackendCoordinator::request_waits_for_priority_media_locked(
         bool any_session = false;
         bool matching_session = false;
         const auto now = clock::now();
+        const GpuPool* gpu = gpu_locked(name);
         for (const auto& [key, session] : priority_sessions_) {
-            if (!session.live(now)) continue;
+            if (!session.live(now) || gpu_locked(session.model) != gpu) continue;
             any_session = true;
             if (key == reservation_key && session.model == name) {
                 matching_session = true;
@@ -719,19 +726,21 @@ bool BackendCoordinator::swap_deferred_locked(const SlotWaiter& waiter, time_poi
     const auto own = instances_.find(waiter.model);
     if (own != instances_.end() && own->second && own->second->is_loaded()) return false;
     const auto info = registry_.get_info_result(waiter.model);
-    if (!info || (vram_budget_mb_ > 0 && available_vram_locked() >= info->vram_required_mb)) return false;
+    if (!info) return false;
+    const GpuPool* gpu = gpu_locked(waiter.model);
+    if (!gpu || (gpu->budget_mb > 0 && available_vram_locked(gpu) >= info->vram_required_mb)) return false;
     std::int64_t reclaimable_mb = 0;
     for (const auto& [name, backend] : instances_) {
         const auto active = active_requests_by_model_.find(name);
         if (name != waiter.model && !resizing_models_.contains(name) &&
             (active == active_requests_by_model_.end() || active->second == 0) &&
-            backend && backend->is_loaded() && backend->execution_healthy() &&
+            backend && backend->is_loaded() && gpu_locked(name) == gpu && backend->execution_healthy() &&
             backend->can_reclaim_idle_context()) reclaimable_mb += backend->reclaimable_idle_context_mb();
     }
-    if (vram_budget_mb_ > 0 && reclaimable_mb > 0 && reclaimable_mb >= info->vram_required_mb - available_vram_locked()) return false;
+    if (gpu->budget_mb > 0 && reclaimable_mb > 0 && reclaimable_mb >= info->vram_required_mb - available_vram_locked(gpu)) return false;
     for (const auto& [name, backend] : instances_) {
         if (!backend || !backend->is_loaded() || !backend->info().eviction_eligible ||
-            backend->info().residency == ResidencyPolicy::Always ||
+            (gpu->budget_mb > 0 && gpu_locked(name) != gpu) ||
             is_independent_sidecar(backend->info())) continue;
         const auto use = model_use_.find(name);
         if (use == model_use_.end() || waiter.priority > use->second.priority ||
@@ -753,17 +762,20 @@ bool BackendCoordinator::waiter_is_next_locked(std::uint64_t id, time_point now)
         waiters_.begin(), waiters_.end(), [this](const SlotWaiter& waiter) {
             return waiter.prepared && waiter_is_actionable_locked(waiter);
         });
-    const SlotWaiter* resource_barrier = nullptr;
-    std::int64_t resource_barrier_score = std::numeric_limits<std::int64_t>::min();
+    struct Barrier {
+        const SlotWaiter* waiter{nullptr};
+        std::int64_t score{0};
+    };
+    std::unordered_map<const GpuPool*, Barrier> barriers;
     for (const auto& waiter : waiters_) {
         if (!waiter_is_resource_barrier_locked(waiter)) {
             continue;
         }
         const auto score = score_for(waiter);
-        if (!resource_barrier || score > resource_barrier_score ||
-            (score == resource_barrier_score && waiter.id < resource_barrier->id)) {
-            resource_barrier = &waiter;
-            resource_barrier_score = score;
+        Barrier& barrier = barriers[gpu_locked(waiter.model)];
+        if (!barrier.waiter || score > barrier.score ||
+            (score == barrier.score && waiter.id < barrier.waiter->id)) {
+            barrier = {&waiter, score};
         }
     }
     const SlotWaiter* selected = nullptr;
@@ -773,9 +785,10 @@ bool BackendCoordinator::waiter_is_next_locked(std::uint64_t id, time_point now)
         if (has_prepared && !waiter.prepared &&
             !model_is_independent_sidecar_locked(waiter.model)) continue;
         const auto score = score_for(waiter);
-        if (resource_barrier && waiter.id != resource_barrier->id &&
+        const auto barrier = barriers.find(gpu_locked(waiter.model));
+        if (barrier != barriers.end() && waiter.id != barrier->second.waiter->id &&
             !model_is_independent_sidecar_locked(waiter.model) &&
-            score < resource_barrier_score) continue;
+            score < barrier->second.score) continue;
         if (!selected || score > selected_score ||
             (score == selected_score && waiter.id < selected->id)) {
             selected = &waiter;

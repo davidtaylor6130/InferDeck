@@ -6,6 +6,7 @@
 #include "foundation/event_bus.hpp"
 #include "gateway/api_key_store.hpp"
 #include "gateway/compute_resource.hpp"
+#include "gateway/ensure_loaded_result.hpp"
 #include "gateway/swap_tracker.hpp"
 #include "model/backend_coordinator.hpp"
 #include "model/model_registry.hpp"
@@ -46,6 +47,8 @@ struct GatewayDeps {
     std::size_t transcription_max_body_bytes{200ULL << 20};
     std::size_t transcription_decoded_budget_bytes{1024ULL << 20};
     std::function<bool()> auto_load_blocked{};
+    /// <summary>Set when a model's files are on the NAS; returns the answer to send instead of loading.</summary>
+    std::function<std::optional<EnsureLoadedResult>(const std::string&)> offload_gate{};
 };
 
 inline std::string media_default_model(const GatewayDeps& deps,
@@ -105,6 +108,10 @@ void record_request(const GatewayDeps& deps,
                     std::int64_t input_characters = 0,
                     const std::string& resolved_model_name = {},
                     const RequestObservation& observation = {});
+
+/// <summary>Writes the restore answer when the model is on the NAS; false leaves resp untouched.</summary>
+bool write_if_offloaded(httplib::Response& resp, const GatewayDeps& deps,
+                        const std::string& model_name);
 
 struct ResolvedModelName {
     std::string requested;
@@ -175,14 +182,6 @@ struct SwapAttribution {
 SwapStartResult start_swap_async(const GatewayDeps& deps, const std::string& model_name,
                                  bool defer_resource_busy = false,
                                  SwapAttribution attribution = {});
-
-struct EnsureLoadedResult {
-    bool ok{false};
-    int status{503};
-    std::string code{};
-    std::string message{};
-    foundation::ErrorCode error_code{foundation::ErrorCode::Unavailable};
-};
 
 // Ensure `model_name` is loaded, waiting out any in-progress swap (e.g. two
 // concurrent requests racing on a cold model) rather than returning 503. On

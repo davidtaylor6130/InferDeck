@@ -262,7 +262,9 @@ void run_image_request(const httplib::Request& req, httplib::Response& resp,
     if (!slot) {
         const int status = status_for(slot.error().code);
         const int internal_status = internal_status_for(slot.error().code);
-        write_error(resp, status, "image_admission_failed", slot.error().message);
+        if (!write_if_offloaded(resp, deps, runtime_model)) {
+            write_error(resp, status, "image_admission_failed", slot.error().message);
+        }
         record_media(deps, model_name, 0, internal_status, -1,
                      0.0, 0, observation);
         finish_job(

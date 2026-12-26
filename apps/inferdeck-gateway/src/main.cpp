@@ -49,6 +49,7 @@
 #include "gateway/config_repository.hpp"
 #include "gateway/metrics_builder.hpp"
 #include "gateway/media_routes.hpp"
+#include "gateway/model_gpu.hpp"
 #include "gateway/model_store.hpp"
 #include "gateway/openai_routes.hpp"
 #include "gateway/request_id.hpp"
@@ -146,11 +147,11 @@ int run_gateway(const fs::path& config_path) {
 
     model::BackendCoordinator coordinator(registry);
     g_coordinator.store(&coordinator);
-    configure_coordinator(coordinator, cfg);
+    const auto idle_unloader = configure_coordinator(coordinator, cfg);
     std::atomic<ComputeResource> maintenance_resource{ComputeResource::None};
     ModelStore model_store(cfg.model_store_root, cfg.model_store_archive_root,
-                           cfg.model_store_hf_token, coordinator, {}, {},
-                           &maintenance_resource);
+                           cfg.model_store_hf_token, coordinator, {}, {}, &maintenance_resource);
+    model_store.set_offload_root(cfg.model_store_offload_root, cfg.model_store_offload_username, cfg.model_store_offload_password);
 
     observability::Metrics metrics;
     observability::GpuTelemetry gpu;
@@ -202,11 +203,11 @@ int run_gateway(const fs::path& config_path) {
     deps.media_default_models = cfg.media_default_models;
     deps.api_keys = api_keys;
     apply_speech_deps(deps, cfg);
+    deps.offload_gate = offload_load_gate(model_store, cfg.auto_swap);
     deps.background_idle_after_seconds = cfg.background_idle_after_seconds;
     deps.public_data_plane_access = !cfg.auth_required;
     auto derivative_deps = deps;
-    derivative_deps.compatibility_profile =
-        CompatibilityProfile::OpenAIDerivative;
+    derivative_deps.compatibility_profile = CompatibilityProfile::OpenAIDerivative;
     ProfileBenchmarkManager profile_benchmark{
         coordinator,
         &swap_tracker,
@@ -237,13 +238,14 @@ int run_gateway(const fs::path& config_path) {
                 coordinator.set_vram_budget(static_cast<int>(g.vram_total_mb),
                                             cfg.vram_safety_margin_mb);
             }
-            if (g.available && g.vram_total_mb > 0.0 && g.vram_usage_valid) {
-                coordinator.update_vram_observation(
-                    static_cast<int>(std::ceil(g.vram_mb)),
-                    static_cast<int>(g.vram_total_mb),
-                    static_cast<int>(std::ceil(g.process_vram_mb)),
-                    g.sampled_at);
+            std::vector<model::GpuMemory> gpu_memory;
+            for (const auto& card : g.cards) {
+                gpu_memory.push_back({card.name,
+                                      card.vram_usage_valid ? static_cast<int>(std::ceil(card.vram_mb)) : -1,
+                                      static_cast<int>(card.vram_total_mb),
+                                      static_cast<int>(std::ceil(card.process_vram_mb))});
             }
+            coordinator.update_gpu_memory(gpu_memory, g.sampled_at);
             if (events.subscriber_count() > 0) {
                 const auto swap = swap_tracker.snapshot();
                 events.publish("stats", nlohmann::json{
@@ -689,7 +691,7 @@ int run_gateway(const fs::path& config_path) {
         if (!cfg.default_model.empty() && registry.has(cfg.default_model)) {
             g_default_model_loading.store(true);
             default_model_loader = start_default_model_loader(
-                coordinator, cfg.default_model, cfg.default_model_preload_delay_ms);
+                coordinator, model_store, cfg.default_model, cfg.default_model_preload_delay_ms);
         }
         LOG_INFO("server_listening", "host={} port={}", cfg.host, cfg.port);
         listen_ok = server.listen_after_bind();
@@ -772,7 +774,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::set_terminate(my_terminate_handler);
+    std::signal(SIGABRT, abort_handler);
 #ifdef _WIN32
     SymInitialize(GetCurrentProcess(), NULL, TRUE);
     SetUnhandledExceptionFilter(CrashHandler);

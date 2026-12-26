@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "gateway/api_key_store.hpp"
 #include "gateway/auth.hpp"
 #include "gateway/cors.hpp"
 #include "gateway/request_id.hpp"
@@ -239,6 +240,7 @@ TEST_CASE("Every mutating administrative route requires the control principal",
         {"POST", "/api/inferdeck/v1/media/audio/generations"},
         {"POST", "/api/inferdeck/v1/media/video/generations"},
         {"POST", "/api/inferdeck/v1/media/decisions"},
+        {"POST", "/api/inferdeck/v1/media/speech"},
         {"POST", "/api/inferdeck/v1/media/jobs/1/cancel"},
         {"POST", "/api/inferdeck/v1/optimize/profile"},
         {"POST", "/api/inferdeck/v1/optimize/benchmark"},
@@ -249,6 +251,10 @@ TEST_CASE("Every mutating administrative route requires the control principal",
         {"POST", "/api/inferdeck/v1/model-store/remove"},
         {"POST", "/api/inferdeck/v1/model-store/archive"},
         {"POST", "/api/inferdeck/v1/model-store/unregister"},
+        {"POST", "/api/inferdeck/v1/model-store/offload"},
+        {"POST", "/api/inferdeck/v1/model-store/restore"},
+        {"POST", "/api/inferdeck/v1/model-store/nas"},
+        {"POST", "/api/inferdeck/v1/model-store/transfers/1/cancel"},
         {"POST", "/api/inferdeck/v1/post-training/quantizations"},
         {"PUT", "/api/inferdeck/v1/model-aliases/stable-chat"},
         {"DELETE", "/api/inferdeck/v1/model-aliases/stable-chat"},
@@ -258,6 +264,8 @@ TEST_CASE("Every mutating administrative route requires the control principal",
         {"DELETE", "/api/inferdeck/v1/config/active"},
         {"POST", "/api/inferdeck/v1/models/load"},
         {"POST", "/api/inferdeck/v1/models/unload"},
+        {"POST", "/api/inferdeck/v1/voices"},
+        {"DELETE", "/api/inferdeck/v1/voices/voice_0123456789abcdef0123456789abcdef"},
     };
 
     RouteAuthConfig cfg;
@@ -313,6 +321,8 @@ TEST_CASE("Request policies enforce endpoint body and media constraints",
     CHECK(request_policy("POST", "/api/inferdeck/v1/media/images/generations")
               .max_body_bytes == inferdeck::gateway::json_body_limit);
     CHECK(request_policy("POST", "/api/inferdeck/v1/media/decisions")
+              .max_body_bytes == inferdeck::gateway::json_body_limit);
+    CHECK(request_policy("POST", "/api/inferdeck/v1/media/speech")
               .max_body_bytes == inferdeck::gateway::json_body_limit);
     CHECK(request_policy("POST", "/api/inferdeck/v1/media/audio/generations")
               .max_body_bytes == inferdeck::gateway::control_body_limit);
@@ -517,4 +527,26 @@ TEST_CASE("only exact authorized transcription uploads get the long read deadlin
     CHECK(upload.read(&byte, 1) == 1);
     CHECK(slow->timeout_ms == 30000);
     current_upload_stream = nullptr;
+}
+
+TEST_CASE("Voice enrolment is control only and bounded multipart", "[auth][voices]") {
+    auto keys = std::make_shared<inferdeck::gateway::ApiKeyStore>(":memory:");
+    const auto key = keys->create("speaker", 0);
+    REQUIRE(key);
+    RouteAuthConfig cfg;
+    cfg.control_allow_remote = true;
+    cfg.control_token = "control-token";
+    RouteAuthorizer authorizer(cfg, keys);
+    const std::string bearer = "Bearer " + key->key;
+    CHECK(authorizer.authorize(classify_route("POST", "/api/inferdeck/v1/voices"), bearer,
+                               "192.168.1.20", "192.168.1.10:11434", false) !=
+          AuthorizationStatus::Granted);
+    CHECK(authorizer.authorize(classify_route("POST", "/v1/audio/speech"), bearer,
+                               "192.168.1.20", "192.168.1.10:11434", false) ==
+          AuthorizationStatus::Granted);
+
+    const auto policy = request_policy("POST", "/api/inferdeck/v1/voices", true);
+    CHECK(policy.content == ContentPolicy::Multipart);
+    CHECK(policy.max_body_bytes == 11ULL * 1024ULL * 1024ULL);
+    CHECK_FALSE(policy.allow_chunked);
 }

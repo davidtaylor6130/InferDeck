@@ -4,7 +4,10 @@
 #include <cmath>
 #include <chrono>
 #include <cstddef>
+#include <cctype>
 #include <cwchar>
+#include <format>
+#include <functional>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -56,10 +59,10 @@ std::string narrow(const wchar_t* value) {
   return out;
 }
 
-class PdhGpuEngineCounter {
+class PdhInstanceCounter {
 public:
-  explicit PdhGpuEngineCounter(const wchar_t* path) : path_(path) {}
-  ~PdhGpuEngineCounter() {
+  explicit PdhInstanceCounter(const wchar_t* path) : path_(path) {}
+  ~PdhInstanceCounter() {
     if (query_) PdhCloseQuery(query_);
   }
 
@@ -104,88 +107,49 @@ private:
   bool initialized_{false};
 };
 
-class PdhLargeSumCounter {
-public:
-  explicit PdhLargeSumCounter(const wchar_t* path) : path_(path) {}
-  ~PdhLargeSumCounter() {
-    if (query_) PdhCloseQuery(query_);
-  }
-
-  std::optional<std::uint64_t> read() {
-    if (!ensure()) return std::nullopt;
-    if (PdhCollectQueryData(query_) != ERROR_SUCCESS) return std::nullopt;
-    DWORD buffer_size = 0;
-    DWORD item_count = 0;
-    auto status = PdhGetFormattedCounterArrayW(counter_, PDH_FMT_LARGE, &buffer_size, &item_count, nullptr);
-    if (status != PDH_MORE_DATA || buffer_size == 0 || item_count == 0) return std::nullopt;
-    std::vector<std::byte> buffer(buffer_size);
-    auto items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
-    status = PdhGetFormattedCounterArrayW(counter_, PDH_FMT_LARGE, &buffer_size, &item_count, items);
-    if (status != ERROR_SUCCESS) return std::nullopt;
-    std::uint64_t total = 0;
-    bool valid = false;
-    for (DWORD i = 0; i < item_count; ++i) {
-      if (items[i].FmtValue.CStatus != ERROR_SUCCESS) continue;
-      valid = true;
-      if (items[i].FmtValue.largeValue > 0) {
-        total += static_cast<std::uint64_t>(items[i].FmtValue.largeValue);
-      }
-    }
-    if (!valid) return std::nullopt;
-    return total;
-  }
-
-private:
-  bool ensure() {
-    if (initialized_) return query_ && counter_;
-    initialized_ = true;
-    if (PdhOpenQueryW(nullptr, 0, &query_) != ERROR_SUCCESS) return false;
-    if (PdhAddEnglishCounterW(query_, path_, 0, &counter_) != ERROR_SUCCESS) {
-      PdhCloseQuery(query_);
-      query_ = nullptr;
-      return false;
-    }
-    PdhCollectQueryData(query_);
-    return true;
-  }
-
-  const wchar_t* path_;
-  PDH_HQUERY query_{nullptr};
-  PDH_HCOUNTER counter_{nullptr};
-  bool initialized_{false};
-};
-
 struct DxgiAdapter {
   std::string name;
+  std::string luid;
   std::uint64_t dedicated_bytes{};
   Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
 };
 
-std::optional<DxgiAdapter> read_dxgi_adapter() {
-  IDXGIFactory1* factory = nullptr;
-  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || !factory) {
-    return std::nullopt;
-  }
-  std::optional<DxgiAdapter> best;
+/// <summary>Physical cards, largest memory first.</summary>
+std::vector<DxgiAdapter> read_dxgi_adapters() {
+  Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+  std::vector<DxgiAdapter> adapters;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) return adapters;
   for (UINT index = 0;; ++index) {
-    IDXGIAdapter1* adapter = nullptr;
-    const auto status = factory->EnumAdapters1(index, &adapter);
-    if (status == DXGI_ERROR_NOT_FOUND) break;
-    if (FAILED(status) || !adapter) break;
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+    if (FAILED(factory->EnumAdapters1(index, adapter.GetAddressOf()))) break;
     DXGI_ADAPTER_DESC1 desc{};
-    if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
-        desc.DedicatedVideoMemory > (best ? best->dedicated_bytes : 0)) {
-      best = DxgiAdapter{narrow(desc.Description), static_cast<std::uint64_t>(desc.DedicatedVideoMemory), {}};
-      adapter->QueryInterface(IID_PPV_ARGS(best->adapter.GetAddressOf()));
-    }
-    adapter->Release();
+    if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ||
+        desc.DedicatedVideoMemory == 0) continue;
+    DxgiAdapter card{narrow(desc.Description),
+                     std::format("luid_0x{:08x}_0x{:08x}_", static_cast<std::uint32_t>(desc.AdapterLuid.HighPart),
+                                 static_cast<std::uint32_t>(desc.AdapterLuid.LowPart)),
+                     static_cast<std::uint64_t>(desc.DedicatedVideoMemory), {}};
+    adapter.As(&card.adapter);
+    adapters.push_back(std::move(card));
   }
-  factory->Release();
-  return best;
+  std::ranges::stable_sort(adapters, std::greater{}, &DxgiAdapter::dedicated_bytes);
+  return adapters;
 }
 #endif
 
 } // namespace
+
+std::vector<detail::GpuEngineCounterSample> detail::samples_for_adapter(
+    const std::vector<GpuEngineCounterSample>& samples, std::string_view luid) {
+  const auto same = [](unsigned char left, unsigned char right) {
+    return std::tolower(left) == std::tolower(right);
+  };
+  std::vector<GpuEngineCounterSample> matching;
+  std::ranges::copy_if(samples, std::back_inserter(matching), [&](const GpuEngineCounterSample& sample) {
+    return !std::ranges::search(sample.instance, luid, same).empty();
+  });
+  return matching;
+}
 
 detail::GpuUtilizationWindow::GpuUtilizationWindow(std::int64_t window_ms)
     : window_ms_(std::max<std::int64_t>(1, window_ms)) {}
@@ -195,8 +159,8 @@ double detail::GpuUtilizationWindow::add(
     const std::vector<GpuEngineCounterSample>& samples) {
   std::unordered_map<std::string, double> engines;
   for (const auto& sample : samples) {
-    if (!std::isfinite(sample.utilization_pct) || sample.utilization_pct <= 0.0) continue;
-    engines[gpu_engine_key(sample.instance)] += sample.utilization_pct;
+    if (!std::isfinite(sample.value) || sample.value <= 0.0) continue;
+    engines[gpu_engine_key(sample.instance)] += sample.value;
   }
   if (!initialized_) {
     initialized_ = true;
@@ -313,10 +277,10 @@ void GpuTelemetry::record_external_sample(const GpuStats& s) {
 void GpuTelemetry::run_loop() {
   using namespace std::chrono;
 #ifdef _WIN32
-  PdhGpuEngineCounter gpu_util(L"\\GPU Engine(*)\\Utilization Percentage");
-  PdhLargeSumCounter dedicated_usage(L"\\GPU Adapter Memory(*)\\Dedicated Usage");
-  detail::GpuUtilizationWindow gpu_utilization;
-  std::optional<DxgiAdapter> adapter;
+  PdhInstanceCounter gpu_util(L"\\GPU Engine(*)\\Utilization Percentage");
+  PdhInstanceCounter dedicated_usage(L"\\GPU Adapter Memory(*)\\Dedicated Usage");
+  std::unordered_map<std::string, detail::GpuUtilizationWindow> gpu_utilization;
+  std::vector<DxgiAdapter> adapters;
   auto next_adapter_refresh = steady_clock::time_point::min();
 #endif
   while (running_.load()) {
@@ -325,29 +289,45 @@ void GpuTelemetry::run_loop() {
 #ifdef _WIN32
     const auto steady_now = s.sampled_at;
     if (steady_now >= next_adapter_refresh) {
-      adapter = read_dxgi_adapter();
-      next_adapter_refresh = steady_now + (adapter ? seconds{30} : seconds{5});
+      adapters = read_dxgi_adapters();
+      next_adapter_refresh = steady_now + (adapters.empty() ? seconds{5} : seconds{30});
     }
-    auto util = gpu_util.read();
-    auto used_bytes = dedicated_usage.read();
-    if (adapter || util || used_bytes) {
+    constexpr double bytes_per_mb = 1024.0 * 1024.0;
+    const auto util = gpu_util.read();
+    const auto used_bytes = dedicated_usage.read();
+    if (!adapters.empty() || util || used_bytes) {
       s.available = true;
       s.provider = "windows_pdh_dxgi";
-      s.gpu_name = adapter ? adapter->name : "Windows GPU";
-      s.utilization_pct = util
-          ? gpu_utilization.add(steady_ms(), *util)
-          : 0.0;
-      s.vram_mb = used_bytes ? static_cast<double>(*used_bytes) / (1024.0 * 1024.0) : 0.0;
-      if (adapter && adapter->dedicated_bytes > 0) {
-        const double total_mb = static_cast<double>(adapter->dedicated_bytes) / (1024.0 * 1024.0);
-        s.vram_total_mb = total_mb;
-        DXGI_QUERY_VIDEO_MEMORY_INFO local{};
-        if (adapter->adapter && SUCCEEDED(adapter->adapter->QueryVideoMemoryInfo(
-                0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local))) {
-          s.process_vram_mb = static_cast<double>(local.CurrentUsage) / (1024.0 * 1024.0);
-          s.vram_usage_valid = used_bytes.has_value();
+      s.gpu_name = "Windows GPU";
+      for (const auto& adapter : adapters) {
+        GpuCard card;
+        card.name = adapter.name;
+        card.vram_total_mb = static_cast<double>(adapter.dedicated_bytes) / bytes_per_mb;
+        if (util) {
+          card.utilization_pct = gpu_utilization[adapter.luid].add(
+              steady_ms(), detail::samples_for_adapter(*util, adapter.luid));
         }
-        s.reason = "vram_total_mb=" + std::to_string(static_cast<int>(total_mb));
+        if (used_bytes) {
+          const auto usage = detail::samples_for_adapter(*used_bytes, adapter.luid);
+          for (const auto& sample : usage) card.vram_mb += std::max(0.0, sample.value) / bytes_per_mb;
+          DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+          if (!usage.empty() && adapter.adapter && SUCCEEDED(adapter.adapter->QueryVideoMemoryInfo(
+                  0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local))) {
+            card.process_vram_mb = static_cast<double>(local.CurrentUsage) / bytes_per_mb;
+            card.vram_usage_valid = true;
+          }
+        }
+        s.cards.push_back(std::move(card));
+      }
+      if (!s.cards.empty()) {
+        const GpuCard& largest = s.cards.front();
+        s.gpu_name = largest.name;
+        s.utilization_pct = largest.utilization_pct;
+        s.vram_mb = largest.vram_mb;
+        s.vram_total_mb = largest.vram_total_mb;
+        s.process_vram_mb = largest.process_vram_mb;
+        s.vram_usage_valid = largest.vram_usage_valid;
+        s.reason = "vram_total_mb=" + std::to_string(static_cast<int>(largest.vram_total_mb));
       }
     } else {
       s.available = false;

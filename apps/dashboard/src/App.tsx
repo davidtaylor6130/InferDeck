@@ -15,6 +15,7 @@ import {
 import { getHealth, getPricing } from './api';
 import { DashboardAccess, useDashboardAccess } from './components/DashboardAccess';
 import { FeedbackProvider, useFeedback } from './components/Feedback';
+import { TitleTooltips } from './components/Tooltip';
 import { ThemeSwitch } from './components/ThemeSwitch';
 import { SectionSwitch } from './components/SectionSwitch';
 import { BusyMark, Dot } from './components/ui';
@@ -35,6 +36,8 @@ import { RequestsPage } from './pages/RequestsPage';
 import { SystemPage } from './pages/SystemPage';
 import { UsagePage } from './pages/UsagePage';
 import { VideoPage } from './pages/VideoPage';
+import { StoragePage } from './pages/StoragePage';
+import { VoicesPage } from './pages/VoicesPage';
 import { DecisionPage } from './pages/DecisionPage';
 import { NAV_ITEMS, navIdForRoute, pageKey, parseRoute, routeDepth, routeTitle, sectionStep, type NavId, type Route } from './routes';
 import { compactModel, timeAgo } from './utils';
@@ -57,7 +60,7 @@ const supportsViewTransitions = typeof document !== 'undefined' && 'startViewTra
 const currentRoute = (): Route => (typeof window === 'undefined' ? { page: 'home' } : parseRoute(window.location.hash));
 
 const App: React.FC = () => (
-  <FeedbackProvider><DashboardAccess><GatewayProvider>
+  <FeedbackProvider><TitleTooltips /><DashboardAccess><GatewayProvider>
     <Shell />
   </GatewayProvider></DashboardAccess></FeedbackProvider>
 );
@@ -164,6 +167,8 @@ const RouteView: React.FC<{ route: Route }> = ({ route }) => {
     case 'home': return <OverviewPage />;
     case 'requests': return <RequestsPage />;
     case 'settings': return <ApiSettingsPage />;
+    case 'storage': return <StoragePage />;
+    case 'voices': return <VoicesPage />;
     case 'post-training': return <FutureWorkspacePage area="post-training" />;
     case 'model': return <ModelDetailPage id={route.id} tab={route.tab} />;
     case 'generate':
@@ -267,6 +272,8 @@ const TopBar: React.FC<{ route: Route }> = ({ route }) => {
     crumbs.push({ label: area?.label ?? '' }, { label: sectionLabel(route.section) });
   } else if (route.page === 'generate') {
     crumbs.push({ label: 'Generate' }, { label: route.kind[0].toUpperCase() + route.kind.slice(1) });
+  } else if (route.page === 'storage' || route.page === 'voices') {
+    crumbs.push({ label: 'Models', href: route.page === 'voices' ? '#models/speech' : '#models/llm' }, { label: routeTitle(route) });
   } else {
     crumbs.push({ label: routeTitle(route) });
   }
@@ -362,7 +369,7 @@ const HealthNotices: React.FC = () => {
   if (connection !== 'connected' || dismissed || notices.length === 0) return null;
   return (
     <aside className="mx-auto max-w-[1200px] px-4 pt-4 sm:px-6 lg:px-8" aria-label="Configuration notices">
-      <div className="flex items-start gap-3 rounded-lg border border-border-slate border-l-warning-amber bg-panel-slate px-3.5 py-2.5 text-sm text-text-secondary shadow-card [border-left-width:3px]">
+      <div className="flex items-start gap-3 rounded-lg border border-warning-amber/40 bg-warning-amber/15 px-3.5 py-2.5 text-sm text-text-primary">
         <ul className="min-w-0 flex-1 space-y-0.5">
           {notices.map(notice => <li key={notice}>{notice}</li>)}
         </ul>

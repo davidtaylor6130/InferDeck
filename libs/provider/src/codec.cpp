@@ -79,7 +79,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(ModelCompute, {
     {ModelCompute::CudaGpu, "cuda_gpu"}, {ModelCompute::RocmGpu, "rocm_gpu"},
     {ModelCompute::Mixed, "mixed"}})
 NLOHMANN_JSON_SERIALIZE_ENUM(ResidencyPolicy, {
-    {ResidencyPolicy::Managed, "managed"}, {ResidencyPolicy::Always, "always"},
+    {ResidencyPolicy::Managed, "managed"},
     {ResidencyPolicy::OnDemand, "on_demand"}})
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SamplingConfig, temperature, top_p, top_k, min_p,
@@ -91,7 +91,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ProfileOptimizationInfo, status,
     quality_passes, quality_total, single_tokens_per_second, parallel_tokens_per_second,
     schedule_enabled, schedule_window_start, schedule_window_end)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ModelInfo, name, family, runtime, modality, role,
-    compute, residency, admission_pool, concurrency_limit, memory_required_mb, eviction_eligible,
+    compute, device, residency, admission_pool, concurrency_limit, memory_required_mb, eviction_eligible,
     resource_metadata_explicit, capabilities, gguf_path, mmproj_path, n_slots, min_slots,
     request_queue_timeout_seconds, vram_required_mb, vram_fixed_mb,
     vram_per_slot_mb, context_size, default_max_output_tokens, kv_unified, context_pool_size,

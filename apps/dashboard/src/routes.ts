@@ -9,6 +9,8 @@ export type Route =
   | { page: 'requests' }
   | { page: 'settings' }
   | { page: 'post-training' }
+  | { page: 'storage' }
+  | { page: 'voices' }
   | { page: SectionArea; section: DashboardSection; repo?: string }
   | { page: 'model'; id: string; tab?: ModelTab }
   | { page: 'generate'; kind: GenerateKind };
@@ -50,7 +52,7 @@ export function parseRoute(hash: string): Route {
   const path = hash.replace(/^#\/?/, '');
   const [head = '', ...rest] = path.split('/');
   const tail = rest.join('/');
-  if (head === 'requests' || head === 'settings' || head === 'post-training') return { page: head };
+  if (head === 'requests' || head === 'settings' || head === 'post-training' || head === 'storage' || head === 'voices') return { page: head };
   if (head === 'overview') return { page: 'home' };
   if (head === 'system') return { page: 'health', section: 'llm' };
   if (head === 'store') {
@@ -95,7 +97,7 @@ export const pageKey = (route: Route) =>
 export function routeDepth(route: Route): number {
   if (route.page === 'model') return 1;
   if (route.page === 'store' && route.repo) return 2;
-  if (route.page === 'store') return 1;
+  if (route.page === 'store' || route.page === 'storage' || route.page === 'voices') return 1;
   return 0;
 }
 
@@ -118,7 +120,7 @@ export const morphName = (kind: 'model' | 'repo', id: string) =>
   `${kind}-${id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
 
 export function navIdForRoute(route: Route): NavId {
-  if (route.page === 'store' || route.page === 'model') return 'models';
+  if (route.page === 'store' || route.page === 'model' || route.page === 'storage' || route.page === 'voices') return 'models';
   return route.page;
 }
 
@@ -127,6 +129,8 @@ export function routeTitle(route: Route): string {
   if (route.page === 'requests') return 'Requests';
   if (route.page === 'settings') return 'API Settings';
   if (route.page === 'post-training') return 'Post Training';
+  if (route.page === 'storage') return 'Storage';
+  if (route.page === 'voices') return 'Voices';
   if (route.page === 'model') return route.id;
   if (route.page === 'store') return 'Get models';
   if (route.page === 'generate') return 'Generate';

@@ -5,10 +5,10 @@ The source of the native Radiance engine lives in its own private repository, no
 | | |
 |---|---|
 | Repository | https://github.com/davidtaylor6130/InferDeck-Radiance (branch `inferdeck/brilliance-0.4.5`) |
-| Commit InferDeck uses | `25c624c2` |
+| Commit InferDeck uses | `ac41617a` |
 | Made from | [Brilliance](https://github.com/adamczhang/Brilliance) 0.4.5 (`6481d945`), the Windows port of [Radiance](https://codeberg.org/StillDeadcode/radiance) 2.9.0 (`acd90986`) |
 | Licence | Apache-2.0 |
-| Our additions | two commits: `win/embed/` (`radiance_embed.dll`, the in-process C ABI) with three small edits to `win/cmake` and `win/compat`, and the plugin loader checking host exports in `radiance_embed.dll` instead of the exe |
+| Our additions | three commits: `win/embed/` (`radiance_embed.dll`, the in-process C ABI) with three small edits to `win/cmake` and `win/compat`, the plugin loader checking host exports in `radiance_embed.dll` instead of the exe, and buffers reserved at start so that serving takes no new pinned memory |
 
 It is separate because it has its own toolchain (ROCm 10.2, about 2,400 files and the
 full upstream history) and its own release cycle. It is not a submodule, because a
@@ -36,8 +36,8 @@ Then package it as a new engine folder. The script copies the files that the tem
 has and writes `engine.json`:
 
 ```powershell
-scripts\New-RadianceEngine.ps1 -Out <stage>\radiance-2.9.0-25c624c2 -BuildRoot <checkout>\build-win\hip `
-    -Template C:\InferDeck\providers\radiance\engines\radiance-2.5.0-9fb19d4c -Version 2.9.0 -BasedOn "Brilliance 0.4.5" -Commit 25c624c2
+scripts\New-RadianceEngine.ps1 -Out <stage>\radiance-2.9.0-ac41617a -BuildRoot <checkout>\build-win\hip `
+    -Template C:\InferDeck\providers\radiance\engines\radiance-2.5.0-9fb19d4c -Version 2.9.0 -BasedOn "Brilliance 0.4.5" -Commit ac41617a
 ```
 
 All four kernel libraries (`libr4d`, `libgeneric`, `libavx`, `libref`) are required.

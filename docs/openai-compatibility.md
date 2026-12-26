@@ -140,7 +140,10 @@ runtime limits. Input is capped at 4096 Unicode characters, speed must be from
 and `stream_format: audio` is supported. Empty instructions are a harmless
 default. Non-empty instructions, SSE speech events, and response formats that a
 selected native model cannot produce return `unsupported_capability` after
-model resolution and before slot admission. Synthesis failures before the first
+model resolution and before slot admission. A `voice` ID cloned through
+InferDeck's control API is accepted by `zonos3` models
+([zonos3.md](zonos3.md#stored-voices)); InferDeck does not implement OpenAI's
+`/v1/audio/voices`. Synthesis failures before the first
 audio byte return an OpenAI error. A later failure closes the connection without
 the final chunk, so truncated audio is never reported as complete.
 

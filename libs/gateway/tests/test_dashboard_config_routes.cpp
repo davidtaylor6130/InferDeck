@@ -11,6 +11,8 @@
 #include "gateway/profile_benchmark_scheduler.hpp"
 #include "httplib.h"
 #include "model/backend_coordinator.hpp"
+#include "model/provider.hpp"
+#include "foundation/voice_file.hpp"
 #include "model/model_registry.hpp"
 #include "observability/gpu_telemetry.hpp"
 
@@ -23,6 +25,9 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <span>
+#include <vector>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
@@ -1520,7 +1525,7 @@ TEST_CASE("Scheduled optimization starts once while the gateway is idle",
     ConfigRouteServer routes(config);
     inferdeck::model::ModelInfo model;
     model.name = "scheduled-model";
-    model.gguf_path = "C:/fake/scheduled-model.gguf";
+    model.gguf_path = std::filesystem::absolute(__FILE__).string();
     model.context_size = 32768;
     model.n_slots = 1;
     model.min_slots = 1;
@@ -1673,15 +1678,22 @@ TEST_CASE("Profile analysis refuses to compete with GPU work",
           "[gateway][dashboard][optimize]") {
     TempConfig config;
     ConfigRouteServer routes(config);
+    inferdeck::model::ModelInfo model;
+    model.name = "small";
+    model.runtime = "llama_cpp";
+    model.device = "RTX 2060";
+    routes.registry.register_model(model);
     inferdeck::observability::GpuStats gpu;
     gpu.available = true;
     gpu.vram_total_mb = 32768.0;
-    gpu.utilization_pct = 50.0;
+    gpu.utilization_pct = 1.0;
+    gpu.cards = {{"AMD Radeon AI PRO R9700", 1.0, 1024.0, 32768.0, 0.0, true},
+                 {"NVIDIA GeForce RTX 2060 SUPER", 50.0, 1024.0, 8192.0, 0.0, true}};
     routes.gpu.record_external_sample(gpu);
     auto client = routes.client();
 
     const auto response = client.Post(
-        "/api/inferdeck/v1/optimize/profile", R"({"model":"anything"})",
+        "/api/inferdeck/v1/optimize/profile", R"({"model":"small"})",
         "application/json");
 
     REQUIRE(response);
@@ -2030,4 +2042,222 @@ TEST_CASE("Measured benchmark freezes request counts across slot reductions",
         CHECK(measured_slots[1] < measured_slots[0]);
         CHECK(result.has_recommendation);
     }
+}
+
+namespace {
+
+std::string voice_clip(int seconds, int amplitude = 8000, std::uint32_t rate = 16000,
+                       std::uint16_t channels = 1) {
+    const std::uint32_t bytes = static_cast<std::uint32_t>(seconds) * rate * channels * 2;
+    std::string wav = "RIFF";
+    const auto put = [&wav](std::uint32_t value, int size) {
+        for (int index = 0; index < size; ++index) {
+            wav.push_back(static_cast<char>((value >> (8 * index)) & 0xff));
+        }
+    };
+    put(36 + bytes, 4);
+    wav += "WAVEfmt ";
+    put(16, 4);
+    put(1, 2);
+    put(channels, 2);
+    put(rate, 4);
+    put(rate * channels * 2, 4);
+    put(channels * 2u, 2);
+    put(16, 2);
+    wav += "data";
+    put(bytes, 4);
+    for (std::uint32_t index = 0; index < bytes / 2; ++index) {
+        put(static_cast<std::uint16_t>((index / channels / 40) % 2 ? amplitude : -amplitude), 2);
+    }
+    return wav;
+}
+
+httplib::UploadFormDataItems voice_form(const std::string& clip) {
+    return {{"model", "clone", "", ""},
+            {"name", "Test voice", "", ""},
+            {"consent", "I own this voice or have its owner's permission to create a synthetic copy of it.", "", ""},
+            {"audio_sample", clip, "clip.wav", "audio/wav"}};
+}
+
+}
+
+TEST_CASE("Voice enrolment validates uploads, lists metadata and deletes by ID",
+          "[gateway][dashboard][voices]") {
+    TempConfig config;
+    ConfigRouteServer routes(config);
+    const fs::path directory = config.root / "voices";
+    inferdeck::model::ModelInfo info;
+    info.name = "clone";
+    info.runtime = "zonos3";
+    info.modality = "audio_speech";
+    info.capabilities = {"audio_speech"};
+    info.artifacts = {{"speaker_encoder", "encoder.gguf"}, {"voices", directory.string()}};
+    routes.registry.register_model(info);
+
+    auto samples = std::make_shared<std::size_t>(0);
+    inferdeck::model::ProviderDescriptor stub;
+    stub.contract = *inferdeck::model::standard_runtime_contracts().find("zonos3");
+    stub.factory = [](const inferdeck::model::ModelInfo&) {
+        return std::unique_ptr<inferdeck::model::IBackend>{};
+    };
+    stub.operation = [samples](const std::string&, const std::string& request) {
+        *samples = nlohmann::json::parse(request).at("samples").size();
+        return inferdeck::foundation::Result<std::string>(
+            nlohmann::json{{"row", std::vector<float>(inferdeck::foundation::kVoiceRowSize, 0.5f)}}.dump());
+    };
+    ModelRegistry providers;
+    inferdeck::model::install_providers(std::span(&stub, 1), providers, {});
+
+    auto client = routes.client();
+    const std::string path = "/api/inferdeck/v1/voices";
+    const auto refused = [&](const httplib::UploadFormDataItems& items) {
+        const auto response = client.Post(path, items);
+        REQUIRE(response);
+        CHECK(response->status >= 400);
+        CHECK(response->status < 500);
+        CHECK((!fs::exists(directory) || fs::is_empty(directory)));
+    };
+
+    auto items = voice_form(voice_clip(6));
+    items.erase(items.begin() + 2);
+    refused(items);
+    items = voice_form(voice_clip(6));
+    items[2].content += " ";
+    refused(items);
+    items = voice_form(voice_clip(6));
+    items.push_back({"extra", "1", "", ""});
+    refused(items);
+    items = voice_form(voice_clip(6));
+    items.push_back({"name", "Again", "", ""});
+    refused(items);
+    for (const std::string& name : {std::string{}, std::string{"a\nb"}, std::string(257, 'a'), std::string{"\xff"}}) {
+        items = voice_form(voice_clip(6));
+        items[1].content = name;
+        refused(items);
+    }
+    refused(voice_form(""));
+    refused(voice_form(std::string(10 * 1024 * 1024 + 1, 'x')));
+    refused(voice_form(voice_clip(6, 0)));
+    refused(voice_form(voice_clip(4)));
+    refused(voice_form(voice_clip(61)));
+    refused(voice_form("not audio at all"));
+    CHECK(*samples == 0);
+
+    const auto created = client.Post(path, voice_form(voice_clip(6, 8000, 44100, 2)));
+    REQUIRE(created);
+    REQUIRE(created->status == 201);
+    const auto voice = nlohmann::json::parse(created->body);
+    const std::string id = voice["id"];
+    CHECK(inferdeck::foundation::is_voice_id(id));
+    CHECK(voice["object"] == "audio.voice");
+    CHECK(*samples > 95000);
+    CHECK(*samples < 97000);
+    CHECK(inferdeck::foundation::read_voice_row(directory, id));
+
+    const auto listed = client.Get(path);
+    REQUIRE(listed);
+    const auto data = nlohmann::json::parse(listed->body)["data"];
+    REQUIRE(data.size() == 1);
+    CHECK(data[0]["id"] == id);
+    CHECK_FALSE(data[0].contains("row"));
+    CHECK(listed->body.find("voices") == std::string::npos);
+
+    const auto deleted = client.Delete(path + "/" + id);
+    REQUIRE(deleted);
+    CHECK(deleted->status == 200);
+    CHECK(client.Delete(path + "/" + id)->status == 404);
+    CHECK(client.Delete(path + "/voice_nope")->status == 404);
+    CHECK_FALSE(inferdeck::foundation::read_voice_row(directory, id));
+}
+
+TEST_CASE("Voice IDs and stored voice files are checked strictly", "[gateway][voices]") {
+    using inferdeck::foundation::is_voice_id;
+    using inferdeck::foundation::read_voice_row;
+    const std::string id = "voice_0123456789abcdef0123456789abcdef";
+    CHECK(is_voice_id(id));
+    CHECK_FALSE(is_voice_id(""));
+    CHECK_FALSE(is_voice_id("voice_0123456789ABCDEF0123456789ABCDEF"));
+    CHECK_FALSE(is_voice_id(id.substr(0, id.size() - 1)));
+    CHECK_FALSE(is_voice_id(id + "0"));
+    CHECK_FALSE(is_voice_id(id + std::string(1, '\0')));
+    CHECK_FALSE(is_voice_id("voice_../../../../../../etc/passwd000000"));
+    CHECK_FALSE(is_voice_id("voice_..\\..\\0123456789abcdef012345678"));
+    CHECK_FALSE(is_voice_id("C:/voices/voice_0123456789abcdef012345"));
+
+    TempConfig config;
+    const fs::path file = config.root / (id + ".json");
+    const auto fails = [&] {
+        const auto row = read_voice_row(config.root, id);
+        return !row;
+    };
+    CHECK(fails());
+    nlohmann::json voice{{"id", id}, {"name", "a"}, {"created_at", 1},
+                         {"row", std::vector<float>(inferdeck::foundation::kVoiceRowSize, 1.0f)}};
+    TempConfig::write(file, voice.dump());
+    CHECK_FALSE(fails());
+    TempConfig::write(file, voice.dump().substr(0, 100));
+    CHECK(fails());
+    voice["row"][0] = nullptr;
+    TempConfig::write(file, voice.dump());
+    CHECK(fails());
+    voice["row"][0] = 1e300;
+    TempConfig::write(file, voice.dump());
+    CHECK(fails());
+    voice["row"] = std::vector<float>(3, 1.0f);
+    TempConfig::write(file, voice.dump());
+    CHECK(fails());
+}
+
+TEST_CASE("The NAS folder is checked, saved and never returns its password",
+          "[gateway][dashboard][models]") {
+    TempConfig config;
+    TempConfig::write(config.base, "model_registry: []\n");
+    ModelRegistry store_registry;
+    BackendCoordinator store_coordinator{store_registry};
+    const auto model = config.root / "model.gguf";
+    TempConfig::write(model, "weights");
+    inferdeck::model::ModelInfo info;
+    info.name = "m";
+    info.gguf_path = model.string();
+    store_registry.register_model(info);
+    inferdeck::gateway::ModelStore store(config.root / "store", "", store_coordinator);
+    ConfigRouteServer routes(config, {}, {}, &store);
+    auto client = routes.client();
+    const auto set = [&](const nlohmann::json& body) {
+        return client.Post("/api/inferdeck/v1/model-store/nas", body.dump(), "application/json");
+    };
+
+    CHECK(set({{"root", "relative/folder"}})->status == 400);
+    const auto nas = config.root / "nas";
+    const auto saved = set({{"root", nas.string()}, {"username", "owner"}, {"password", "nas-secret"}});
+    REQUIRE(saved);
+    REQUIRE(saved->status == 200);
+    CHECK(saved->body.find("nas-secret") == std::string::npos);
+    CHECK(fs::is_empty(nas));
+    CHECK(store.offload_root() == nas);
+    CHECK(routes.reloads.load() == 0);
+    CHECK(TempConfig::read(config.active).find("nas-secret") != std::string::npos);
+    CHECK(set({{"root", (config.root / "nas2").string()}})->status == 200);
+    CHECK(set({{"root", nas.string()}, {"username", "owner"}, {"password", "nas-secret"}})->status == 200);
+    for (const std::string path : {"/api/inferdeck/v1/config", "/api/inferdeck/v1/model-store/storage"}) {
+        const auto shown = client.Get(path);
+        REQUIRE(shown);
+        REQUIRE(shown->status == 200);
+        CHECK(shown->body.find("nas-secret") == std::string::npos);
+    }
+
+#ifdef _WIN32
+    const auto offload = store.offload({"m"});
+    REQUIRE(offload);
+    for (int attempt = 0; attempt < 500 && !store.is_offloaded("m"); ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    REQUIRE(store.is_offloaded("m"));
+    const auto refused = set({{"root", ""}});
+    REQUIRE(refused);
+    CHECK(refused->status == 409);
+    CHECK(set({{"root", (config.root / "nas2").string()}})->status == 409);
+    CHECK(set({{"root", nas.string()}})->status == 200);
+    CHECK(store.offload_root() == nas);
+#endif
 }

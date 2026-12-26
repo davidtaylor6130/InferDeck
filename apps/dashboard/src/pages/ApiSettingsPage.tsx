@@ -275,7 +275,7 @@ export const ApiSettingsPage: React.FC = () => {
           Managed keys authenticate API clients. Their priority is owned by InferDeck and cannot be raised by a request.
         </p>
         {createdKey && (
-          <div className="mt-3 rounded-md border border-border-slate border-l-warning-amber bg-panel-slate p-3 [border-left-width:2px]">
+          <div className="mt-3 rounded-md border border-warning-amber/40 bg-warning-amber/15 p-3">
             <p className="text-sm text-warning-amber">
               This key is shown once. Save it before leaving this page.
             </p>

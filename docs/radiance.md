@@ -30,7 +30,7 @@ providers/
   radiance/
     radiance.provider.dll
     engines/
-      radiance-2.9.0-25c624c2/
+      radiance-2.9.0-ac41617a/
         engine.json
         bin/    radiance_embed.dll, amdhip64_7.dll, amd_comgr.dll, rocm_kpack.dll,
                 libomp.dll, av*.dll, sw*.dll
@@ -125,7 +125,7 @@ for edits). Load time is 16 s.
 | `artifacts.model` | `--model`, a `.rad` file |
 | `artifacts.kv_cache_dtype` | `--kv-cache-dtype` |
 | `artifacts.options` | passed through, split on spaces |
-| `artifacts.engine` | required: an engine folder name in `providers/radiance/engines/`, such as `radiance-2.9.0-25c624c2`, or an absolute path |
+| `artifacts.engine` | required: an engine folder name in `providers/radiance/engines/`, such as `radiance-2.9.0-ac41617a`, or an absolute path |
 
 The engine's memory is fixed when it loads, so changing the slot count reloads it
 (about 17 s) and clears its saved conversations. With `vram_fixed_mb` and
@@ -149,6 +149,10 @@ by the engine's own server code. `logit_bias`, `mirostat`, `tfs_z` and audio inp
 are refused with a clear error.
 
 ## Failures
+
+Engines before `ac41617a` could stop with "out of memory" when more requests than ever
+before ran at once while Windows had less than 1 GiB of RAM available. Newer ones reserve
+those buffers at start and log the reason for any other such stop.
 
 A device fault stops the engine: `execution_healthy` turns false and the
 coordinator reloads the model. If the card's streams will not drain during an
