@@ -19,6 +19,7 @@ On macOS no model has run yet.
 | `ace_step_cpp` (music) | Works, Vulkan | Builds, starts, no model tested | Metal, builds, no model tested |
 | `whisper_cpp` (transcription) | Works | Works on CPU, tested with a test model only | Builds, no model tested |
 | `sherpa_onnx` (speech, transcription) | Works, CPU | Works, CPU | CPU, builds, no model tested |
+| `zonos3` (speech, stored voices) | Works | Builds, starts, no model tested | Metal, not built yet |
 | `windows_sapi` (speech) | Works | Not possible: SAPI is part of Windows | Not possible: SAPI is part of Windows |
 | `radiance` (text) | Works, AMD HIP | Not possible: the engine is a Windows DLL and is not ported | Not possible: needs AMD HIP |
 
@@ -28,9 +29,15 @@ nobody has built it yet.
 Other differences:
 
 - **GPU readings.** Windows uses its performance counters. Linux reads AMD cards
-  from the `amdgpu` driver and NVIDIA cards from the driver's NVML library. Both
-  report the card with the most memory. macOS and other GPUs report nothing, so set
-  `gateway.vram_budget_mb`, or the gateway keeps one model loaded at a time.
+  from the `amdgpu` driver and NVIDIA cards from the driver's NVML library. Each card
+  has its own memory accounting, as on Windows. AMD names come from
+  `/usr/share/libdrm/amdgpu.ids`, part of the package `libdrm-common`. macOS and other
+  GPUs report nothing, so set `gateway.vram_budget_mb`, or the gateway keeps one model
+  loaded at a time.
+- **NAS storage.** Only Windows signs in to the share. On other systems, mount the
+  share yourself, set `model_store.offload_root` to a folder inside the mount and leave
+  the login empty. Use a folder that exists only on the NAS: an unmounted mount point
+  looks like an empty folder on the local disk.
 - **Service.** The NSSM scripts and the crash log with a stack trace are for
   Windows. Use Docker, systemd or launchd elsewhere; the system records crashes.
 - **Paths.** `config/gateway.yml` contains Windows paths. Use your own file on other
@@ -122,8 +129,9 @@ No real GPU has answered a request on Linux or macOS yet. Tested so far:
 - Linux Vulkan: the llama.cpp provider builds and answers chat requests on Mesa's
   software Vulkan device. Real AMD, Intel and NVIDIA cards are untested, and so are
   the two Docker GPU files.
-- Linux GPU readings: the AMD reader is tested with sample driver files. The NVIDIA
-  reader is untested.
+- Linux GPU readings: the AMD reader is tested with sample driver files, also for two
+  cards. The NVIDIA reader is untested, and no machine with several cards has run
+  models on Linux.
 - `METAL` builds and passes the tests in CI, but no model has run on it.
 - `CUDA`, and `HIP` on Linux, have never been built.
 
