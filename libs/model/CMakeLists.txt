@@ -9,6 +9,7 @@ set(MODEL_SOURCES
     src/backend_coordinator_queue.cpp
     src/backend_coordinator_execution.cpp
     src/backend_coordinator_residency.cpp
+    src/backend_coordinator_report.cpp
 )
 
 add_library(model STATIC ${MODEL_SOURCES})
