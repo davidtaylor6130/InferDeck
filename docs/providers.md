@@ -295,7 +295,7 @@ rolls back.
    Expected: Windows system DLLs, `vulkan-1.dll`, the MSVC runtime,
    and `sherpa-onnx-c-api.dll` and `libmp3lame.DLL` for sherpa-onnx. Nothing named
    `ggml`, `llama`, `spdlog`, or `fmt`: `cmake/vcpkg-triplets/x64-windows.cmake`
-   builds fmt and spdlog as static libraries, so every module holds a private
+   builds fmt, spdlog and OpenSSL as static libraries, so every module holds a private
    copy and no provider can load a mismatched shared one.
 
 5. **Check it without loading weights** (loads the library, runs `init`,

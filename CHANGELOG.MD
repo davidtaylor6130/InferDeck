@@ -9,6 +9,9 @@
   `compute: metal_gpu`. Windows builds still use Vulkan by default.
 - On Linux every AMD and NVIDIA card has its own memory accounting, and models can
   move to a mounted NAS folder.
+- Several InferDeck machines can share work. With a `mesh` block, a machine passes a
+  whole request to another one that finishes it clearly earlier or is the only one with
+  the model. It is off by default. See [docs/mesh.md](docs/mesh.md).
 
 ## [1.7.0] - 2026-12-25
 

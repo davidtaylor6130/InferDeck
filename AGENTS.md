@@ -14,6 +14,9 @@ macOS, see `docs/platforms.md`) that runs LLMs in-process via llama.cpp (Vulkan)
 because the user is on Windows and orphan `llama-server.exe` processes
 have been a pain point.
 
+"In-process" applies to every engine on this machine. A mesh peer is another
+complete InferDeck installation on another machine, not a helper process.
+
 ## Project Structure
 
 ```
@@ -258,7 +261,11 @@ one real GPU request per modality is mandatory after a runtime upgrade.
 ## Don'ts
 
 - **NO subprocess.** Don't call `llama-server.exe`. Don't `system()` or `popen()`.
-- **NO proxy design.** Use the llama.cpp library directly.
+- **NO proxy design.** Use the llama.cpp library directly. The one exception is
+  the mesh (ADR 0003): a gateway may relay a complete inference request to
+  another InferDeck gateway listed in `mesh.peers`. It must never start that
+  process, relay to `llama-server` or any other engine, split a request or model
+  across machines, or relay a request that was itself relayed.
 - **NO MMProj load on demand.** mmproj stays loaded for vision models.
 - **MTP is adaptive, not globally concurrent.** The selected Qwen3.6-27B
   profile uses MTP for one runnable request, switches to ordinary continuous

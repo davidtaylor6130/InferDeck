@@ -91,6 +91,9 @@ recommendations and setup suited to the actual hardware. See the
 - **Several graphics cards.** Each load goes to one card with room, or to the one
   whose models have been unused the longest. Memory is counted per card, and a
   `device` setting on a model overrides the choice.
+- **Several machines.** With the optional mesh, a busy InferDeck machine passes whole
+  requests to another one, and a model on one machine is usable from all. See
+  [the mesh guide](docs/mesh.md).
 - **Models on a NAS.** The Storage page moves any registered model to a network
   folder and back. A local file is deleted only after its copy was read back and
   matched, and a request for a moved model brings it back.

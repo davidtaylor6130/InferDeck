@@ -296,9 +296,15 @@ own. Files are mirrored by source path (`E:\InferDeck\models\a.gguf` becomes
 records each moved file, its NAS path, size and SHA-256. If that ledger is lost,
 copy the files back by hand from the mirrored folders.
 
+## Mesh
+
+`mesh` shares requests with other InferDeck machines. It has `name`, `secret`,
+`listen` and `peers`; see [mesh.md](mesh.md). The secret must be exactly 64
+hexadecimal characters, and `listen` or `peers` must be set.
+
 ## Secrets
 
-`auth.token`, `control.token`, `model_store.hf_token` and
+`auth.token`, `control.token`, `mesh.secret`, `model_store.hf_token` and
 `model_store.offload_password` are returned as
 `__INFERDECK_SECRET__`. Saving the masked document restores the corresponding
 persisted values inside `ConfigRepository` before validation. Secret handling
