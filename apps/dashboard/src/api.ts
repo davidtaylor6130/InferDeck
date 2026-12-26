@@ -444,6 +444,7 @@ function normalizeModel(value: unknown): ModelInfo | null {
     personal_default: asBoolean(entry.personal_default),
     modality: asString(entry.modality) ?? asString(inferdeck.modality),
     device: asString(entry.device),
+    compute: asString(entry.compute),
     capabilities: asStringArray(entry.capabilities) ?? asStringArray(inferdeck.capabilities),
     context_size: asNumber(entry.context_size) ?? 0,
     vram_required_mb: asNumber(entry.vram_required_mb) ?? asNumber(resources.vram_required_mb) ?? 0,

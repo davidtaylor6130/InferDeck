@@ -93,7 +93,7 @@ const value: GatewayValue = {
         single_tokens_per_second: 50.16, parallel_tokens_per_second: 51.24,
       },
     },
-    { id: 'parakeet-tdt-0.6b-v3', family: 'parakeet', runtime: 'sherpa_onnx', runtime_available: true, modality: 'audio_transcription', context_size: 0, vram_required_mb: 0, n_slots: 1, has_vision: false, loaded: true },
+    { id: 'parakeet-tdt-0.6b-v3', family: 'parakeet', runtime: 'sherpa_onnx', runtime_available: true, modality: 'audio_transcription', compute: 'cpu', context_size: 0, vram_required_mb: 0, n_slots: 1, has_vision: false, loaded: true },
     { id: 'supertonic-3', family: 'supertonic', runtime: 'sherpa_onnx', runtime_available: true, modality: 'audio_speech', context_size: 0, vram_required_mb: 0, n_slots: 1, has_vision: false, loaded: false },
     { id: 'stable-diffusion-v1-5-fp16', family: 'stable-diffusion-1.5', runtime: 'stable_diffusion_cpp', runtime_available: true, modality: 'image', capabilities: ['image_generation'], context_size: 0, vram_required_mb: 4096, n_slots: 1, has_vision: false, loaded: false },
     { id: 'ace-step-v1.5-turbo-q4', family: 'ace-step-1.5', runtime: 'ace_step_cpp', runtime_available: true, modality: 'audio_generation', capabilities: ['audio_generation'], context_size: 0, vram_required_mb: 8192, n_slots: 1, has_vision: false, loaded: false },

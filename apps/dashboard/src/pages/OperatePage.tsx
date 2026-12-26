@@ -25,7 +25,7 @@ import { createPoller } from '../poller';
 import { modelHref, morphName, type ModelTab } from '../routes';
 import { stagger } from '../components/motion';
 import type { ModelInfo } from '../types';
-import { formatDuration, formatMb, formatTokenCount } from '../utils';
+import { formatDuration, formatMb, formatTokenCount, modelMemory } from '../utils';
 import { MediaJobsPanel, SPEECH_JOBS } from './MediaJobsPanel';
 import { ModelAliasPanel } from './ModelAliasPanel';
 
@@ -895,7 +895,7 @@ const ModelRow: React.FC<{
     modalityLabel(model.modality),
     model.loaded ? `${active} of ${model.n_slots} slot${model.n_slots === 1 ? '' : 's'} busy` : `${model.n_slots} slot${model.n_slots === 1 ? '' : 's'}`,
     section === 'llm' && model.context_size ? `${formatTokenCount(model.context_size)} context` : '',
-    model.vram_required_mb ? formatMb(model.vram_required_mb) : '',
+    modelMemory(model),
     requests ? `${requests.toLocaleString()} request${requests === 1 ? '' : 's'}` : 'Not used yet',
   ].filter(Boolean);
   return (

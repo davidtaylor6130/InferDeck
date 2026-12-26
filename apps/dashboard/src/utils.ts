@@ -16,6 +16,12 @@ export function formatMb(mb?: number | null): string {
   return `${Math.round(mb)} MB`;
 }
 
+/** Graphics card memory of a model, or that it runs on the CPU and uses none. */
+export function modelMemory(model: { compute?: string; vram_required_mb: number }): string {
+  if (model.compute === 'cpu') return 'Runs on CPU';
+  return model.vram_required_mb > 0 ? `${formatMb(model.vram_required_mb)} of VRAM` : '';
+}
+
 export function timeAgo(value?: number | Date | string | null): string {
   if (!value) return 'N/A';
   const time = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : new Date(value).getTime();

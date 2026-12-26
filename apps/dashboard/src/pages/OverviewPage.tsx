@@ -35,6 +35,7 @@ import {
   formatCurrency,
   formatDuration,
   formatMb,
+  modelMemory,
   formatTokenCount,
   formatUptime,
   temperatureTone,
@@ -268,7 +269,7 @@ export const OverviewPage: React.FC = () => {
                         {model.primary && <Badge label="Primary" tone="info" />}
                       </div>
                       <p className="mt-0.5 truncate text-xs text-text-muted">
-                        {[modalityLabel(model.modality), model.modality === 'text' || !model.modality ? `${formatTokenCount(model.context_size)} context` : '', formatMb(model.vram_required_mb)].filter(Boolean).join(' · ')}
+                        {[modalityLabel(model.modality), model.modality === 'text' || !model.modality ? `${formatTokenCount(model.context_size)} context` : '', modelMemory(model)].filter(Boolean).join(' · ')}
                       </p>
                     </div>
                     <div className="w-full md:w-[440px] md:shrink-0">

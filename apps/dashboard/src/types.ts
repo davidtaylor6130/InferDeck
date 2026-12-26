@@ -22,6 +22,8 @@ export interface ModelInfo {
   modality?: string;
   /** Part of the name of the graphics card this model runs on. Empty means the largest card. */
   device?: string;
+  /** Where the model runs, such as `cpu` or `vulkan_gpu`. */
+  compute?: string;
   personal_default?: boolean;
   capabilities?: string[];
   context_size: number;
