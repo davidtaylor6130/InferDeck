@@ -54,6 +54,9 @@ target_link_libraries(gateway
         unofficial::sqlite3::sqlite3
 )
 
+# A mesh client waits this long for a peer to accept a request before it sends the body.
+target_compile_definitions(gateway PUBLIC CPPHTTPLIB_EXPECT_100_TIMEOUT_MSECOND=10000)
+
 if(WIN32)
     target_link_libraries(gateway PRIVATE winhttp bcrypt)
 endif()

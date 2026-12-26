@@ -2,7 +2,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -358,6 +360,35 @@ TEST_CASE("A conversation returns to the machine that holds its prompt cache", "
     CHECK(rig.activity.finished == 2);
 }
 
+TEST_CASE("Mesh compares files and the settings that change the answers", "[mesh][security]") {
+    model::ModelRegistry registry;
+    const auto add = [&registry](const std::string& name, std::map<std::string, std::string> artifacts) {
+        model::ModelInfo info;
+        info.name = name;
+        info.runtime = "sherpa_onnx";
+        info.artifacts = std::move(artifacts);
+        registry.register_model(info);
+    };
+    add("cpu", {{"engine", "vits"}, {"provider", "cpu"}, {"num_threads", "4"}});
+    add("fast", {{"engine", "vits"}, {"provider", "cuda"}, {"num_threads", "8"}});
+    add("other", {{"engine", "kokoro"}, {"provider", "cpu"}});
+    add("missing", {{"model", (std::filesystem::temp_directory_path() / "no-such-model.onnx").string()}});
+    model::BackendCoordinator coordinator{registry};
+    MeshHost host;
+    host.stopping = host.draining = [] { return false; };
+    host.gpu = [] { return observability::GpuStats{}; };
+    Mesh mesh(MeshConfig{"one", secret, "", {}}, host, GatewayDeps{coordinator, "10"});
+    mesh.start([](httplib::Server::Handler handler) { return handler; });
+    const auto file_id = [&mesh](const std::string& name) { return mesh.local_status(name).models.at(0).file_id; };
+    for (const char* name : {"cpu", "fast", "other"}) {
+        CAPTURE(name);
+        REQUIRE(eventually([&] { return !file_id(name).empty(); }));
+    }
+    CHECK(file_id("cpu") == file_id("fast"));
+    CHECK(file_id("cpu") != file_id("other"));
+    CHECK(file_id("missing").empty());
+}
+
 TEST_CASE("A burst does not pile up on one peer", "[mesh][relay]") {
     Machine rig("rig", {"chat"}, {});
     Machine desk("desk", {"chat"}, {rig.address()});
@@ -439,7 +470,11 @@ struct BrokenPeer {
             resp.set_chunked_content_provider("text/event-stream", [sent = false](std::size_t,
                                                                                   httplib::DataSink& sink) mutable {
                 const std::string text = "data: {\"part\":1,\"sequence_number\":7}\n\ndata: {\"cut";
-                if (sent) return false;
+                if (sent) {
+                    // Long enough for the start of the stream to reach the client on a busy computer.
+                    std::this_thread::sleep_for(500ms);
+                    return false;
+                }
                 sent = true;
                 return sink.write(text.data(), text.size());
             });

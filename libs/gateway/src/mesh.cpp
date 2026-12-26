@@ -58,13 +58,22 @@ bool hash_file_sample(const std::filesystem::path& path, std::uintmax_t size, fo
     return true;
 }
 
-/// <summary>Identifies a model by runtime, total file size and a sample of each file. Empty when a file is
-/// missing, for example because it is on the NAS.</summary>
+/// <summary>Identifies a model by runtime, total file size, a sample of each file and the settings that change its
+/// answers. Empty when a file is missing, for example because it is on the NAS.</summary>
 std::pair<std::string, double> identify_files(const model::ModelInfo& info) {
     std::set<std::string> files{info.gguf_path, info.mmproj_path};
-    for (const auto& [name, path] : info.artifacts) files.insert(path);
-    files.erase("");
     foundation::Sha256 hash;
+    for (const auto& [name, value] : info.artifacts) {
+        std::error_code error;
+        const std::filesystem::path path = foundation::expand_user_path(std::filesystem::path(value));
+        if (path.is_absolute() || std::filesystem::exists(path, error)) {
+            files.insert(value);
+        } else if (name != "provider" && name != "num_threads" && name != "backend") {
+            const std::string setting = name + "=" + value + "\n";
+            hash.update(setting.data(), setting.size());
+        }
+    }
+    files.erase("");
     std::multimap<std::uintmax_t, std::filesystem::path> by_size;
     std::uintmax_t total = 0;
     for (const std::string& file : files) {
@@ -133,7 +142,11 @@ bool Mesh::wait_or_stop(std::chrono::milliseconds duration) {
 
 void Mesh::run_facts() {
     do {
-        refresh_facts();
+        try {
+            refresh_facts();
+        } catch (const std::exception& error) {
+            LOG_ERROR("mesh_facts_failed", "error={}", error.what());
+        }
     } while (!wait_or_stop(facts_interval));
 }
 
@@ -240,7 +253,11 @@ std::string Mesh::status_text() {
 
 void Mesh::run_peer(std::size_t index) {
     do {
-        poll_peer(index);
+        try {
+            poll_peer(index);
+        } catch (const std::exception& error) {
+            LOG_ERROR("mesh_poll_failed", "peer={} error={}", config_.peers[index], error.what());
+        }
     } while (!wait_or_stop(poll_interval));
 }
 
@@ -339,7 +356,8 @@ void Mesh::start_listener(const RouteWrapper& wrap) {
         LOG_ERROR("mesh_listener_failed", "address={} error=TLS could not be prepared", config_.listen);
         return;
     }
-    server_->set_read_timeout(server_read_timeout);
+    // Short, because a connection holds a thread before it has shown the secret.
+    server_->set_read_timeout(std::chrono::seconds{10});
     server_->set_write_timeout(server_write_timeout);
     server_->set_payload_max_length(std::max(json_body_limit, deps_.transcription_max_body_bytes));
     server_->new_task_queue = [] { return new httplib::ThreadPool(listener_threads); };

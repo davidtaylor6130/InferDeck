@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "foundation/logging.hpp"
 #include "gateway/routes.hpp"
 
 namespace inferdeck::gateway {
@@ -54,7 +55,13 @@ MeshExchange::MeshExchange(std::unique_ptr<httplib::SSLClient> client, httplib::
     worker_ = std::thread([this] {
         httplib::Response response;
         httplib::Error error = httplib::Error::Success;
-        const bool sent = client_->send(request_, response, error);
+        bool sent = false;
+        try {
+            sent = client_->send(request_, response, error);
+        } catch (const std::exception& exception) {
+            foundation::LOG_ERROR("mesh_exchange_failed", "error={}", exception.what());
+            error = httplib::Error::Unknown;
+        }
         const std::lock_guard<std::mutex> lock(mutex_);
         complete_ = sent;
         error_ = error;

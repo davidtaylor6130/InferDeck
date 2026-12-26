@@ -53,7 +53,9 @@ from the key that holds the background lease.
   other machine needs at least the same context size and functions. Give the model the same
   name on both.
 - Both machines need the same major and minor InferDeck version.
-- A machine does not take requests for a model that it moved to the NAS.
+- A machine does not take requests for a model that it moved to the NAS. After a restart
+  it also cannot compare that model's files, so it brings the model back instead of
+  using another machine.
 - Memory rules stay on each machine. With several graphics cards, each card is
   counted separately.
 
