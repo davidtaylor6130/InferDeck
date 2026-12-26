@@ -197,10 +197,15 @@ TEST_CASE("Offload never deletes a local file it cannot verify", "[model-store][
                 if (transfers.front().bytes_done == transfers.front().bytes_total) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds{10});
             }
-            write_file(model, "changed again");
+            // Windows refuses the write while the store still has the file open to finish the copy.
+            for (int attempt = 0; attempt < 500 && read_file(model) != "changed again"; ++attempt) {
+                write_file(model, "changed again");
+                std::this_thread::sleep_for(std::chrono::milliseconds{10});
+            }
             return foundation::Ok();
         });
         REQUIRE(held);
+        REQUIRE(third != 0);
         CHECK(wait_for_transfer(store, third).state == "failed");
         CHECK(read_file(model) == "changed again");
     }
