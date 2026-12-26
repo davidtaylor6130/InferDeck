@@ -52,7 +52,7 @@ export function sortUsageRows<Row extends { model: string }>(rows: Row[], column
 export function UsageTable<Row extends { model: string }>({
   label, aside, rows, columns, share, emptyTitle, footnote,
 }: {
-  /** Section name used in headings and aria labels, e.g. "LLM" or "dictation". */
+  /** Section name used in headings and aria labels, e.g. "text" or "dictation". */
   label: string;
   /** Range or scope shown after the heading. */
   aside: string;

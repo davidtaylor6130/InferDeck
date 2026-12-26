@@ -195,7 +195,9 @@ void handle_decisions(const httplib::Request& req, httplib::Response& resp,
     auto slot = acquire_for_request(req, deps, model_name, 0);
     if (!slot) {
         const int status = slot.error().code == foundation::ErrorCode::NotFound ? 404 : 503;
-        write_error(resp, status, "decision_unavailable", slot.error().message);
+        if (!write_if_offloaded(resp, deps, model_name)) {
+            write_error(resp, status, "decision_unavailable", slot.error().message);
+        }
         return;
     }
     struct SlotGuard {

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -44,6 +45,14 @@ struct QueueInfo {
     std::int64_t remaining_ms{0};
 };
 
+/// <summary>One graphics card's memory as Windows reports it. Negative use means unknown.</summary>
+struct GpuMemory {
+    std::string name;
+    int used_mb{-1};
+    int total_mb{0};
+    int process_committed_mb{0};
+};
+
 struct ResidencyInfo {
     std::string name;
     std::string runtime;
@@ -64,6 +73,8 @@ struct ResidencyInfo {
     bool concurrency_auto{false};
     int context_pool_capacity{0};
     bool healthy{true};
+    /// Name of the graphics card the model is on; empty for a CPU model or when the card is unknown.
+    std::string gpu{};
 };
 
 struct ModelIdentitySnapshot {
@@ -80,6 +91,17 @@ public:
 
     foundation::Result<void> register_existing(const ModelInfo& info);
     foundation::Result<void> unregister(const std::string& name);
+    /// <summary>Runs action with model loads blocked; refuses if any named model is loaded or active.</summary>
+    foundation::Result<void> run_while_unloaded(
+        const std::vector<std::string>& names,
+        const std::function<foundation::Result<void>()>& action);
+    /// <summary>
+    /// Like run_while_unloaded, but unloads any loaded named model first, with model loads blocked until action
+    /// returns. Never stops a running request: returns ResourceBusy while a named model has one.
+    /// </summary>
+    foundation::Result<void> run_after_unloading(
+        const std::vector<std::string>& names,
+        const std::function<foundation::Result<void>()>& action);
 
     foundation::Result<void> load(const std::string& name);
     foundation::Result<void> load_with_lock_deadline(
@@ -87,7 +109,9 @@ public:
         std::chrono::steady_clock::time_point deadline,
         const std::function<bool()>& cancelled);
     foundation::Result<void> unload_current();
-    foundation::Result<void> unload(const std::string& name);
+    foundation::Result<void> unload(const std::string& name, const LifecycleControl& control = {});
+    /// <summary>Unloads each on-demand model that no request has used for the given time.</summary>
+    void unload_idle(std::chrono::milliseconds idle);
 
     foundation::Result<void> ensure_loaded(const std::string& name);
     foundation::Result<void> swap_to(const std::string& name);
@@ -107,6 +131,9 @@ public:
     void update_vram_observation(
         int used_mb, int total_mb, int process_committed_mb = 0,
         std::chrono::steady_clock::time_point sampled_at = std::chrono::steady_clock::now());
+    /// <summary>Records every card, largest first. Models without a device setting count against the first.</summary>
+    void update_gpu_memory(const std::vector<GpuMemory>& gpus,
+                           std::chrono::steady_clock::time_point sampled_at);
     [[nodiscard]] int vram_budget_mb() const;
     [[nodiscard]] int vram_available_mb() const;
     [[nodiscard]] std::string last_resource_decision() const;
@@ -265,17 +292,44 @@ private:
     bool yields_for_growth_locked(const std::string& name, time_point now) const;
     void grow_slots(const std::string& name, const std::function<bool()>& cancelled);
     void record_request_cost(const std::string& name, const foundation::Result<InferenceResult>& result);
-    int estimated_vram_locked() const;
-    /// <summary>Free memory now, or what would be free if the models in `unloaded` were gone.</summary>
-    int available_vram_locked(const std::unordered_set<std::string>& unloaded = {}) const;
-    bool live_vram_observation_fresh_locked() const;
-    bool live_vram_observation_usable_locked() const;
-    void invalidate_vram_observation_locked();
+    /// <summary>Memory accounting for one card. The first card's budget is configured; others use their full size.</summary>
+    struct GpuPool {
+        std::string name{};
+        int budget_mb{0};
+        int used_mb{0};
+        int total_mb{0};
+        time_point sampled_at{};
+        time_point invalidated_at{};
+    };
+    /// <summary>The card a loaded or loading model is on, or the one it would be loaded on now.</summary>
+    const GpuPool* gpu_locked(const std::string& name) const;
+    /// <summary>
+    /// Chooses a card for a model that is not loaded. A fitted card named by its device setting wins. Otherwise a
+    /// card with room, smallest first so the large card stays free for large models; then the card whose models to
+    /// clear have been unused longest; then a card that is only busy. Never null: a model that fits no card is
+    /// refused by the load check on the largest one.
+    /// </summary>
+    const GpuPool* place_locked(const std::string& name, const ModelInfo& info) const;
+    /// <summary>Idle models on a card that could give up memory for `name`. Sets `reserved` when a voice session keeps one of them.</summary>
+    std::vector<CapacityOption> capacity_options_locked(
+        const std::string& name, const GpuPool* gpu,
+        const std::unordered_set<std::string>& resize_failures, bool& reserved) const;
+    bool observe_gpu_locked(GpuPool& gpu, const GpuMemory& memory, time_point sampled_at);
+    /// <summary>Free memory now, or what would be free if each model in `planned` had that many slots
+    /// (zero means unloaded).</summary>
+    int available_vram_locked(const GpuPool* gpu, const PlannedSlots& planned = {}) const;
+    bool live_vram_observation_fresh_locked(const GpuPool* gpu) const;
+    bool live_vram_observation_usable_locked(const GpuPool* gpu) const;
+    void invalidate_vram_observation_locked(const std::string& name);
     void select_primary_locked();
 
     mutable std::mutex mutex_;
     ModelRegistry& registry_;
     std::unordered_map<std::string, std::unique_ptr<IBackend>> instances_;
+    /// Card name of every loaded or loading model.
+    std::unordered_map<std::string, std::string> placed_;
+    /// Cards a model recently failed to load on, and until when to avoid them.
+    std::unordered_map<std::string, std::map<std::string, time_point>> refused_cards_;
     std::optional<std::string> current_loaded_;
     int active_requests_{0};
     std::unordered_map<std::string, int> active_requests_by_model_;
@@ -290,12 +344,9 @@ private:
     std::unordered_map<std::string, std::unordered_set<std::string>> context_borrowers_;
     std::unordered_set<std::string> reduced_lenders_;
     std::unordered_set<std::string> restore_wanted_;
-    int vram_budget_mb_{0};
+    std::vector<GpuPool> gpus_{1};
+    int configured_budget_mb_{0};
     int vram_safety_margin_mb_{k_default_vram_safety_margin_mb};
-    int observed_vram_used_mb_{0};
-    int observed_vram_total_mb_{0};
-    time_point observed_vram_at_{};
-    time_point vram_invalidated_at_{};
     std::string last_resource_decision_{};
     std::condition_variable cv_;
     std::deque<SlotWaiter> waiters_;

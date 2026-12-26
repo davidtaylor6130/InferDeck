@@ -37,7 +37,6 @@ std::string to_string(ModelCompute value) {
 
 std::string to_string(ResidencyPolicy value) {
     switch (value) {
-        case ResidencyPolicy::Always: return "always";
         case ResidencyPolicy::Managed: return "managed";
         case ResidencyPolicy::OnDemand: return "on_demand";
     }
@@ -65,7 +64,8 @@ std::optional<ModelCompute> parse_model_compute(const std::string& value) {
 
 std::optional<ResidencyPolicy> parse_residency_policy(
     const std::string& value) {
-    if (value == "always") return ResidencyPolicy::Always;
+    // Profiles from before 1.7.0 say "always"; no model is pinned in memory any more.
+    if (value == "always") return ResidencyPolicy::OnDemand;
     if (value == "managed") return ResidencyPolicy::Managed;
     if (value == "on_demand") return ResidencyPolicy::OnDemand;
     return std::nullopt;
@@ -95,8 +95,7 @@ void normalize_model_resources(ModelInfo& info) {
         info.compute = cpu_native ? ModelCompute::Cpu
                                   : g_default_compute.load();
         info.residency =
-            cpu_native ? ResidencyPolicy::Always : ResidencyPolicy::Managed;
-        info.eviction_eligible = info.residency != ResidencyPolicy::Always;
+            cpu_native ? ResidencyPolicy::OnDemand : ResidencyPolicy::Managed;
         info.admission_pool = info.name;
         if (info.modality == "audio_speech" &&
             !info.supports("audio_speech")) {
@@ -125,6 +124,7 @@ void normalize_model_resources(ModelInfo& info) {
         info.concurrency_limit = info.n_slots;
     }
     info.memory_required_mb = std::max(0, info.memory_required_mb);
+    if (info.residency == ResidencyPolicy::OnDemand) info.eviction_eligible = true;
 }
 
 std::optional<std::string> validate_model_resources(const ModelInfo& info) {
@@ -137,19 +137,6 @@ std::optional<std::string> validate_model_resources(const ModelInfo& info) {
     }
     if (info.memory_required_mb < 0) {
         return "memory_required_mb cannot be negative";
-    }
-    if (info.residency == ResidencyPolicy::Always &&
-        info.eviction_eligible) {
-        return "always-resident models cannot be eviction eligible";
-    }
-    if (info.role == ModelRole::Conversation &&
-        info.residency == ResidencyPolicy::Always &&
-        info.compute == ModelCompute::Cpu) {
-        return "CPU conversation models cannot be always resident";
-    }
-    if (info.role == ModelRole::Helper &&
-        info.residency != ResidencyPolicy::Always) {
-        return "helper models must be always resident";
     }
     if (info.role == ModelRole::Helper &&
         info.compute != ModelCompute::Cpu) {

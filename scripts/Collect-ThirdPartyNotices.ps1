@@ -67,7 +67,8 @@ foreach ($native in @(
         $revision = (& git -C $root rev-parse HEAD | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw "Unable to resolve revision: $root" }
     }
-    $nativeNotices = @('LICENSE', 'LICENSE.md', 'NOTICE', 'NOTICE.txt', 'COPYING') |
+    $nativeNotices = @('LICENSE', 'LICENSE.md', 'NOTICE', 'NOTICE.txt', 'COPYING',
+                       'licenses/LICENSE-shaderc', 'vendor/wuffs/LICENSE') |
         ForEach-Object { Join-Path $root $_ } |
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
     Add-Component $native.Name $revision $native.Path @($nativeNotices)

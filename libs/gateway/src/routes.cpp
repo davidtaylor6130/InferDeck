@@ -496,6 +496,16 @@ bool maintenance_blocks_model(const GatewayDeps& deps,
     return info && model_compute_resource(*info) == active;
 }
 
+bool write_if_offloaded(httplib::Response& resp, const GatewayDeps& deps,
+                        const std::string& model_name) {
+    if (!deps.offload_gate) return false;
+    const auto offloaded = deps.offload_gate(model_name);
+    if (!offloaded) return false;
+    resp.set_header("Retry-After", deps.default_swap_timeout_s);
+    write_error(resp, offloaded->status, offloaded->code, offloaded->message);
+    return true;
+}
+
 SwapStartResult start_swap_async(const GatewayDeps& deps, const std::string& model_name,
                                  bool defer_resource_busy,
                                  SwapAttribution attribution) {
@@ -529,6 +539,11 @@ SwapStartResult start_swap_async(const GatewayDeps& deps, const std::string& mod
                       {"model", model_name},
                       {"resolved_model", target_name},
                       {"message", "model already loaded"}}};
+    }
+    if (deps.offload_gate) {
+        if (const auto offloaded = deps.offload_gate(target_name)) {
+            return {offloaded->status, make_error_json(offloaded->status, offloaded->code, offloaded->message)};
+        }
     }
     if (!deps.swap_tracker) {
         return {503, make_error_json(
@@ -583,6 +598,9 @@ EnsureLoadedResult ensure_model_loaded(
     }
     if (deps.coordinator.is_ready(model_name)) {
         return {true, 200, "", "", foundation::ErrorCode::Ok};
+    }
+    if (deps.offload_gate) {
+        if (auto offloaded = deps.offload_gate(model_name)) return *offloaded;
     }
     if (deps.auto_load_blocked && deps.auto_load_blocked()) {
         const auto gated = deps.coordinator.registry().get_info_result(model_name);
@@ -756,7 +774,7 @@ void handle_swap_status(const httplib::Request& req, httplib::Response& resp,
             {"estimated_vram_mb", resident.estimated_vram_mb},
             {"primary", resident.primary},
             {"resizing", resident.resizing},
-            {"healthy", resident.healthy},
+            {"healthy", resident.healthy}, {"gpu", resident.gpu},
         });
     }
     write_json(resp, 200, body);

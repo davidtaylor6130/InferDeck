@@ -1,8 +1,8 @@
 param(
     [string]$RuntimeRoot = "runtime",
-    [string]$Version = "1.13.2",
-    [string]$Sha256 = "e1f9b7e6b17aec5a56ea1180ffd915a42eef86c7abf7a0749ddc530e0e0831e4",
-    [string]$HeaderSha256 = "437b1279047877167d8fadc74a60d47f3df514d703fdac1c1b6851da9bc2fdb4"
+    [string]$Version = "2.0.4",
+    [string]$Sha256 = "02b6a651f12fbddab0264a5cacc91a99507e591e0407de3c3a136495797bb838",
+    [string]$HeaderSha256 = "584fab7e0a2e5efc2655fcf181f5949bf2fb506fbec0994c042cdf57b3ed277b"
 )
 
 $ErrorActionPreference = "Stop"

@@ -39,31 +39,6 @@ FILE* open_crash_log() noexcept {
     return file;
 }
 
-void my_terminate_handler() {
-    std::cerr << "=== std::terminate called ===" << std::endl;
-    FILE* f = open_crash_log();
-    if (f) {
-        fprintf(f, "=== std::terminate called ===\n");
-    }
-    const std::exception_ptr active = std::current_exception();
-    if (!active) {
-        std::cerr << "Terminate: no active exception" << std::endl;
-        if (f) fprintf(f, "Terminate: no active exception\n");
-    } else {
-        try {
-            std::rethrow_exception(active);
-        } catch (const std::exception& e) {
-            std::cerr << "Terminate: std::exception: " << e.what() << std::endl;
-            if (f) fprintf(f, "Terminate: std::exception: %s\n", e.what());
-        } catch (...) {
-            std::cerr << "Terminate: unknown exception" << std::endl;
-            if (f) fprintf(f, "Terminate: unknown exception\n");
-        }
-    }
-    if (f) fclose(f);
-    std::abort();
-}
-
 void signal_handler(int sig) {
     g_stop.store(true);
     if (auto* coordinator = g_coordinator.load()) coordinator->request_shutdown();
@@ -160,16 +135,3 @@ LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ex) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 #endif
-
-/// Installs the crash and stop handlers. Windows also needs its own crash filter and console events;
-/// elsewhere the system writes the core dump.
-void install_process_handlers() {
-    std::set_terminate(my_terminate_handler);
-#ifdef _WIN32
-    SymInitialize(GetCurrentProcess(), NULL, TRUE);
-    SetUnhandledExceptionFilter(CrashHandler);
-    SetConsoleCtrlHandler(console_control_handler, TRUE);
-#endif
-    std::signal(SIGINT, signal_handler);
-    std::signal(SIGTERM, signal_handler);
-}

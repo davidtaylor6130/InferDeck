@@ -12,16 +12,18 @@ An explicitly configured model supplies all of these fields together:
 |---|---|
 | `role` | `conversation`, `helper`, `media`, `embedding`, `maintenance` |
 | `compute` | `cpu`, `vulkan_gpu`, `cuda_gpu`, `rocm_gpu`, `mixed` |
-| `residency` | `always`, `managed`, `on_demand` |
+| `residency` | `managed` stays loaded until another model needs the room; `on_demand` also unloads after 10 idle minutes, unless `gateway.auto_swap` is off |
 | `admission_pool` | Name of the shared concurrency pool |
 | `concurrency_limit` | Maximum active leases across that pool |
 | `memory_required_mb` | Required host memory |
 | `eviction_eligible` | Whether capacity preparation may evict it |
 
 Configuration rejects partial resource declarations, pool members with
-different limits, always-resident models that are eviction eligible, GPU
-helpers, non-resident helpers, CPU always-resident conversation models, and
-embedding roles without embedding capability.
+different limits, GPU helpers, and embedding roles without embedding capability.
+
+No model is pinned in memory. The former `always` value is read as `on_demand`,
+and an on-demand model is always eviction eligible. Speech models on the CPU are
+on demand unless their metadata says otherwise.
 
 Legacy configurations are normalized once at the registry boundary. Their
 admission pool is the model ID, preserving the former per-model concurrency
@@ -41,7 +43,7 @@ The coordinator distinguishes five identities:
 `GET /api/inferdeck/v1/swap/status` exposes selected, resident, and executing
 sets under `identities`. Request metrics retain requested and resolved IDs.
 Loading a helper or media backend cannot replace the selected conversation
-model. Always-resident and non-eviction-eligible backends are excluded from GPU
+model. Non-eviction-eligible backends are excluded from GPU
 capacity eviction.
 
 ## Admission and lifecycle

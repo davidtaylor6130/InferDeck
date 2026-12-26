@@ -3,6 +3,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -41,7 +42,7 @@ public:
 
     [[nodiscard]] std::unique_ptr<IBackend> create(const std::string& name) const;
     [[nodiscard]] foundation::Result<std::unique_ptr<IBackend>> create_result(
-        const std::string& name) const;
+        const std::string& name, const std::optional<std::string>& device = std::nullopt) const;
 
     [[nodiscard]] foundation::Result<ModelInfo> get_info_result(const std::string& name) const;
 

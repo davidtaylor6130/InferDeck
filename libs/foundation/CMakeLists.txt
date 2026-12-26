@@ -19,7 +19,7 @@ target_link_libraries(foundation PUBLIC
 )
 
 if(WIN32)
-    target_link_libraries(foundation PRIVATE bcrypt)
+    target_link_libraries(foundation PRIVATE bcrypt mpr)
 else()
     find_package(OpenSSL REQUIRED)
     target_link_libraries(foundation PRIVATE OpenSSL::Crypto)

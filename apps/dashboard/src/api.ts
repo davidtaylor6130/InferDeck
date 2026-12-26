@@ -443,6 +443,8 @@ function normalizeModel(value: unknown): ModelInfo | null {
     runtime_available: asBoolean(entry.runtime_available) ?? asBoolean(inferdeck.runtime_available),
     personal_default: asBoolean(entry.personal_default),
     modality: asString(entry.modality) ?? asString(inferdeck.modality),
+    device: asString(entry.device),
+    compute: asString(entry.compute),
     capabilities: asStringArray(entry.capabilities) ?? asStringArray(inferdeck.capabilities),
     context_size: asNumber(entry.context_size) ?? 0,
     vram_required_mb: asNumber(entry.vram_required_mb) ?? asNumber(resources.vram_required_mb) ?? 0,
@@ -753,8 +755,8 @@ export function controlStoreDownload(id: number, action: 'cancel' | 'resume'): P
   return postJson<{ ok: boolean }>(`${CONTROL_API_BASE}/model-store/downloads/${id}/${action}`);
 }
 
-export function removeStoreModel(model: string, action: 'archive' | 'remove'): Promise<{ ok: boolean }> {
-  return postJson<{ ok: boolean }>(`${CONTROL_API_BASE}/model-store/${action}`, { model });
+export function removeStoreModel(model: string): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(`${CONTROL_API_BASE}/model-store/remove`, { model });
 }
 
 export async function unregisterConfiguredModel(model: string): Promise<{
@@ -936,3 +938,49 @@ export function unloadModel(model?: string): Promise<{ ok: boolean }> {
 export function eventStreamUrl(): string {
   return `${API_BASE}${CONTROL_API_BASE}/events/stream`;
 }
+
+export interface StorageFile { path: string; size: number; location: 'local' | 'nas'; movable: boolean }
+export interface StorageModel { name: string; state: 'local' | 'moving' | 'offloaded'; movableBytes: number; files: StorageFile[]; sharedWith: string[]; loaded: boolean; isDefault: boolean; blockedReason: string; requests30d: number; lastUsedUnixMs: number }
+export interface StorageTransfer { id: number; kind: 'offload' | 'restore'; models: string[]; state: string; error: string; bytesDone: number; bytesTotal: number; bytesPerSecond: number | null; secondsLeft: number | null }
+export interface StorageDocument { root: string; username: string; enabled: boolean; reachable: boolean; remoteFreeBytes: number | null; bytesPerSecond: number | null; drives: Array<{ drive: string; freeBytes: number }>; models: StorageModel[]; transfers: StorageTransfer[] }
+export const getStorage = () => getJson<StorageDocument>(`${CONTROL_API_BASE}/model-store/storage`);
+export const offloadModels = (models: string[]) => postJson<{ id: number }>(`${CONTROL_API_BASE}/model-store/offload`, { models });
+export const restoreModels = (models: string[]) => postJson<{ id: number }>(`${CONTROL_API_BASE}/model-store/restore`, { models });
+export const cancelTransfer = (id: number) => postJson<{ ok: boolean }>(`${CONTROL_API_BASE}/model-store/transfers/${id}/cancel`);
+/** Tests the folder with a small file and saves it. An empty root turns the NAS off. */
+export const setNasFolder = (folder: { root: string; username?: string; password?: string }) => postJson<{ ok: boolean }>(`${CONTROL_API_BASE}/model-store/nas`, folder, 90_000);
+export interface Voice { id: string; name: string; created_at: number }
+export interface VoiceModel { name: string; voice: string; cloning: boolean }
+export const getVoices = () => getJson<{ data: Voice[]; models: VoiceModel[] }>(`${CONTROL_API_BASE}/voices`);
+export const deleteVoice = (id: string) => deleteJson<{ deleted: boolean }>(`${CONTROL_API_BASE}/voices/${encodeURIComponent(id)}`);
+
+/** The gateway only accepts this exact statement, so it is also the text people agree to. */
+export const VOICE_CONSENT = "I own this voice or have its owner's permission to create a synthetic copy of it.";
+export async function createVoice(input: { model: string; name: string; clip: Blob; fileName: string }): Promise<Voice> {
+  const path = `${CONTROL_API_BASE}/voices`;
+  const body = new FormData();
+  body.set('model', input.model);
+  body.set('name', input.name);
+  body.set('consent', VOICE_CONSENT);
+  body.set('audio_sample', input.clip, input.fileName);
+  const response = await fetch(`${API_BASE}${path}`, { method: 'POST', signal: AbortSignal.timeout(120_000), headers: { Accept: 'application/json' }, body });
+  const payload = await readJson(response);
+  if (!response.ok) throw apiError(path, response.status, payload);
+  return payload as Voice;
+}
+
+/** Speaks a sentence through the dashboard mirror of POST /v1/audio/speech. */
+export async function speak(input: { model: string; input: string; voice?: string }, signal?: AbortSignal): Promise<Blob> {
+  const path = `${CONTROL_API_BASE}/media/speech`;
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'POST', signal: mediaSignal(signal),
+    headers: { Accept: 'audio/wav, application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...input, response_format: 'wav' }),
+  });
+  if (!response.ok) throw apiError(path, response.status, await readJson(response));
+  return response.blob();
+}
+
+/** What each loaded model holds in graphics memory, and on which card. */
+export interface Residency { name: string; compute: string; estimated_vram_mb: number; gpu: string }
+export const getResidency = async () => (await getJson<{ residency?: Residency[] }>(`${CONTROL_API_BASE}/swap/status`)).residency ?? [];

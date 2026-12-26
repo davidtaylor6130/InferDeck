@@ -1,13 +1,24 @@
 std::map<std::string, model::ModelRegistry::BackendFactory> g_runtime_factories;
 
-void configure_coordinator(model::BackendCoordinator& coordinator,
-                           const inferdeck::gateway::GatewayConfig& cfg) {
+/// <summary>Applies the settings and returns the thread that unloads on-demand models after 10 idle minutes.
+/// Without auto_swap a request cannot load a model again, so nothing is unloaded then.</summary>
+[[nodiscard]] std::jthread configure_coordinator(model::BackendCoordinator& coordinator,
+                                                 const inferdeck::gateway::GatewayConfig& cfg) {
     coordinator.set_max_queue_size(static_cast<std::size_t>(std::max(1, cfg.max_queue_size)));
     coordinator.set_swap_hysteresis(std::chrono::milliseconds{cfg.auto_swap ? cfg.swap_hold_ms : 0},
                                     std::chrono::milliseconds{cfg.swap_quantum_ms});
     if (cfg.vram_budget_mb > 0) {
         coordinator.set_vram_budget(cfg.vram_budget_mb, cfg.vram_safety_margin_mb);
     }
+    if (!cfg.auto_swap) return {};
+    return std::jthread([&coordinator](std::stop_token stop) {
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        std::unique_lock lock(mutex);
+        while (!wake.wait_for(lock, stop, std::chrono::seconds{30}, [&] { return stop.stop_requested(); })) {
+            coordinator.unload_idle(std::chrono::minutes{10});
+        }
+    });
 }
 
 std::string normalized_answer(std::string text) {
@@ -66,10 +77,10 @@ run_profile_benchmark_trial(
     }
     std::unique_ptr<model::IModel> runtime(text);
     (void)created.release();
-    const double baseline_vram = gpu.latest().vram_mb;
+    const double baseline_vram = inferdeck::gateway::gpu_for_model(gpu.latest(), registered).vram_mb;
     std::atomic<double> peak_vram{baseline_vram};
     const auto sample_vram = [&] {
-        const double sample = gpu.latest().vram_mb;
+        const double sample = inferdeck::gateway::gpu_for_model(gpu.latest(), registered).vram_mb;
         double current = peak_vram.load();
         while (sample > current &&
                !peak_vram.compare_exchange_weak(current, sample)) {}
@@ -85,7 +96,7 @@ run_profile_benchmark_trial(
     const auto unload = [&] {
         (void)runtime->unload();
         for (int sample = 0; sample < 20; ++sample) {
-            if (gpu.latest().vram_mb <= baseline_vram + 512.0) break;
+            if (inferdeck::gateway::gpu_for_model(gpu.latest(), registered).vram_mb <= baseline_vram + 512.0) break;
             std::this_thread::sleep_for(std::chrono::milliseconds{100});
         }
     };

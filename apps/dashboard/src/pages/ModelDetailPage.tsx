@@ -9,7 +9,7 @@ import { useGateway } from '../gateway';
 import { modelHref, morphName, type ModelTab } from '../routes';
 import type { LiveRequest, StatusPayload } from '../types';
 import { usePolling } from '../usePolling';
-import { formatMb, formatTokenCount, timeAgo } from '../utils';
+import { formatTokenCount, modelMemory, timeAgo } from '../utils';
 import { ModelSettingsPanel } from './OperatePage';
 
 export const ModelDetailPage: React.FC<{ id: string; tab?: ModelTab }> = ({ id, tab }) => {
@@ -81,7 +81,7 @@ export const ModelDetailPage: React.FC<{ id: string; tab?: ModelTab }> = ({ id, 
             {model.optimization?.status === 'measured' && <Badge label="Measured optimized" tone="good" />}
           </div>
           <p className="mt-1 text-sm text-text-muted">
-            {[modalityLabel(model.modality), model.family, section === 'llm' && model.context_size ? `${formatTokenCount(model.context_size)} context per slot` : '', model.vram_required_mb ? `${formatMb(model.vram_required_mb)} of memory` : '', model.has_vision ? 'Vision' : ''].filter(Boolean).join(' · ')}
+            {[modalityLabel(model.modality), model.family, section === 'llm' && model.context_size ? `${formatTokenCount(model.context_size)} context per slot` : '', modelMemory(model), model.has_vision ? 'Vision' : ''].filter(Boolean).join(' · ')}
           </p>
         </div>
         {model.runtime_available !== false && (

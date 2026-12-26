@@ -82,6 +82,12 @@ struct AliasUsageRow {
   std::int64_t last_timestamp_unix_ms{};
 };
 
+struct ModelRecentUsage {
+  std::string model;
+  std::int64_t requests{};
+  std::int64_t last_used_unix_ms{};
+};
+
 struct LifetimeTotals {
   std::int64_t requests{};
   std::int64_t swaps{};
@@ -117,6 +123,8 @@ public:
       const std::string& endpoint = {}) const;
   std::vector<SwapRow>    recent_swaps(int limit = 100) const;
   std::vector<ModelUsageRow> model_usage() const;
+  /// <summary>Successful requests per resolved model since a time, with the last successful use.</summary>
+  std::vector<ModelRecentUsage> model_usage_since(std::int64_t since_ms) const;
   std::vector<AliasUsageRow> alias_usage() const;
   LifetimeTotals lifetime_totals() const;
   std::vector<UsageBucketRow> monthly_usage(int months = 0) const;

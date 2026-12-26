@@ -15,6 +15,7 @@
 #include <sqlite3.h>
 
 #include "foundation/platform.hpp"
+#include "foundation/sha256.hpp"
 
 namespace inferdeck::gateway {
 namespace {
@@ -315,6 +316,14 @@ CREATE TABLE IF NOT EXISTS background_leases (
     mutable std::mutex mutex;
     std::unordered_map<std::string, ActiveApiKey> active;
 };
+
+foundation::Result<std::string> random_hex(std::size_t bytes) {
+    const auto random = secure_random(bytes);
+    if (!random) {
+        return Err<std::string>(random.error().code, random.error().message);
+    }
+    return Ok(hex_encode(random->data(), random->size()));
+}
 
 ApiKeyStore::ApiKeyStore(std::string path)
     : impl_(std::make_unique<Impl>(std::move(path))) {}

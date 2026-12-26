@@ -178,3 +178,13 @@ TEST_CASE("GpuTelemetry: final busiest-engine utilization is clamped",
       {"pid_2_luid_0x0_0x1_phys_0_eng_1_engtype_copy", 40.0},
   }) == Approx(100.0));
 }
+
+TEST_CASE("GpuTelemetry: counters are kept apart for each card", "[observability][gpu]") {
+  const std::vector<detail::GpuEngineCounterSample> samples{
+      {"luid_0x00000000_0x0000E124_phys_0", 30000.0},
+      {"luid_0x00000000_0x0000E125_phys_0", 2000.0},
+  };
+  const auto matching = detail::samples_for_adapter(samples, "luid_0x00000000_0x0000e125_");
+  REQUIRE(matching.size() == 1);
+  REQUIRE(matching.front().value == 2000.0);
+}
