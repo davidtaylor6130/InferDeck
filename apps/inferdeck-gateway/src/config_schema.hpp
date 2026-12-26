@@ -52,7 +52,7 @@ inline foundation::Result<void> validate_config_schema(const YAML::Node& root) {
         "schema_version", "server", "logging", "auth", "control", "cors",
         "state", "model_store", "default_model", "default_models", "observability", "gateway",
         "compatibility", "model_aliases", "model_registry",
-        "extensions"});
+        "mesh", "extensions"});
     if (!result) return result;
     const auto check = [&](std::string_view name,
                            std::initializer_list<std::string_view> keys) {
@@ -82,6 +82,7 @@ inline foundation::Result<void> validate_config_schema(const YAML::Node& root) {
     if (!(result = check("state", {"file"}))) return result;
     if (!(result = check("model_store", {"root", "archive_root", "offload_root", "offload_username",
                                                "offload_password", "hf_token"}))) return result;
+    if (!(result = check("mesh", {"name", "secret", "listen", "peers"}))) return result;
     if (!(result = check("observability", {
             "stats_db", "adlx_helper", "telemetry_poll_ms"}))) return result;
     if (!(result = check("gateway", {

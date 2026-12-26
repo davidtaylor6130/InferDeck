@@ -75,7 +75,7 @@ if(INFERDECK_BUILD_TESTS)
     target_include_directories(config_tests PRIVATE src)
     target_compile_definitions(config_tests PRIVATE
         INFERDECK_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-    target_link_libraries(config_tests PRIVATE model foundation yaml-cpp::yaml-cpp Catch2::Catch2WithMain)
+    target_link_libraries(config_tests PRIVATE gateway model foundation yaml-cpp::yaml-cpp Catch2::Catch2WithMain)
     set_target_properties(config_tests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
     add_test(NAME config_tests COMMAND config_tests)
     set_tests_properties(config_tests PROPERTIES LABELS "unit")

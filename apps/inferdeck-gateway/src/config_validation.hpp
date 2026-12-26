@@ -12,6 +12,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "config_mesh.hpp"
 #include "config_schema.hpp"
 #include "foundation/result.hpp"
 #include "model/model_info.hpp"
@@ -277,6 +278,9 @@ inline foundation::Result<void> validate_config_node(const YAML::Node& root) {
                                              "model_store.offload_root must be an absolute path");
             }
         }
+        const int public_port = root["server"] && root["server"]["port"] ? root["server"]["port"].as<int>() : 11434;
+        const auto mesh = validate_mesh_config(root["mesh"], public_port);
+        if (!mesh) return mesh;
         std::unordered_set<std::string> names;
         std::unordered_map<std::string, int> admission_pool_limits;
         if (root["model_registry"]) {

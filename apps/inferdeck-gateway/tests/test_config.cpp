@@ -67,6 +67,35 @@ TEST_CASE("Configuration accepts only an empty or absolute offload root", "[conf
     CHECK_FALSE(validate_config_text("schema_version: 1\nmodel_store:\n  offload_path: C:/nas\n"));
 }
 
+TEST_CASE("Configuration checks the mesh block", "[config][mesh]") {
+    const std::string secret(64, 'A');
+    const auto config = [](const std::string& mesh) { return "schema_version: 1\nmesh: " + mesh + "\n"; };
+    const std::string complete =
+        config("{name: desk, secret: '" + secret + "', listen: '0.0.0.0:11437', peers: ['192.0.2.20:11437']}");
+    REQUIRE(validate_config_text(complete));
+    const inferdeck::gateway::GatewayConfig decoded = inferdeck::gateway::decode_config(YAML::Load(complete));
+    CHECK(decoded.mesh.name == "desk");
+    CHECK(decoded.mesh.secret == std::string(64, 'a'));
+    CHECK(decoded.mesh.listen == "0.0.0.0:11437");
+    CHECK(decoded.mesh.peers == std::vector<std::string>{"192.0.2.20:11437"});
+    CHECK(inferdeck::gateway::decode_config(YAML::Load("schema_version: 1\n")).mesh.secret.empty());
+
+    for (const std::string& mesh : {
+             std::string("{name: desk, listen: '0.0.0.0:11437'}"),
+             "{secret: '" + secret.substr(1) + "', listen: '0.0.0.0:11437'}",
+             "{secret: '" + secret.substr(1) + "x', listen: '0.0.0.0:11437'}",
+             "{secret: '" + secret + "'}",
+             "{secret: '" + secret + "', listen: '11437'}",
+             "{secret: '" + secret + "', listen: '0.0.0.0:11434'}",
+             "{secret: '" + secret + "', peers: ['192.0.2.20']}",
+             "{secret: '" + secret + "', peers: '192.0.2.20:11437'}",
+             "{secret: '" + secret + "', listen: '0.0.0.0:11437', discovery: true}",
+             std::string("desk")}) {
+        CAPTURE(mesh);
+        CHECK_FALSE(validate_config_text(config(mesh)));
+    }
+}
+
 TEST_CASE("Configuration accepts separate media model defaults",
           "[config][media-defaults]") {
     const auto valid = validate_config_text(

@@ -47,6 +47,7 @@
 #include "gateway/cors.hpp"
 #include "gateway/deadline_server.hpp"
 #include "gateway/inference_routes.hpp"
+#include "gateway/mesh.hpp"
 #include "gateway/dashboard_routes.hpp"
 #include "gateway/config_repository.hpp"
 #include "gateway/gpu_backend.hpp"
@@ -99,6 +100,7 @@ std::string g_active_config_rejection;
 #include "decision_routes.ipp"
 #include "gateway/health_json.hpp"
 #include "default_model_runtime.ipp"
+#include "mesh_runtime.ipp"
 int run_gateway(const fs::path& config_path) {
     using namespace inferdeck;
     using namespace inferdeck::foundation;
@@ -297,6 +299,8 @@ int run_gateway(const fs::path& config_path) {
         std::string(inferdeck::gateway::kControlApiBase) + "/dashboard/session";
 
     std::atomic<int> responses_in_flight{0};
+    const std::unique_ptr<Mesh> mesh = create_mesh(cfg, deps, model_store, gpu, responses_in_flight);
+    if (mesh) deps.peer_models = [&mesh] { return mesh->peer_models(); };
     DeadlineServer server(server_request_read_deadline, std::chrono::milliseconds{cfg.transcription_upload_timeout_ms});
     server.set_read_timeout(server_read_timeout);
     server.set_write_timeout(server_write_timeout);
@@ -443,7 +447,7 @@ int run_gateway(const fs::path& config_path) {
         log_response_committed(req, id, status);
     });
 
-    RouteWrapper wrap = [&](httplib::Server::Handler handler) -> httplib::Server::Handler {
+    RouteWrapper guard = [&](httplib::Server::Handler handler) -> httplib::Server::Handler {
         return [&, handler](const httplib::Request& req,
                             httplib::Response& resp) {
             const auto principal = classify_route(req.method, req.path);
@@ -477,6 +481,14 @@ int run_gateway(const fs::path& config_path) {
                 write_error(resp, resp.status, "internal_error", "unknown exception");
             }
         };
+    };
+
+    // Routes on the mesh listener use only the guard, so a relayed request is never relayed again.
+    RouteWrapper wrap = [&](httplib::Server::Handler handler) -> httplib::Server::Handler {
+        if (!mesh) return guard(std::move(handler));
+        return guard([&mesh, handler](const httplib::Request& req, httplib::Response& resp) {
+            if (!mesh->relay(req, resp)) handler(req, resp);
+        });
     };
 
     server.Post(dashboard_session_path,
@@ -547,6 +559,11 @@ int run_gateway(const fs::path& config_path) {
                               cfg.openai_derivative_compatibility_enabled ? &derivative_deps : nullptr);
     register_media_control_routes(server, wrap, deps);
     register_decision_routes(server, wrap, deps);
+    if (mesh) {
+        server.Get(control_api_pattern("/mesh"), wrap([&mesh](const httplib::Request&, httplib::Response& resp) {
+            write_json(resp, 200, mesh->describe());
+        }));
+    }
     server.Get(control_api_pattern("/metrics"),
                wrap([&](const httplib::Request&,
                         httplib::Response& resp) {
@@ -625,10 +642,12 @@ int run_gateway(const fs::path& config_path) {
                 coordinator, model_store, cfg.default_model, cfg.default_model_preload_delay_ms);
         }
         LOG_INFO("server_listening", "host={} port={}", cfg.host, cfg.port);
+        if (mesh) mesh->start(guard);
         listen_ok = server.listen_after_bind();
     }
     reload_monitor_stop.store(true);
     if (reload_monitor.joinable()) reload_monitor.join();
+    if (mesh) mesh->stop_listener();
     g_server = nullptr; g_coordinator.store(nullptr);
 
     ShutdownStateMachine shutdown;
