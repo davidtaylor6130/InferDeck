@@ -53,7 +53,7 @@ std::filesystem::path provider_directory()
 }
 
 /// <summary>
-/// Resolves artifacts.engine. A folder name such as radiance-2.9.0-25c624c2 is looked up in the
+/// Resolves artifacts.engine. A folder name such as radiance-2.9.0-ac41617a is looked up in the
 /// engines folder beside radiance.provider.dll (providers/radiance/engines); an absolute path is used as is.
 /// </summary>
 foundation::Result<std::filesystem::path> engine_root(const model::ModelInfo& info)

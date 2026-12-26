@@ -11,8 +11,8 @@
   engine's build-win\hip folder (bin\ and radiance_home\). Without -BuildRoot, only engine.json
   is written for the files already in -Out.
 .EXAMPLE
-  .\New-RadianceEngine.ps1 -Out F:\stage\radiance-2.9.0-25c624c2 -BuildRoot F:\radiance-win\build-win\hip `
-      -Template C:\InferDeck\providers\radiance\engines\radiance-2.5.0-9fb19d4c -Version 2.9.0 -BasedOn "Brilliance 0.4.5" -Commit 25c624c2
+  .\New-RadianceEngine.ps1 -Out F:\stage\radiance-2.9.0-ac41617a -BuildRoot F:\radiance-win\build-win\hip `
+      -Template C:\InferDeck\providers\radiance\engines\radiance-2.5.0-9fb19d4c -Version 2.9.0 -BasedOn "Brilliance 0.4.5" -Commit ac41617a
   Copy the result into providers\radiance\engines\ and name it in the model's artifacts.engine.
 #>
 param(

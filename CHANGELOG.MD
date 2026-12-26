@@ -63,6 +63,9 @@ removed. Two model settings are now refused:
   text.
 - Supertonic stops soon after a request is cancelled.
 - Radiance `dflash2` no longer needs a `draft_model` (#228).
+- Radiance engine `ac41617a` no longer takes system memory while it serves. Before,
+  more requests at once could stop Qwen4 with "out of memory" when Windows had less
+  than 1 GB of RAM available.
 - A missing TEMP folder fails a Radiance load instead of ending the gateway (#229).
 - A graphics card lost during cleanup restarts the service like any other loss
   (#198).
