@@ -147,7 +147,7 @@ int run_gateway(const fs::path& config_path) {
 
     model::BackendCoordinator coordinator(registry);
     g_coordinator.store(&coordinator);
-    configure_coordinator(coordinator, cfg);
+    const auto idle_unloader = configure_coordinator(coordinator, cfg);
     std::atomic<ComputeResource> maintenance_resource{ComputeResource::None};
     ModelStore model_store(cfg.model_store_root, cfg.model_store_archive_root,
                            cfg.model_store_hf_token, coordinator, {}, {}, &maintenance_resource);

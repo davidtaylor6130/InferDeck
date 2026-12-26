@@ -27,8 +27,8 @@ enum class ModelCompute {
     Mixed,
 };
 
+/// <summary>Managed models stay until another needs the room; on-demand ones also unload when idle.</summary>
 enum class ResidencyPolicy {
-    Always,
     Managed,
     OnDemand,
 };

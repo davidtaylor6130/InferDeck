@@ -344,7 +344,7 @@ bool BackendCoordinator::yields_for_growth_locked(const std::string& name, time_
     const auto it = instances_.find(name);
     if (it == instances_.end() || !it->second || !it->second->is_loaded() || resizing_models_.contains(name) ||
         draining_models_.contains(name) || it->second->estimate_vram_mb(it->second->n_slots()) <= 0 ||
-        !it->second->info().eviction_eligible || it->second->info().residency == ResidencyPolicy::Always) return false;
+        !it->second->info().eviction_eligible) return false;
     const auto active = active_requests_by_model_.find(name);
     if (active != active_requests_by_model_.end() && active->second > 0) return false;
     if (std::any_of(waiters_.begin(), waiters_.end(),
@@ -741,7 +741,6 @@ bool BackendCoordinator::swap_deferred_locked(const SlotWaiter& waiter, time_poi
     for (const auto& [name, backend] : instances_) {
         if (!backend || !backend->is_loaded() || !backend->info().eviction_eligible ||
             (gpu->budget_mb > 0 && gpu_locked(name) != gpu) ||
-            backend->info().residency == ResidencyPolicy::Always ||
             is_independent_sidecar(backend->info())) continue;
         const auto use = model_use_.find(name);
         if (use == model_use_.end() || waiter.priority > use->second.priority ||

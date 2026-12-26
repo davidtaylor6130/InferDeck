@@ -3592,7 +3592,7 @@ TEST_CASE("BackendCoordinator: explicit CPU helper never becomes selected",
     auto helper = make_info("helper");
     helper.role = ModelRole::Helper;
     helper.compute = ModelCompute::Cpu;
-    helper.residency = ResidencyPolicy::Always;
+    helper.residency = ResidencyPolicy::OnDemand;
     helper.admission_pool = "helper";
     helper.concurrency_limit = 1;
     helper.n_slots = 1;
@@ -3619,9 +3619,9 @@ TEST_CASE("BackendCoordinator: explicit CPU helper never becomes selected",
     REQUIRE(found != residency.end());
     CHECK(found->role == "helper");
     CHECK(found->compute == "cpu");
-    CHECK(found->residency == "always");
+    CHECK(found->residency == "on_demand");
     CHECK_FALSE(found->primary);
-    CHECK_FALSE(found->eviction_eligible);
+    CHECK(found->eviction_eligible);
 
     const auto slot = coordinator.acquire_slot("helper");
     REQUIRE(slot);
@@ -3634,13 +3634,42 @@ TEST_CASE("BackendCoordinator: explicit CPU helper never becomes selected",
     REQUIRE(coordinator.release_slot("helper", *slot));
 }
 
+TEST_CASE("BackendCoordinator: an idle on-demand model unloads and a managed one stays",
+          "[model][coordinator][residency]") {
+    ModelRegistry registry;
+    registry.set_factory([](const ModelInfo& info) { return std::make_unique<IModelMock>(info); });
+    registry.register_factory("whisper_cpp", [](const ModelInfo& info) { return std::make_unique<IModelMock>(info); });
+    auto speech = make_info("speech");
+    speech.runtime = "whisper_cpp";
+    speech.modality = "audio_transcription";
+    speech.vram_required_mb = 0;
+    registry.register_model(speech);
+    registry.register_model(make_info("chat"));
+    CHECK(registry.get_info_result("speech")->residency == ResidencyPolicy::OnDemand);
+    BackendCoordinator coordinator(registry);
+    REQUIRE(coordinator.load("chat"));
+    REQUIRE(coordinator.load("speech"));
+
+    coordinator.unload_idle(std::chrono::hours{1});
+    CHECK(coordinator.is_loaded("speech"));
+    const auto slot = coordinator.acquire_slot("speech");
+    REQUIRE(slot);
+    coordinator.unload_idle(std::chrono::milliseconds{0});
+    CHECK(coordinator.is_loaded("speech"));
+    REQUIRE(coordinator.release_slot("speech", *slot));
+    coordinator.unload_idle(std::chrono::milliseconds{0});
+    CHECK_FALSE(coordinator.is_loaded("speech"));
+    CHECK(coordinator.is_loaded("chat"));
+    CHECK(coordinator.load("speech"));
+}
+
 TEST_CASE("ModelRegistry: impossible explicit resources are rejected",
           "[model][resources]") {
     ModelRegistry registry;
     auto helper = make_info("bad-helper");
     helper.role = ModelRole::Helper;
     helper.compute = ModelCompute::VulkanGpu;
-    helper.residency = ResidencyPolicy::Always;
+    helper.residency = ResidencyPolicy::OnDemand;
     helper.admission_pool = "helper";
     helper.concurrency_limit = 1;
     helper.eviction_eligible = false;
@@ -3658,7 +3687,7 @@ TEST_CASE("BackendCoordinator: admission pool limits span models",
         auto info = make_info(name);
         info.role = ModelRole::Helper;
         info.compute = ModelCompute::Cpu;
-        info.residency = ResidencyPolicy::Always;
+        info.residency = ResidencyPolicy::OnDemand;
         info.admission_pool = "helper";
         info.n_slots = 1;
         info.min_slots = 1;
@@ -3730,8 +3759,7 @@ TEST_CASE("BackendCoordinator: reclaims idle context without unloading weights",
         CHECK(unloads == 0);
         CHECK(reclaims == 1);
     }
-    SECTION("always-resident weights allow idle context reclamation") {
-        resident->model_info.residency = ResidencyPolicy::Always;
+    SECTION("weights that may not be evicted allow idle context reclamation") {
         resident->model_info.eviction_eligible = false;
         REQUIRE(coordinator.swap_to(b.name));
         REQUIRE(coordinator.is_loaded(a.name));
@@ -5051,7 +5079,7 @@ TEST_CASE("BackendCoordinator: an idle model counted in the live reading still m
     auto helper = sized_info("helper", 900);
     helper.role = ModelRole::Helper;
     helper.compute = ModelCompute::Cpu;
-    helper.residency = ResidencyPolicy::Always;
+    helper.residency = ResidencyPolicy::OnDemand;
     helper.resource_metadata_explicit = true;
     helper.eviction_eligible = false;
     reg.register_model(helper);

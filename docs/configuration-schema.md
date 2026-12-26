@@ -177,7 +177,7 @@ is its borrower. When a request for the lender needs more context than its
 reduced pool holds, the coordinator evicts its idle borrowers and rebuilds the
 pool at full size, again without reloading weights. If a borrower is still
 running, the lender's request waits and retries when that work ends. A model
-marked `residency: always` or `eviction_eligible: false` is never evicted for a
+marked `eviction_eligible: false` is never evicted for a
 restore. Models without `context_pool_auto` keep the previous behaviour and are
 evicted when the incoming model does not fit.
 

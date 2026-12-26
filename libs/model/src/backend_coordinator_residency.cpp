@@ -287,8 +287,7 @@ std::vector<CapacityOption> BackendCoordinator::capacity_options_locked(
     for (const auto& [loaded_name, instance] : instances_) {
         const auto active = active_requests_by_model_.find(loaded_name);
         if (loaded_name == name || !instance || !instance->is_loaded() || gpu_locked(loaded_name) != gpu ||
-            (active != active_requests_by_model_.end() && active->second > 0) ||
-            instance->info().residency == ResidencyPolicy::Always) continue;
+            (active != active_requests_by_model_.end() && active->second > 0)) continue;
         if (std::ranges::any_of(priority_sessions_, [&](const auto& entry) {
                 return entry.second.model == loaded_name && entry.second.live(clock::now());
             })) {
@@ -738,7 +737,7 @@ foundation::Result<bool> BackendCoordinator::release_context_borrowers(
                 continue;
             }
             const auto& info = instance->second->info();
-            if (!info.eviction_eligible || info.residency == ResidencyPolicy::Always) {
+            if (!info.eviction_eligible) {
                 last_resource_decision_ = "context restore for " + lender +
                     " blocked by non-evictable " + *it;
                 return foundation::Err<bool>(foundation::ErrorCode::OutOfMemory,

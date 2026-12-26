@@ -109,7 +109,9 @@ public:
         std::chrono::steady_clock::time_point deadline,
         const std::function<bool()>& cancelled);
     foundation::Result<void> unload_current();
-    foundation::Result<void> unload(const std::string& name);
+    foundation::Result<void> unload(const std::string& name, const LifecycleControl& control = {});
+    /// <summary>Unloads each on-demand model that no request has used for the given time.</summary>
+    void unload_idle(std::chrono::milliseconds idle);
 
     foundation::Result<void> ensure_loaded(const std::string& name);
     foundation::Result<void> swap_to(const std::string& name);

@@ -272,7 +272,7 @@ TEST_CASE("Gateway configuration decodes explicit model resource metadata",
     CHECK(info.resource_metadata_explicit);
     CHECK(info.role == inferdeck::model::ModelRole::Media);
     CHECK(info.compute == inferdeck::model::ModelCompute::Cpu);
-    CHECK(info.residency == inferdeck::model::ResidencyPolicy::Always);
+    CHECK(info.residency == inferdeck::model::ResidencyPolicy::OnDemand);
     CHECK(info.admission_pool == "audio");
     CHECK(info.concurrency_limit == 1);
     CHECK(info.memory_required_mb == 32);
@@ -301,20 +301,6 @@ model_registry:
     concurrency_limit: 1
     memory_required_mb: 64
     eviction_eligible: false
-)"));
-    CHECK_FALSE(validate_config_text(R"(
-model_registry:
-  - name: evict-always
-    runtime: windows_sapi
-    modality: audio_speech
-    n_slots: 1
-    role: media
-    compute: cpu
-    residency: always
-    admission_pool: audio
-    concurrency_limit: 1
-    memory_required_mb: 32
-    eviction_eligible: true
 )"));
 }
 
@@ -480,11 +466,11 @@ TEST_CASE("Repository gateway configuration reserves measured target model resou
     CHECK(helper->resource_metadata_explicit);
     CHECK(helper->role == inferdeck::model::ModelRole::Helper);
     CHECK(helper->compute == inferdeck::model::ModelCompute::Cpu);
-    CHECK(helper->residency == inferdeck::model::ResidencyPolicy::Always);
+    CHECK(helper->residency == inferdeck::model::ResidencyPolicy::OnDemand);
     CHECK(helper->admission_pool == "helper");
     CHECK(helper->concurrency_limit == 1);
     CHECK(helper->memory_required_mb == 2048);
-    CHECK_FALSE(helper->eviction_eligible);
+    CHECK(helper->eviction_eligible);
 }
 
 TEST_CASE("Repository gateway configuration exposes native speech models",

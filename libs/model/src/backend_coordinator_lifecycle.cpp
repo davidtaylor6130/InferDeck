@@ -215,7 +215,8 @@ foundation::Result<void> BackendCoordinator::unload_current() {
     return unload(name);
 }
 
-foundation::Result<void> BackendCoordinator::unload(const std::string& name) {
+foundation::Result<void> BackendCoordinator::unload(
+    const std::string& name, const LifecycleControl& control) {
     std::vector<std::string> lenders;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -223,7 +224,7 @@ foundation::Result<void> BackendCoordinator::unload(const std::string& name) {
             if (borrowers.contains(name)) lenders.push_back(lender);
         }
     }
-    auto result = unload_with_control(name, {});
+    auto result = unload_with_control(name, control);
     if (!result) return result;
     for (const auto& lender : lenders) {
         {
@@ -240,6 +241,30 @@ foundation::Result<void> BackendCoordinator::unload(const std::string& name) {
         }
     }
     return result;
+}
+
+void BackendCoordinator::unload_idle(std::chrono::milliseconds idle) {
+    std::vector<std::string> names;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto now = clock::now();
+        for (const auto& [name, instance] : instances_) {
+            if (!instance || !instance->is_loaded() ||
+                instance->info().residency != ResidencyPolicy::OnDemand) continue;
+            const auto active = active_requests_by_model_.find(name);
+            const auto use = model_use_.find(name);
+            if ((active != active_requests_by_model_.end() && active->second > 0) ||
+                (use != model_use_.end() && now - std::max(use->second.loaded, use->second.last_used) < idle) ||
+                std::ranges::any_of(waiters_, [&](const SlotWaiter& waiter) { return waiter.model == name; })) continue;
+            names.push_back(name);
+        }
+    }
+    for (const auto& name : names) {
+        // The deadline keeps a request that arrives meanwhile from waiting long; the next pass tries again.
+        const auto unloaded = unload(name, {clock::now() + std::chrono::seconds{5}, {}});
+        if (unloaded) foundation::LOG_INFO("idle_model_unloaded", "model={}", name);
+        else foundation::LOG_WARN("idle_unload_failed", "model={} error={}", name, unloaded.error().message);
+    }
 }
 
 foundation::Result<void> BackendCoordinator::unload_with_control(
