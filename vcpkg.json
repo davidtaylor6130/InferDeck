@@ -4,12 +4,7 @@
   "version": "1.7.0",
   "builtin-baseline": "77df67cfff9c12ccfdb52284e07c87c75092f723",
   "dependencies": [
-    "cpp-httplib",
-    {
-      "name": "cpp-httplib",
-      "features": ["openssl"],
-      "platform": "!windows"
-    },
+    { "name": "cpp-httplib", "features": ["openssl"] },
     "spdlog",
     "catch2",
     "nlohmann-json",
