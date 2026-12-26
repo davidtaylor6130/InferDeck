@@ -12,7 +12,7 @@ An explicitly configured model supplies all of these fields together:
 |---|---|
 | `role` | `conversation`, `helper`, `media`, `embedding`, `maintenance` |
 | `compute` | `cpu`, `vulkan_gpu`, `cuda_gpu`, `rocm_gpu`, `mixed` |
-| `residency` | `managed` stays loaded until another model needs the room; `on_demand` also unloads after 10 idle minutes |
+| `residency` | `managed` stays loaded until another model needs the room; `on_demand` also unloads after 10 idle minutes, unless `gateway.auto_swap` is off |
 | `admission_pool` | Name of the shared concurrency pool |
 | `concurrency_limit` | Maximum active leases across that pool |
 | `memory_required_mb` | Required host memory |

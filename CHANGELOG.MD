@@ -40,6 +40,7 @@ removed. Two model settings are now refused:
 ### Changed
 - No model is kept in memory permanently. `residency: always` is read as
   `on_demand`: the model loads on first use and unloads after 10 idle minutes.
+  With `gateway.auto_swap` off, a model you load stays until you unload it.
 - ZONOS3 accepts `default` and the OpenAI voice names, and speaks them with its
   configured voice.
 - Long recordings are transcribed in 30-second pieces instead of 60, which is

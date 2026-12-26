@@ -522,6 +522,8 @@ foundation::Result<void> BackendCoordinator::swap_to_with_control(
       clock::now() + std::chrono::seconds{30}, {}};
   (void)unload_with_control(name, recovery);
   for (const auto& prior : before) {
+    // The idle unload can destroy a sidecar without swap_mutex_, and backend is a plain pointer.
+    std::lock_guard<std::recursive_mutex> sidecar_lock(sidecar_mutex_);
     const auto* backend = get_backend(prior.name);
     if (backend && backend->is_loaded() && backend->n_slots() == prior.slots) continue;
     if (backend && backend->is_loaded()) {
