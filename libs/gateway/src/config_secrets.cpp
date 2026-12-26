@@ -73,6 +73,7 @@ std::optional<ScalarSpan> yaml_scalar_span(
 bool secret_field(std::string_view section, std::string_view key) {
     return (section == "auth" && key == "token") ||
         (section == "control" && key == "token") ||
+        (section == "mesh" && key == "secret") ||
         (section == "model_store" && (key == "hf_token" || key == "offload_password"));
 }
 
@@ -125,6 +126,7 @@ std::string serialize_masked_config(const std::string& text) {
 std::string mask_config_secrets(std::string text) {
     for (const auto& [section, key] : std::array{
              std::pair{"auth", "token"}, std::pair{"control", "token"},
+             std::pair{"mesh", "secret"},
              std::pair{"model_store", "hf_token"}, std::pair{"model_store", "offload_password"}}) {
         if (auto span = yaml_scalar_span(text, section, key); span && span->begin != span->end) {
             text.replace(span->begin, span->end - span->begin,
@@ -140,6 +142,7 @@ std::string restore_config_secrets(
     const auto original_submitted = submitted;
     for (const auto& [section, key] : std::array{
              std::pair{"auth", "token"}, std::pair{"control", "token"},
+             std::pair{"mesh", "secret"},
              std::pair{"model_store", "hf_token"}, std::pair{"model_store", "offload_password"}}) {
         const auto submitted_span = yaml_scalar_span(submitted, section, key);
         const auto current_span = yaml_scalar_span(current, section, key);

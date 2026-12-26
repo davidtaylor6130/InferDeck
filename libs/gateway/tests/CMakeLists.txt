@@ -17,6 +17,23 @@ if(NOT WIN32)
     target_sources(route_tests PRIVATE test_model_store_transport.cpp)
 endif()
 
+add_executable(mesh_tests
+    test_mesh.cpp
+    test_mesh_choice.cpp
+)
+
+target_link_libraries(mesh_tests
+    PRIVATE
+        gateway
+        Catch2::Catch2WithMain
+)
+
+set_target_properties(mesh_tests PROPERTIES
+    CXX_STANDARD 23
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
 add_executable(auth_tests
     test_auth.cpp
     test_api_key_store.cpp
@@ -70,11 +87,14 @@ if(MSVC)
     target_compile_options(sanitizer_tests PRIVATE /W4 /utf-8 /FS)
     target_compile_options(route_tests PRIVATE /W4 /utf-8 /FS)
     target_compile_options(auth_tests PRIVATE /W4 /utf-8 /FS)
+    target_compile_options(mesh_tests PRIVATE /W4 /utf-8 /FS)
 endif()
 
 add_test(NAME sanitizer_tests COMMAND sanitizer_tests)
 add_test(NAME route_tests COMMAND route_tests)
 add_test(NAME auth_tests COMMAND auth_tests)
+add_test(NAME mesh_tests COMMAND mesh_tests)
 set_tests_properties(sanitizer_tests PROPERTIES LABELS "unit")
 set_tests_properties(route_tests PROPERTIES LABELS "unit")
 set_tests_properties(auth_tests PROPERTIES LABELS "unit")
+set_tests_properties(mesh_tests PROPERTIES LABELS "unit")

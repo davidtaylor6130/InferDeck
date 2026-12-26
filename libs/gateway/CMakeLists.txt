@@ -17,6 +17,12 @@ set(GATEWAY_SOURCES
     src/audio_decoder.cpp
     src/media_routes.cpp
     src/inference_routes.cpp
+    src/mesh.cpp
+    src/mesh_choice.cpp
+    src/mesh_conversations.cpp
+    src/mesh_exchange.cpp
+    src/mesh_relay.cpp
+    src/mesh_tls.cpp
     src/profile_benchmark.cpp
     src/profile_benchmark_scheduler.cpp
     src/config_repository.cpp

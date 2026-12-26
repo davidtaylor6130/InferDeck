@@ -21,10 +21,18 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace inferdeck::gateway {
 
 using CompatibilityProfile = inference::CompatibilityProfile;
+
+/// <summary>Who sent a request that a mesh peer relayed, and which model it chose.</summary>
+struct RelayedRequest {
+    std::string model;
+    std::string key_name;
+    std::optional<int> priority;
+};
 
 struct GatewayDeps {
     model::BackendCoordinator& coordinator;
@@ -49,6 +57,10 @@ struct GatewayDeps {
     std::function<bool()> auto_load_blocked{};
     /// <summary>Set when a model's files are on the NAS; returns the answer to send instead of loading.</summary>
     std::function<std::optional<EnsureLoadedResult>(const std::string&)> offload_gate{};
+    /// <summary>Models that only a mesh peer has, for the model list.</summary>
+    std::function<std::vector<std::string>()> peer_models{};
+    /// <summary>Set only for a request that arrived on the mesh listener.</summary>
+    std::optional<RelayedRequest> relayed{};
 };
 
 inline std::string media_default_model(const GatewayDeps& deps,
@@ -148,6 +160,8 @@ std::string header_value(const httplib::Request& req, const std::string& name);
 std::string request_client_key(const httplib::Request& req);
 std::string request_client_key(const httplib::Request& req,
                                const GatewayDeps& deps);
+/// <summary>The scheduling priority of a request: its API key's, or the one the relaying machine sent.</summary>
+int request_priority(const httplib::Request& req, const GatewayDeps& deps, int requested, bool public_access);
 bool require_json_media_type(const httplib::Request& req,
                              httplib::Response& resp);
 

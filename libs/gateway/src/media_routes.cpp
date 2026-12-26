@@ -564,8 +564,8 @@ foundation::Result<int> acquire_media_slot(const httplib::Request& req,
         return req.is_connection_closed() || job->cancelled->load();
     };
     model::AcquireSlotOptions options;
-    options.priority = resolve_request_priority(
-        deps.api_keys.get(), header_value(req, "Authorization"), 100,
+    options.priority = request_priority(
+        req, deps, 100,
         deps.public_data_plane_access &&
             classify_route(req.method, req.path) ==
                 RoutePrincipal::OpenAIDataPlane);

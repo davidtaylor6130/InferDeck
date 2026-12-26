@@ -176,9 +176,7 @@ std::optional<AcquiredChatSlot> acquire_chat_slot(
     model::AcquireSlotOptions opts;
     opts.timeout = std::chrono::seconds{request_queue_timeout_seconds};
     opts.block = true;
-    opts.priority = resolve_request_priority(
-        deps.api_keys.get(), header_value(req, "Authorization"), priority,
-        deps.public_data_plane_access);
+    opts.priority = request_priority(req, deps, priority, deps.public_data_plane_access);
     opts.reservation_key = acquired.reservation_key;
     if (acquired.voice_session_token) opts.priority = 100;
     opts.cancelled = cancelled;

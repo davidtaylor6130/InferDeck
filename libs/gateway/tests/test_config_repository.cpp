@@ -209,6 +209,11 @@ TEST_CASE("Config masking keeps the text when a credential is empty",
     CHECK(masked.find("root: models") != std::string::npos);
     CHECK(inferdeck::gateway::restore_config_secrets(masked, empty_token) == empty_token);
 
+    const std::string mesh = "mesh:\n  name: desk\n  secret: private-token\n";
+    const auto masked_mesh = inferdeck::gateway::mask_config_secrets(mesh);
+    CHECK(masked_mesh.find("private-token") == std::string::npos);
+    CHECK(inferdeck::gateway::restore_config_secrets(masked_mesh, mesh) == mesh);
+
     const std::string next_line_token = "control:\n  token:\n    private-token\n";
     const auto masked_next_line = inferdeck::gateway::mask_config_secrets(next_line_token);
     CHECK_FALSE(masked_next_line.empty());
