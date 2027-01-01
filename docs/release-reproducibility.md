@@ -39,6 +39,14 @@ submodule gitlinks explicitly, run the complete clean verification matrix, and
 record upstream revisions and compatibility results in the pull request. Do not
 track a branch, `latest`, or an unverified installer.
 
+Publishing a GitHub release for the tag `v<VERSION>` starts the release workflow;
+pushing a tag starts nothing, and a manual run only builds. Publish it with "Set
+as a pre-release" on. The workflow attaches the files and then makes it the
+latest release, so nobody is offered a release without files. The title and notes
+stay as they were published. If the build fails for a reason outside the code, run
+it again. If the code needs a fix, delete the release and its tag, then publish it
+again from the fixed commit: a second run builds the old commit.
+
 The release workflow emits `DEPENDENCIES.json`, `SBOM.spdx.json`,
 `release-manifest.json`, and `SHA256SUMS.txt`. The dependency manifest records
 locked-input hashes, exact installed vcpkg versions, and submodule commits. The
@@ -65,5 +73,5 @@ submodule revisions, dashboard assets, tests, and API contract results.
 
 Signing is conditional on release credentials. When no signing certificate is
 available, the workflow publishes checksummed but explicitly unsigned
-artifacts. A signed release must verify the executable signature before
-publication and attach a detached signature for the release manifest.
+artifacts. A signed release must verify the executable signature before the
+files are attached, and attach a detached signature for the release manifest.
