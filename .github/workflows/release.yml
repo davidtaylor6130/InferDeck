@@ -1,15 +1,12 @@
 name: Release
 
+# Publishing a GitHub Release builds its tag and attaches the files. Publish it with "Set as a pre-release" on, so
+# nobody is offered it before its files are there; this workflow makes it the latest release at the end.
+# Pushing a tag starts nothing. A manual run only builds.
 on:
-  push:
-    tags:
-      - 'v*'
+  release:
+    types: [published]
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: 'Build only - skip publishing the GitHub Release'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -232,7 +229,7 @@ jobs:
 
   publish:
     needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/') && github.event.inputs.dry_run != 'true'
+    if: github.event_name == 'release'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -243,11 +240,16 @@ jobs:
         with:
           name: InferDeck-Windows
 
-      - name: Publish GitHub Release
+      # The action leaves the title, the notes and the pre-release mark as they were published.
+      - name: Attach the files to the GitHub Release
         uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631 # v2.2.2
         with:
           files: |
             InferDeck-*-Windows.zip
             release-metadata/*
           fail_on_unmatched_files: true
-          generate_release_notes: true
+
+      - name: Make it the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
