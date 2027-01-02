@@ -355,8 +355,8 @@ int run_gateway(const fs::path& config_path) {
             return httplib::Server::HandlerResponse::Handled;
         }
         if (req.path != control_api_path("/events/stream")) {
-            resp.user_data.emplace(std::string(response_tracker_key),
-                                   std::make_shared<ResponseTracker>(responses_in_flight));
+            resp.user_data.set(std::string(response_tracker_key),
+                               std::make_shared<ResponseTracker>(responses_in_flight));
         }
         const bool disabled_derivative =
             req.path.starts_with(kOpenAIDerivativeBase) &&
