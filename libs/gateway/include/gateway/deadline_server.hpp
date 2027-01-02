@@ -91,7 +91,14 @@ protected:
         bool websocket_upgraded = false;
         const auto result = httplib::detail::process_server_socket_core(
             svr_sock_, socket, keep_alive_max_count_, keep_alive_timeout_sec_,
-            [&](bool close_connection, bool& connection_closed) {
+            // A fresh stream is created for every request below, so no
+            // stream buffer holds bytes of the next request. Reporting
+            // nothing buffered makes the core wait on the socket for each
+            // request, the behaviour httplib 0.40 had.
+            []() { return false; },
+            [&](bool socket_readable, bool close_connection,
+                bool& connection_closed) {
+                (void)socket_readable;
                 UploadDeadlineStream stream(
                     std::make_unique<httplib::detail::SocketStream>(
                         socket, read_timeout_sec_, read_timeout_usec_,
